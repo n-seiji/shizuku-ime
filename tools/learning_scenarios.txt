@@ -19,3 +19,7 @@ base6<enter>	ばせ6
 md<enter>	md
 # 打ちかけの子音で確定しても、っ までの打鍵 (kit) を英単語として覚えない。覚えると、あとの きっと が kit + と に分かれる
 kittok<enter>kittoiu<enter>	きっとkきっという
+# 開発用語 + 辞書の名詞 (devkankyou → dev環境) と数字付きの語 (k8sni) は、英語の記憶があっても同じ
+devkankyou<space><enter>	dev環境
+k8sni<enter>	k8sに
+infrawo<enter>	infraを

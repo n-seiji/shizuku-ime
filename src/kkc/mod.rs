@@ -73,28 +73,35 @@ pub struct KkcCore {
 impl KkcCore {
     /// 辞書だけで開く (差分テストや計測は辞書にないカタカナ語の影響を受けない)。
     pub fn open() -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::default(), Limits::PARITY)
+        Self::open_with_extra(lattice::ExtraWords::default(), Limits::PARITY, false)
     }
 
     /// 辞書にないカタカナ語の一覧 (設定の `dev_kana_words_path`) も使って開く。IME 本体用。
     pub fn open_with_config(config: &crate::config::Config) -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::from_file(config.dev_kana_words_path.as_deref()), Limits::IME)
+        Self::open_with_extra(lattice::ExtraWords::from_file(config.dev_kana_words_path.as_deref()), Limits::IME, true)
     }
 
-    fn open_with_extra(extra: lattice::ExtraWords, limits: Limits) -> Result<Self, DictError> {
-        Ok(Self { dict: Dictionary::open_default()?, cache: RefCell::new(lattice::LookupCache::new()), scratch: RefCell::new(lattice::Scratch::default()), extra, limits, suru_noun: std::cell::OnceCell::new() })
+    fn open_with_extra(extra: lattice::ExtraWords, limits: Limits, skip_symbols: bool) -> Result<Self, DictError> {
+        let cache = if skip_symbols { lattice::LookupCache::skipping_symbols() } else { lattice::LookupCache::new() };
+        Ok(Self { dict: Dictionary::open_default()?, cache: RefCell::new(cache), scratch: RefCell::new(lattice::Scratch::default()), extra, limits, suru_noun: std::cell::OnceCell::new() })
     }
 
     /// 一覧の語を文字列で渡して開く (テスト用)。
     #[cfg(test)]
     pub fn open_with_words(words: &str) -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::parse(words), Limits::PARITY)
+        Self::open_with_extra(lattice::ExtraWords::parse(words), Limits::PARITY, false)
+    }
+
+    /// IME と同じに仮名の読みの記号語を変換から外して開く (テスト用。上限は IME)。
+    #[cfg(test)]
+    pub fn open_skipping_symbols() -> Result<Self, DictError> {
+        Self::open_with_extra(lattice::ExtraWords::default(), Limits::IME, true)
     }
 
     /// 上限を指定して開く (テスト用)。
     #[cfg(test)]
     pub fn open_with_limits(limits: Limits) -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::default(), limits)
+        Self::open_with_extra(lattice::ExtraWords::default(), limits, false)
     }
 
     #[cfg(test)]
@@ -134,8 +141,24 @@ impl KkcCore {
     }
 
     /// カタカナの読みがちょうど一致する辞書の見出し。動的な語は見ない。辞書が読めなければ空。
+    /// 記号語も含めて引く (`has_reading` の判定が、記号語しかない読みで変わらないように、変換の `skip_symbols` は効かせない)。
     fn headwords(&self, katakana: &str) -> Vec<dict::Entry> {
         self.dict.prefix_entries(katakana).map(|v| v.into_iter().filter(|e| e.ruby == katakana).collect()).unwrap_or_default()
+    }
+
+    /// 読み全体がちょうど `hiragana` の、仮名の読みの記号語 (`Entry::is_kana_symbol`)。辞書の value の高い順で、同じ表記は 1 つ。
+    /// 変換からは外した語 (`skip_symbols`) を、Space の候補に出すために引く。ラティスは作らない。辞書が読めなければ空。
+    pub fn symbol_words(&self, hiragana: &str) -> Vec<String> {
+        let katakana = dict::to_katakana(hiragana);
+        let mut found: Vec<dict::Entry> = self.dict.prefix_entries(&katakana).map(|v| v.into_iter().filter(|e| e.ruby == katakana && e.is_kana_symbol()).collect()).unwrap_or_default();
+        found.sort_by(|a, b| b.value.total_cmp(&a.value));
+        let mut out: Vec<String> = Vec::new();
+        for e in found {
+            if !out.contains(&e.word) {
+                out.push(e.word);
+            }
+        }
+        out
     }
 
     /// 読み全体を変換する。結果の全件 (`mainResults` / `firstClauseResults`)。毎回ラティスを作り直す。
@@ -537,6 +560,14 @@ impl CandidateEngine for RustEngine {
         self.core.is_some()
     }
 
+    fn symbols_for(&self, hiragana: &str) -> Vec<String> {
+        let Some(core) = self.core.as_ref() else { return Vec::new() };
+        // 末尾の 。、？！」』 は変換と同じ規則で外し、記号語の後ろに付け直す (kakko. -> ()。)。
+        let body = body_before_punct(hiragana).unwrap_or(hiragana);
+        let punct = &hiragana[body.len()..];
+        core.symbol_words(body).into_iter().map(|w| format!("{w}{punct}")).collect()
+    }
+
     /// 文脈の今の行 (最後の改行より後ろ) の末尾 (空白を除く) が ASCII のときだけ審判に聞く。文脈なしや日本語の文脈では、日本語として自然な語 (more → 漏れ) も
     /// 差が余裕を超えるので英語にしない。`claude ` のあとの code は 6.7、文脈なしの more は 7.2 で、差だけでは分けられない。
     /// 英語を打つアプリでは、行頭 (空の行・インデントだけ) でも聞く。行の途中が日本語のときは聞かない。
@@ -614,6 +645,111 @@ mod tests {
 
     fn engine() -> RustEngine {
         RustEngine::with_core(Rc::new(KkcCore::open().unwrap()))
+    }
+
+    fn ime_engine() -> RustEngine {
+        RustEngine::with_core(Rc::new(KkcCore::open_skipping_symbols().unwrap())).with_judge(no_judge)
+    }
+
+    fn is_symbol_only(text: &str) -> bool {
+        let t = text.replace('\u{1F}', "");
+        !t.is_empty() && !t.chars().any(char::is_alphanumeric)
+    }
+
+    #[test]
+    fn a_kana_reading_converts_to_characters_not_symbols() {
+        for reading in ["かっこ", "かける", "ばつ", "やじるし", "かっことじ", "かっこをとじる"] {
+            let shown = ime_engine().convert(1, reading);
+            assert!(!shown.is_empty(), "{reading}");
+            assert!(shown.iter().all(|t| !is_symbol_only(t)), "{reading}: {shown:?}");
+        }
+        assert_eq!(ime_engine().convert(1, "かっこ")[0], "カッコ");
+    }
+
+    #[test]
+    fn the_symbols_stay_reachable_as_symbol_words() {
+        let core = KkcCore::open_skipping_symbols().unwrap();
+        let words = core.symbol_words("かっこ");
+        for want in ["（）", "「」", "()"] {
+            assert!(words.iter().any(|w| w == want), "{want}: {words:?}");
+        }
+        assert!(core.symbol_words("かける").contains(&"×".to_string()));
+        assert!(words.iter().all(|w| is_symbol_only(w)));
+        assert_eq!(words.iter().collect::<std::collections::HashSet<_>>().len(), words.len(), "同じ表記は 1 つ");
+        assert!(core.symbol_words("えがお").contains(&"(^o^)".to_string()), "英字の入った顔文字も記号語");
+        let kaomoji = core.symbol_words("かおもじ");
+        assert!(kaomoji.iter().any(|w| w == "(^ー^)") && kaomoji.iter().any(|w| w == "(-人-)"), "ー や 人 の入った顔文字も記号語");
+        assert!(!kaomoji.iter().any(|w| w == "ノ"), "仮名だけの語は記号語にしない");
+        assert!(core.symbol_words("きょう").is_empty());
+        assert_eq!(ime_engine().symbols_for("かっこ"), words);
+    }
+
+    #[test]
+    fn typed_symbols_convert_as_with_the_symbol_words_kept() {
+        let mut e = ime_engine();
+        let mut same_limits = RustEngine::with_core(Rc::new(KkcCore::open_with_limits(Limits::IME).unwrap())).with_judge(no_judge);
+        for reading in ["->", "!", "(", "「」", "！？", "。", "1。"] {
+            let want = same_limits.convert(1, reading);
+            assert_eq!(e.convert(1, reading), want, "{reading}");
+        }
+    }
+
+    #[test]
+    fn symbol_words_are_added_after_the_engine_candidates_and_keep_everything_else_in_place() {
+        use crate::composer::{Composer, Source};
+        let core = Rc::new(KkcCore::open_skipping_symbols().unwrap());
+        for (romaji, reading) in [("kakko", "かっこ"), ("kakeru", "かける"), ("egao", "えがお"), ("ha-to", "はーと"), ("migi", "みぎ"), ("kigou", "きごう"), ("ika", "いか"), ("maru", "まる")] {
+            let engine_list = RustEngine::with_core(core.clone()).with_judge(no_judge).convert(1, reading);
+            let mut c = Composer::new(RustEngine::with_core(core.clone()).with_judge(no_judge), crate::deps::ProdLexicon);
+            c.push_input(romaji, reading, "");
+            assert!(c.begin_conversion(), "{reading}");
+            let texts: Vec<String> = c.candidates().iter().map(|x| x.text.clone()).collect();
+            let from_engine: Vec<&String> = c.candidates().iter().filter(|x| matches!(x.source, Source::Engine(_))).map(|x| &x.text).collect();
+            assert_eq!(from_engine.iter().map(|t| t.as_str()).collect::<Vec<_>>(), engine_list.iter().map(String::as_str).collect::<Vec<_>>().get(..from_engine.len()).unwrap(), "{reading}: エンジン候補の順");
+            for w in core.symbol_words(reading).iter().take(crate::composer::SYMBOL_WORD_MAX) {
+                assert!(texts.contains(w), "{reading}: {w} が候補にない: {texts:?}");
+            }
+            let first_symbol_word = texts.iter().position(|t| core.symbol_words(reading).contains(t) && !crate::emoji::emoji_for(reading).contains(t));
+            let last_engine = texts.iter().rposition(|t| engine_list.contains(t));
+            if let (Some(s), Some(e)) = (first_symbol_word, last_engine) {
+                assert!(s > e, "{reading}: 記号語がエンジン候補より前にある: {texts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn symbol_words_keep_the_trailing_punctuation_run() {
+        let e = ime_engine();
+        let with_punct = e.symbols_for("かっこ。");
+        for want in ["（）。", "()。"] {
+            assert!(with_punct.iter().any(|w| w == want), "{want}: {with_punct:?}");
+        }
+        assert!(e.symbols_for("かける！").contains(&"×！".to_string()));
+        assert!(e.symbols_for("ゆーろ。").contains(&"€。".to_string()));
+        assert!(e.symbols_for("かっこ！？").contains(&"()！？".to_string()));
+        assert!(e.symbols_for("。").is_empty());
+    }
+
+    #[test]
+    fn has_reading_still_sees_symbol_words() {
+        let core = KkcCore::open_skipping_symbols().unwrap();
+        assert!(core.has_reading("かっこ"));
+    }
+
+    #[test]
+    fn the_parity_conversion_still_has_symbols() {
+        let main = KkcCore::open().unwrap().convert_all("かっこ").main;
+        assert_eq!(main[0].text, "()");
+    }
+
+    #[test]
+    fn words_stay_in_step_with_the_candidates_when_symbols_are_skipped() {
+        let mut e = ime_engine();
+        let shown = e.convert(1, "かっこ");
+        for (i, text) in shown.iter().enumerate() {
+            let words: String = e.words(1, i).unwrap().iter().map(|(w, _)| w.as_str()).collect();
+            assert_eq!(&words.replace('\u{1F}', ""), text, "{i}");
+        }
     }
 
     /// 上位 9 件のうち `want` の添字。

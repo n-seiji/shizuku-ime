@@ -375,9 +375,18 @@ const NS_EVENT_TYPE_KEY_DOWN: usize = 10;
 #[cfg(test)]
 const NS_EVENT_TYPE_KEY_UP: usize = 11;
 pub const NS_EVENT_MASK_KEY_DOWN: usize = 1 << NS_EVENT_TYPE_KEY_DOWN;
+const NS_EVENT_TYPE_LEFT_MOUSE_DOWN: usize = 1;
+pub const NS_EVENT_MASK_LEFT_MOUSE_DOWN: usize = 1 << NS_EVENT_TYPE_LEFT_MOUSE_DOWN;
 const SHIFT_MODIFIER: usize = 1 << 17;
 const CONTROL_MODIFIER: usize = 1 << 18;
 const COMMAND_OR_OPTION_MODIFIERS: usize = (1 << 19) | (1 << 20);
+
+/// NSEvent が左マウスダウンか。
+pub fn is_left_mouse_down(event: &AnyObject) -> bool {
+    // SAFETY: event は IMK が handleEvent:client: に渡す NSEvent。type は NSUInteger を返す。
+    let event_type: usize = unsafe { msg_send![event, type] };
+    event_type == NS_EVENT_TYPE_LEFT_MOUSE_DOWN
+}
 
 /// NSEvent が keyDown なら中身を返す。
 pub fn key_event(event: &AnyObject) -> Option<KeyInput> {
@@ -706,6 +715,35 @@ mod tests {
     fn plain_key_has_no_modifiers() {
         let ev = synth_event(NS_EVENT_TYPE_KEY_DOWN, 0, "a", "a", 0);
         assert_eq!(key_event(&ev).unwrap().mods, Modifiers::default());
+    }
+
+    fn synth_mouse_down() -> Id<AnyObject> {
+        let location = Point { x: 0.0, y: 0.0 };
+        let context: Option<&AnyObject> = None;
+        // SAFETY: mouseEventWithType:... は NSEvent を返すクラスメソッド。引数の型は AppKit のヘッダどおり。
+        unsafe {
+            msg_send_id![
+                class!(NSEvent),
+                mouseEventWithType: NS_EVENT_TYPE_LEFT_MOUSE_DOWN,
+                location: location,
+                modifierFlags: 0usize,
+                timestamp: 0.0f64,
+                windowNumber: 0isize,
+                context: context,
+                eventNumber: 0isize,
+                clickCount: 1isize,
+                pressure: 1.0f32
+            ]
+        }
+    }
+
+    #[test]
+    fn left_mouse_down_is_detected_and_is_not_a_key() {
+        let click = synth_mouse_down();
+        assert!(is_left_mouse_down(&click));
+        assert!(key_event(&click).is_none());
+        let key = synth_event(NS_EVENT_TYPE_KEY_DOWN, 0, "a", "a", 0);
+        assert!(!is_left_mouse_down(&key));
     }
 
     #[test]

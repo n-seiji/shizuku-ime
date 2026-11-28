@@ -18,6 +18,8 @@ struct Log {
     prefixes: Rc<RefCell<Vec<String>>>,
     /// true なら辞書を開けていない engine として答える。
     no_dictionary: Rc<RefCell<bool>>,
+    /// `symbols_for` の答え (読み, 記号語)。
+    symbols: Rc<RefCell<Vec<(String, Vec<String>)>>>,
     /// `prefers_text` に渡された (text, over)。
     asked: Rc<RefCell<Vec<(String, String)>>>,
 }
@@ -42,6 +44,9 @@ impl CandidateEngine for MockEngine {
     }
     fn cancel(&mut self) {
         *self.log.cancels.borrow_mut() += 1;
+    }
+    fn symbols_for(&self, hiragana: &str) -> Vec<String> {
+        self.log.symbols.borrow().iter().filter(|(k, _)| k == hiragana).flat_map(|(_, v)| v.clone()).collect()
     }
     /// 表にある読みと `Log::headwords` の読みが辞書の見出し。
     fn has_reading(&self, hiragana: &str) -> bool {
@@ -3268,4 +3273,35 @@ fn 開発用語の一覧の語は3文字でも助詞の前で英語の頭にし_
         type_keys(&mut c, keys);
         assert_eq!(c.preedit(), shown, "{keys}");
     }
+}
+
+#[test]
+fn dictionary_symbols_come_after_the_engine_candidates_and_the_emoji_block_before_raw() {
+    let log = Log::default();
+    *log.symbols.borrow_mut() = vec![("かっこ".to_string(), ["()", "（）", "[]", "()"].iter().map(ToString::to_string).collect())];
+    let engine = MockEngine { log, table: vec![("かっこ".to_string(), ["括弧", "格好", "確固", "各個"].iter().map(ToString::to_string).collect())] };
+    let lexicon = FakeLexicon::default().with_emoji(|r| if r == "かっこ" { vec!["（）".to_string(), "「」".to_string()] } else { Vec::new() });
+    let mut c = Composer::new(engine, lexicon);
+    c.push_input("kakko", "かっこ", "");
+    assert!(c.begin_conversion());
+    let list = c.candidates();
+    let texts: Vec<&str> = list.iter().map(|x| x.text.as_str()).collect();
+    assert_eq!(texts, ["括弧", "格好", "確固", "（）", "「」", "各個", "()", "[]", "kakko"]);
+    assert!(list[6..8].iter().all(|x| x.source == Source::Emoji && x.engine_rank().is_none()));
+}
+
+#[test]
+fn dictionary_symbols_are_capped() {
+    let log = Log::default();
+    let many: Vec<String> = (0..SYMBOL_WORD_MAX + 20).map(|i| format!("s{i}")).collect();
+    *log.symbols.borrow_mut() = vec![("かっこ".to_string(), many)];
+    let engine = MockEngine { log, table: vec![("かっこ".to_string(), vec!["括弧".to_string()])] };
+    let mut c = Composer::new(engine, FakeLexicon::default());
+    c.push_input("kakko", "かっこ", "");
+    assert!(c.begin_conversion());
+    let texts: Vec<&str> = c.candidates().iter().map(|x| x.text.as_str()).collect();
+    assert_eq!(texts.len(), 1 + SYMBOL_WORD_MAX + 1, "{texts:?}");
+    assert_eq!(texts[1], "s0");
+    assert_eq!(texts[SYMBOL_WORD_MAX], format!("s{}", SYMBOL_WORD_MAX - 1));
+    assert_eq!(texts.last(), Some(&"kakko"));
 }

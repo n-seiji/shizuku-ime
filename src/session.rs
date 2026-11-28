@@ -110,6 +110,24 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         self.composer.candidates().iter().map(|c| c.text.clone()).collect()
     }
 
+    /// 組成の先頭の記号を半角のまま入れるか。`)` は、今の行に閉じていない開き括弧があればそれと同じ幅、なければ直前が ASCII かで決める。
+    fn half_width_at_start(&self, text: &str) -> bool {
+        if text == ")" {
+            match crate::context::unmatched_paren(&self.context) {
+                Some('(') => return true,
+                Some(_) => return false,
+                None => {}
+            }
+        }
+        self.after_ascii && HALF_WIDTH_AFTER_ASCII.contains(text)
+    }
+
+    /// 組成に入る `)` を全角にするか。今の行 (文脈 + 組成中の文字列) の、閉じていない開き括弧のうちいちばん内側が `（` のとき。
+    /// 英語の組成 (Dangling / Literal / Mixed) に入る `)` は、かなの組成の `)` (→ `）`) と同じ幅にそろえる。
+    fn closes_full_width(&self, text: &str) -> bool {
+        text == ")" && crate::context::unmatched_paren(&format!("{}{}", self.context, self.composer.commit_preview())) == Some('（')
+    }
+
     /// 変換モードを切り替える。組成中なら表示を新しいモードに合わせ直す。
     pub fn set_live(&mut self, live: bool) -> Vec<Effect> {
         self.composer.set_live(live);
@@ -175,7 +193,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
             return Outcome { handled, action: None, phase, effects: fx };
         }
         let phase = self.phase();
-        if phase == Phase::Empty && self.after_ascii && matches!(key, Key::Punct | Key::Mark) && text.len() == 1 && HALF_WIDTH_AFTER_ASCII.contains(text) {
+        if phase == Phase::Empty && matches!(key, Key::Punct | Key::Mark) && text.len() == 1 && self.half_width_at_start(text) {
             fx.push(Effect::Insert { text: text.to_string(), tail: None });
             return Outcome { handled: true, action: Some(Action::InsertDirect), phase, effects: fx };
         }
@@ -335,6 +353,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
                 self.show_typing(fx)
             }
             Action::StartLiteral | Action::TypeLiteral => {
+                let text = if self.closes_full_width(text) { "）" } else { text };
                 self.composer.push_literal(text);
                 self.show_typing(fx)
             }
@@ -375,6 +394,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
                 true
             }
             Action::CommitThenInsert => {
+                let text = if self.closes_full_width(text) { "）" } else { text };
                 self.commit_and_insert(gates, text, fx);
                 true
             }
@@ -1171,6 +1191,32 @@ mod tests {
         session.handle(&ALLOW, classify('a'), "a");
         session.handle(&ALLOW, classify('!'), "!");
         assert_eq!(session.marked_text(), "あ！");
+    }
+
+    #[test]
+    fn 対応する開き括弧が今の行にあれば閉じ括弧の幅はそれに合わせる() {
+        for (context, want_direct) in [
+            ("（dev", false),
+            ("今日は（dev", false),
+            ("foo(日本語", true),
+            ("foo(bar", true),
+            ("（a）foo(bar", true),
+            ("foo(bar)（baz", false),
+            ("(a)", true),
+            ("（a）dev", true),
+            ("前の行（\nfoo", true),
+        ] {
+            let mut session = Session::new(Composer::new(NullEngine, FakeLexicon::default()), FakeMemory::default(), ConversionMode::Space);
+            session.set_context(context, None, false);
+            let outcome = session.handle(&ALLOW, classify(')'), ")");
+            if want_direct {
+                assert_eq!(inserted(&outcome), [")"], "{context:?}");
+                assert_eq!(session.phase(), Phase::Empty, "{context:?}");
+            } else {
+                assert!(inserted(&outcome).is_empty(), "{context:?}");
+                assert_eq!(session.marked_text(), "）", "{context:?}");
+            }
+        }
     }
 
     #[test]

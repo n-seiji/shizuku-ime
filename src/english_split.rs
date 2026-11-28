@@ -17,6 +17,11 @@ const DICTIONARY_MIN_LEN: usize = 4;
 /// 続きの先頭をカタカナ語の読みと見なす最小のかな数 (`starts_with_katakana_word`)。
 const KATAKANA_WORD_MIN_KANA: usize = 3;
 
+/// 開発用語のあとに続く名詞 (devkankyou の かんきょう) と見なす辞書の見出しの最小のかな数。短い見出し (かん, いち) は日本語の打ちかけと紛れる。
+const NOUN_MIN_KANA: usize = 3;
+/// 名詞と見なす見出しの最大のかな数。長い読みで辞書の問い合わせを増やさないための上限 (辞書の見出しはほぼこれより短い)。
+const NOUN_MAX_KANA: usize = 10;
+
 /// 助詞で始まらない続き (loginjinihiraku の じに…) を許すとき、頭に含まれているべき字。
 /// 日本語のローマ字ではほぼ使わない (l, x は小文字かなだけ)。time + い (timei) のような日本語の打ち間違いを切らないための歯止め。
 const FOREIGN_LETTERS: [char; 4] = ['l', 'q', 'v', 'x'];
@@ -115,6 +120,80 @@ fn starts_with_katakana_word(tail: &[(String, String)], is_reading: &impl Fn(&st
     false
 }
 
+/// 続きのかなの先頭が `TAILS` の助詞か。
+fn starts_with_particle(tail: &[(String, String)]) -> bool {
+    let mut prefix = String::new();
+    tail.iter().any(|(_, kana)| {
+        prefix.push_str(kana);
+        TAILS.contains(&prefix.as_str())
+    })
+}
+
+/// 名詞が続けて並ぶ数の上限 (`starts_with_noun`)。
+const MAX_NOUNS: usize = 2;
+
+/// 続きのかなの先頭が、辞書の見出し (min かな以上) の名詞で、そのあとが何も無いか、助詞で始まる自然なかなか、さらに別の名詞 (2 かな以上) のどれかか。
+/// 名詞は続けて `MAX_NOUNS` 個まで (devkankyoukouchiku → dev環境構築)。それより長い名詞だけの並びは分けない。続きが長くても辞書を引く回数がこれで抑えられる。
+/// 見出しの前方一致だけでは足りない (かんきょ + う は名詞の途中なので使わない)。
+/// 最初の名詞の打鍵がそれ自体英単語 (gitmain の main) なら名詞と見なさない (is_english_keys)。
+fn starts_with_noun(tail: &[(String, String)], min: usize, is_reading: &impl Fn(&str) -> bool, is_english_keys: &impl Fn(&str) -> bool) -> bool {
+    let mut chain = NounChain { tail, is_reading, ends: vec![None; tail.len()], memo: vec![[None; MAX_NOUNS]; tail.len()] };
+    chain.noun_ends(0, min).into_iter().any(|e| {
+        let keys: String = tail[..e].iter().map(|(keys, _)| keys.as_str()).collect();
+        !is_english_keys(&keys) && chain.follows(e, MAX_NOUNS - 1)
+    })
+}
+
+/// `starts_with_noun` の、位置ごとの名詞の終わりと判定の控え。
+struct NounChain<'a, R> {
+    tail: &'a [(String, String)],
+    is_reading: &'a R,
+    /// 位置から始まる 2 かな以上の名詞の終わりの位置。
+    ends: Vec<Option<Vec<usize>>>,
+    /// (位置, 残りの名詞の数 - 1) の `follows`。
+    memo: Vec<[Option<bool>; MAX_NOUNS]>,
+}
+
+impl<R: Fn(&str) -> bool> NounChain<'_, R> {
+    /// 位置 k から始まる名詞 (min かな以上、`NOUN_MAX_KANA` かなまでの見出し) の終わりの位置。
+    fn noun_ends(&self, k: usize, min: usize) -> Vec<usize> {
+        let (mut reading, mut count, mut ends) = (String::new(), 0, Vec::new());
+        for (e, (_, kana)) in self.tail.iter().enumerate().skip(k) {
+            reading.push_str(kana);
+            count += kana.chars().count();
+            if count > NOUN_MAX_KANA {
+                break;
+            }
+            if count >= min && (self.is_reading)(&reading) {
+                ends.push(e + 1);
+            }
+        }
+        ends
+    }
+
+    /// tail[k..] が空か、助詞で始まる自然なかなか、あと left 個までの名詞のあとがまたそうなるか。
+    fn follows(&mut self, k: usize, left: usize) -> bool {
+        let rest = &self.tail[k..];
+        if rest.is_empty() || (starts_with_particle(rest) && natural_kana(rest)) {
+            return true;
+        }
+        if left == 0 {
+            return false;
+        }
+        if let Some(known) = self.memo[k][left - 1] {
+            return known;
+        }
+        let ends = match &self.ends[k] {
+            Some(ends) => ends.clone(),
+            None => self.noun_ends(k, 2),
+        };
+        self.ends[k] = Some(ends.clone());
+        let found = ends.into_iter().any(|e| self.follows(e, left - 1));
+        self.memo[k][left - 1] = Some(found);
+        found
+    }
+}
+
 /// raw を 英単語 + 助詞などで始まるかな に分ける。分けられなければ None。
 /// 英単語と見なすのは、全体がかなにしきれない (artifact の rt)、英語として確定したことのある語、
 /// または辞書の英単語 (4 文字以上。merge, commit) のいずれか。
@@ -122,7 +201,7 @@ fn starts_with_katakana_word(tail: &[(String, String)], is_reading: &impl Fn(&st
 /// (done を英語で選んだ後でも donewo を done + を にしない)。かなにしきれない語 (git) は確定済みなら分ける。
 /// 上の分け方で見つからず、全体がかなにしきれて、頭に l q v x を含む語 (login) のときに限り、助詞で始まらない続きでも分ける (loginjinihiraku → login + じに…)。
 /// 同じ頭 (l q v x を含む語) なら、全体がかなにしきれなくても (null の l)、続きがカタカナ語の読み (3 かな以上で小さいかなを含む。ちぇっく, ふぁいる) で始まり、そのあとが自然なかななら分ける (nulltyekku → null + ちぇっく)。
-/// 開発用語の一覧 (`is_dev_word`) の語は、長さやかな読みにかかわらず、続きが助詞などで始まるなら頭にする (gitwo → gitを, tokenga → tokenが)。ただし打鍵全体のかなの先頭が、頭のかなより長い辞書の見出し になるなら (jointo = ジョイント, todonotumari) 頭にしない。
+/// 開発用語の一覧 (`is_dev_word`) の語は、長さやかな読みにかかわらず、続きが助詞などで始まるか、辞書の名詞 (3 かな以上の見出し。devkankyou → dev環境) で始まるなら頭にする (gitwo → gitを, tokenga → tokenが)。ただし打鍵全体のかなの先頭が、頭のかなより長い辞書の見出し になるなら (jointo = ジョイント, todonotumari) 頭にしない。
 /// 全体がまだ英単語の途中 (informa) なら分けない。
 /// 「全体がかなにしきれる」は、打ちかけ (finished でない) なら末尾の未確定ローマ字 (loginj の j) を含んでよい。
 /// finished は Enter などで打ち終えたとき。途中なら末尾の未確定ローマ字を許す。
@@ -135,23 +214,27 @@ pub fn split(
     is_japanese_reading: impl Fn(&str) -> bool,
     is_dev_word: impl Fn(&str) -> bool,
 ) -> Option<Split> {
-    if raw.len() < 3 || !raw.bytes().all(|b| b.is_ascii_lowercase()) {
+    // 数字 (k8s) は開発用語の頭のときだけ通す。それ以外の分け方 (下の 2 つ) は小文字だけの打鍵に限る。
+    if raw.len() < 3 || !is_typed_word(raw) {
         return None;
     }
+    let letters_only = raw.bytes().all(|b| b.is_ascii_lowercase());
     let (whole, _) = convert(raw, finished);
     let foreign = has_ascii(&whole);
-    let split_at = |i: usize| {
+    // 名詞の打鍵そのものが英単語 (gitmain の main) なら、英単語の並びとして名詞にしない。
+    let is_english_keys = |keys: &str| is_dev_word(keys) || knows(keys) || is_dictionary_word(keys);
+    // noun_ok: 続きが助詞でなく辞書の名詞 (3 かな以上の見出し) で始まっていてもよい。開発用語の頭だけに許す。
+    let split_at = |i: usize, noun_ok: bool| {
         let (head, rest) = raw.split_at(i);
         let (tail, pending) = convert(rest, finished);
         if has_ascii(&tail) || (finished && !pending.is_empty()) {
             return None;
         }
-        let mut prefix = String::new();
-        let starts_with_tail = tail.iter().any(|(_, kana)| {
-            prefix.push_str(kana);
-            TAILS.contains(&prefix.as_str())
-        });
-        starts_with_tail.then(|| Split { head: head.to_string(), tail, pending })
+        let starts_with_tail = starts_with_particle(&tail);
+        // 末尾の未確定の n は、Enter と同じに ん として判定する (てすとn は てすとん で、名詞のあとに続かない)。
+        let settled = if pending == "n" { convert(rest, true).0 } else { tail.clone() };
+        let starts_with_noun = noun_ok && starts_with_noun(&settled, NOUN_MIN_KANA, &is_japanese_reading, &is_english_keys);
+        (starts_with_tail || starts_with_noun).then(|| Split { head: head.to_string(), tail, pending })
     };
     // 開発用語の一覧の語は、長さにも かな読みにもよらず頭にする (一覧は、読みが日常の日本語にならない語だけを入れる約束)。
     // ただし打鍵全体のかな (未確定の子音の手前まで) の先頭が、頭のかなより長い辞書の見出しになるなら (jointo = ジョイント, todonotumari = とどのつまり)、見出しをまたぐので頭にしない。
@@ -177,7 +260,16 @@ pub fn split(
         let head_len = starts.iter().take_while(|(at, _)| *at < head.len()).last().map_or(0, |(_, count)| *count);
         headword_lens.iter().any(|&n| n > head_len)
     };
-    let is_word = |head: &str| (is_dev_word(head) && !crosses_headword(head)) || (knows(head) && not_japanese(head, &is_japanese_reading)) || dictionary_head(head, &is_dictionary_word, &is_japanese_reading);
+    // 全体の変換で、かな 1 つ分 (と 1 つの英字) の打鍵が終わる位置。名詞が続く分け方は、日本語の音の途中 (dom|ineito は み の途中) では切らない。
+    let unit_ends: Vec<usize> = whole
+        .iter()
+        .scan(0, |end, (typed, _)| {
+            *end += typed.len();
+            Some(*end)
+        })
+        .collect();
+    let dev_head = |head: &str| is_dev_word(head) && !crosses_headword(head);
+    let is_word = |head: &str| dev_head(head) || (knows(head) && not_japanese(head, &is_japanese_reading)) || dictionary_head(head, &is_dictionary_word, &is_japanese_reading);
     // 助詞で始まらない続きを許す分け方。外来語の綴りらしい頭と、日本語として自然な続きだけに絞る。
     // 打ちかけの未確定ローマ字 (loginj の j) は、かなにしきれない印にしない。
     // 全体の変換で かな 1 つ分の途中 (leann の lean|n は ん=nn の内側) になる位置では切らない。
@@ -224,14 +316,19 @@ pub fn split(
     // artifactwokousinnsite を artifactwokousinn + して と切ってしまうため。
     (2..raw.len())
         .rev()
-        .find_map(|i| is_word(&raw[..i]).then(|| split_at(i)).flatten())
+        .find_map(|i| is_word(&raw[..i]).then(|| split_at(i, dev_head(&raw[..i]) && unit_ends.contains(&i))).flatten())
         .or_else(|| {
             (2..raw.len()).find_map(|i| {
                 let consonant_end = !raw[..i].ends_with(['a', 'i', 'u', 'e', 'o']);
-                (consonant_end && foreign).then(|| split_at(i)).flatten()
+                (letters_only && consonant_end && foreign).then(|| split_at(i, false)).flatten()
             })
         })
-        .or_else(relaxed)
+        .or_else(|| letters_only.then(relaxed).flatten())
+}
+
+/// 英単語の頭になりうる打鍵か。小文字で始まり、小文字・数字 (k8s) だけ。
+fn is_typed_word(raw: &str) -> bool {
+    raw.bytes().next().is_some_and(|b| b.is_ascii_lowercase()) && raw.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
 /// 続き全体がこのかなのとき、英単語の綴りでもある (でも demo, まで made, して site) 続きは略語のあとの助詞として分ける。
@@ -404,17 +501,112 @@ mod tests {
     #[test]
     fn 一覧の語すべてが助詞の前で英語の頭になる() {
         let words = crate::loanword::parse_words(include_str!("../resources/dev_words.txt"));
-        let lower: Vec<&str> = words.iter().map(String::as_str).filter(|w| w.bytes().all(|b| b.is_ascii_lowercase())).collect();
-        assert!(lower.len() > 300 && lower.contains(&"main"));
-        for w in &lower {
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        assert!(words.len() > 300 && words.contains(&"main"));
+        for w in &words {
             for (tail, kana) in [("wo", "を"), ("ga", "が"), ("de", "で"), ("nisuru", "にする")] {
                 for finished in [false, true] {
                     // 打鍵全体は見出しでなく、辞書の英単語でも覚えた語でもなくても分ける。
-                    let s = split(&format!("{w}{tail}"), finished, |_| false, |_| false, |_| false, |_| false, |x| lower.contains(&x));
+                    let s = split(&format!("{w}{tail}"), finished, |_| false, |_| false, |_| false, |_| false, |x| words.contains(&x));
                     assert_eq!(s.map(|s| s.display()), Some(format!("{w}{kana}")), "{w}{tail} finished={finished}");
                 }
             }
         }
+    }
+
+    /// 開発用語の一覧が words、辞書の見出しが headwords のときの分けた表示 (打ちかけ)。
+    fn noun_split(raw: &str, words: &[&str], headwords: &[&str]) -> Option<String> {
+        split(raw, false, |_| false, |_| false, |_| false, |k| headwords.contains(&k), |w| words.contains(&w)).map(|s| s.display())
+    }
+
+    #[test]
+    fn 名詞の並びが長くても辞書の問い合わせは続く名詞の数と長さの上限で抑えられる() {
+        // api + しすてむ x 40: 名詞の切り方を全部たどると指数時間になる (しすてむ は し|すてむ, しす|てむ ... と切れる)。
+        let nouns = ["しすてむ", "しす", "てむ", "すて"];
+        let calls = std::cell::Cell::new(0usize);
+        let is_reading = |k: &str| {
+            calls.set(calls.get() + 1);
+            nouns.contains(&k)
+        };
+        // 最後の ず が名詞にも助詞にもならないので、どの切り方も失敗する (全部たどる)。
+        let raw = format!("api{}zu", "sisutemu".repeat(40));
+        assert_eq!(split(&raw, false, |_| false, |_| false, |_| false, is_reading, |w| w == "api"), None);
+        assert!(calls.get() < 40_000, "is_reading was called {} times", calls.get());
+    }
+
+    #[test]
+    fn 開発用語のあとに辞書の名詞が続くなら分ける() {
+        let nouns = ["かんきょう"];
+        assert_eq!(noun_split("devkankyou", &["dev"], &nouns).as_deref(), Some("devかんきょう"));
+        assert_eq!(noun_split("stgkankyoude", &["stg"], &nouns).as_deref(), Some("stgかんきょうで"));
+        // 名詞のあとの打ちかけの子音は残す。
+        assert_eq!(noun_split("devkankyoud", &["dev"], &nouns).as_deref(), Some("devかんきょうd"));
+    }
+
+    #[test]
+    fn 名詞の打鍵がそれ自体英単語なら名詞の続きにしない() {
+        // main は開発用語で、まいん (マイン) は辞書の見出し。gitmain は英単語 2 つで、git + マイン ではない。
+        assert_eq!(noun_split("gitmain", &["git", "main"], &["まいん"]), None);
+        assert_eq!(split("mergemain", false, |_| false, |w| w == "merge", |_| false, |k| k == "まいん", |w| w == "main" || w == "merge"), None);
+        assert_eq!(noun_split("devkankyou", &["dev"], &["かんきょう"]).as_deref(), Some("devかんきょう"));
+    }
+
+    #[test]
+    fn 名詞で始まる分け方は開発用語の頭に限る() {
+        let nouns = ["かんきょう"];
+        // 開発用語でない頭 (辞書の英単語も、語でない綴りも) は名詞が続いても分けない。
+        assert_eq!(noun_split("devkankyou", &[], &nouns), None);
+        assert_eq!(split("buildkankyou", false, |_| false, |w| w == "build", |_| false, |k| nouns.contains(&k), |_| false), None);
+    }
+
+    #[test]
+    fn 名詞は3かな以上の見出しで終わりが自然なかなのときだけ使う() {
+        // 2 かなの語 (かん) や、見出しでない読みでは分けない。
+        assert_eq!(noun_split("devkan", &["dev"], &["かん"]), None);
+        assert_eq!(noun_split("devkankyou", &["dev"], &["かんきょ"]), None);
+        // 名詞のあとが外来語の綴りの切れ端 (ふぁ) なら分けない。
+        assert_eq!(noun_split("devkankyoufa", &["dev"], &["かんきょう"]), None);
+        // 名詞のあとが英字のまま (kankyouhx) なら打ち終えたときは分けない。
+        assert_eq!(split("devkankyouh", true, |_| false, |_| false, |_| false, |k| k == "かんきょう", |w| w == "dev"), None);
+    }
+
+    #[test]
+    fn 名詞のあとの打ちかけの_n_は確定と同じく_ん_として判定する() {
+        let nouns = ["てすと", "かん"];
+        let both = |raw: &str| (noun_split(raw, &["dev"], &nouns), split(raw, true, |_| false, |_| false, |_| false, |k| nouns.contains(&k), |w| w == "dev").map(|s| s.display()));
+        // てすと + ん は名詞のあとに続かないので、打ちかけでも分けない (Enter で ん になれば分けないのと同じ)。
+        assert_eq!(both("devtesuton"), (None, None));
+        // てすと + かん は名詞 + 名詞なので、どちらでも分ける。
+        assert_eq!(both("devtesutokan"), (Some("devてすとかn".to_string()), Some("devてすとかん".to_string())));
+    }
+
+    #[test]
+    fn 名詞を使う分け方は日本語の音の途中では切らない() {
+        // dom|ineito は み の途中、pip|erinn は ぺ の途中。見出し (いねいと, えりん) が続いて見えても日本語のカタカナ語として読む。
+        assert_eq!(noun_split("domineito", &["dom"], &["いねいと"]), None);
+        assert_eq!(noun_split("piperinn", &["pip"], &["えりん"]), None);
+        // 音の切れ目 (a|pi の あぴ のあと) なら分ける。
+        assert_eq!(noun_split("apikankyou", &["api"], &["かんきょう"]).as_deref(), Some("apiかんきょう"));
+    }
+
+    #[test]
+    fn 名詞を使う分け方でも見出しをまたぐ日本語は分けない() {
+        // mainichi (まいにち) と、名詞が続くだけの日本語の読み。
+        assert_eq!(noun_split("mainichi", &["main"], &["まいにち", "いち"]), None);
+        assert_eq!(noun_split("mainichikankyou", &["main"], &["まいにち", "かんきょう"]).as_deref(), None);
+    }
+
+    #[test]
+    fn 数字を含む開発用語のあとの助詞も分ける() {
+        assert_eq!(dev_split("k8sni", &["k8s"]).as_deref(), Some("k8sに"));
+        assert_eq!(dev_split("base64wo", &["base64"]).as_deref(), Some("base64を"));
+        assert_eq!(dev_split("s3de", &["s3"]).as_deref(), Some("s3で"));
+        assert_eq!(dev_split("ec2ga", &["ec2"]).as_deref(), Some("ec2が"));
+        // 数字を含んでも一覧の語でなければ分けない。
+        assert_eq!(dev_split("kyou1ni", &["k8s"]), None);
+        assert_eq!(dev_split("abc1ni", &[]), None);
+        assert_eq!(shown("abc1ni"), None);
+        assert_eq!(shown("abc1niwo"), None);
     }
 
     #[test]
