@@ -32,7 +32,7 @@ description = "現挙動の固定 (tools/characterization.txt)。リアーキ中
 run = "cargo run --release -- --simulate-file tools/characterization.txt"
 
 [tasks.dev-words]
-description = "resources/dev_words.txt の全語を 1 語ずつ打って Enter し、その語のまま確定されるか確かめる (審判なし。例外は scripts/check-dev-words.sh)"
+description = "resources/dev_words.txt の全語を 1 語ずつ打って Enter し、その語のまま確定されるか (語 + wo は 語 + を か)、打鍵の途中の下線が Enter の確定と同じかを確かめる (審判なし。例外は scripts/check-dev-words.sh)"
 run = "scripts/check-dev-words.sh"
 
 [tasks.wysiwyg]

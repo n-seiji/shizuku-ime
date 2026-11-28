@@ -5,6 +5,7 @@
 // ローマ字そのまま(raw)など engine 以外の候補は順位を持たない。
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 
 use crate::context;
 use crate::deps::Lexicon;
@@ -368,6 +369,9 @@ pub struct Composer<E: CandidateEngine, L: Lexicon> {
     split_origin: Option<(Vec<Segment>, String)>,
     /// `fold_acronym` が作った、略語の手前 (固定のあとの残り) の見え方の候補。手前の読みと固定の長さが同じ間は変換し直さずに使い回し、固定中に組み替えを戻すときの候補列も作り直す。
     acronym_prefix: Option<(String, Vec<Candidate>)>,
+    /// `english_split` の最後の (打鍵列, 結果)。打ちかけ・打ち終えの順。1 打鍵の中で下線・確定・live 変換が同じ分割を何度も引くので、打鍵列が変わるまで使い回す。
+    /// 英語の記憶は確定のあとにしか変わらず、確定で消す (`clear`)。
+    split_memo: RefCell<[Option<(String, Option<english_split::Split>)>; 2]>,
     /// live 変換で英語分割を表示している間の、(英単語, かな部分, 英単語 + 変換したかなの候補列)。
     /// 見えている分割と、Enter で確定される分割 (未確定のローマ字を確定かなとした分割) が違えば両方持つ。
     /// 打鍵が英単語とかな部分を変えなければ変換し直さない。`reading` とは別に持つ。
@@ -394,6 +398,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             english_shown: false,
             split_origin: None,
             acronym_prefix: None,
+            split_memo: RefCell::new([None, None]),
             live_split: Vec::new(),
             reading: ReadingCands { generation: 0, list: Vec::new() },
             stage: Stage::Editing,
@@ -477,7 +482,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 下線付きで見せる文字列。表示の決定はここだけ。
     pub fn preedit(&self) -> String {
-        if self.is_whole_word_pending() {
+        // 英語を打っていて打鍵列全体が英単語なら、確定 (`settle`) と同じに語の途中で切れる分割 (gitig + のれ) より語そのものを見せる。
+        if self.is_whole_word_pending() || (self.is_typing_english() && self.is_whole_word_typed()) {
             return self.raw();
         }
         if let Some(split) = self.shown_split() {
@@ -890,9 +896,10 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
     }
 
-    /// 下線付きで見せている英語分割。未確定のローマ字が無ければ、Enter で確定される分割と同じ。
+    /// 下線付きで見せ、Enter で確定する英語分割 (`settle` と同じ分割)。
+    /// 子音が未確定のローマ字か区切りかで分割を変えない (Space の flush で取り込んだあとに取り消しても同じ表示)。
     fn shown_split(&self) -> Option<english_split::Split> {
-        self.english_split(self.live && self.romaji.buffer().is_empty())
+        self.english_split(false).filter(|s| !s.pending.is_empty() && s.pending != PENDING_N).or_else(|| self.english_split(true))
     }
 
     /// いま見えている英語分割の、変換済みの表示 (英単語 + 変換したかな)。変換が無い・分割が違うなら None。
@@ -942,15 +949,21 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if !self.is_kana_editing() {
             return None;
         }
-        english_split::split(
-            &self.raw(),
+        let raw = self.raw();
+        if let Some((_, split)) = self.split_memo.borrow()[usize::from(finished)].as_ref().filter(|(held, _)| *held == raw) {
+            return split.clone();
+        }
+        let split = english_split::split(
+            &raw,
             finished,
             |w| self.lexicon.knows_english(w),
             |w| self.lexicon.is_english_word(w),
             |w| self.lexicon.is_english_prefix(w),
             |kana| self.engine.has_reading(kana),
             |w| self.lexicon.is_dev_word(w),
-        )
+        );
+        self.split_memo.borrow_mut()[usize::from(finished)] = Some((raw, split.clone()));
+        split
     }
 
     /// 英単語を 1 つの単位にまとめ、かな混じり (Mixed) として確定・変換できるようにする。
@@ -1085,13 +1098,18 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     /// 打鍵列が英語の候補になりうる文字だけか。小文字の英字だけ、または開発用語の一覧の数字を含む語 (base64) かその途中 (base6)。
+    /// 一覧の数字を含む語のあとに英字だけが続く打鍵列 (es6g, k8skankyou) も含む: 英字の組成 (gitg) と同じに、語のあとの英字で英語のままにする。
     /// 一覧の語に当たらない数字付きの打鍵列 (kyou1, git1) は今までどおり英語として扱わない。
     fn is_english_charset(&self, typed: &str) -> bool {
         let is_letter = |b: u8| b.is_ascii_lowercase();
-        typed.bytes().all(is_letter)
-            || (typed.bytes().next().is_some_and(is_letter)
-                && typed.bytes().all(|b| is_letter(b) || b.is_ascii_digit())
-                && self.lexicon.is_dev_word_prefix(typed))
+        if typed.bytes().all(is_letter) {
+            return true;
+        }
+        if !typed.bytes().next().is_some_and(is_letter) || !typed.bytes().all(|b| is_letter(b) || b.is_ascii_digit()) {
+            return false;
+        }
+        let after_digits = typed.rfind(|c: char| c.is_ascii_digit()).map_or(0, |i| i + 1);
+        self.lexicon.is_dev_word_prefix(typed) || (after_digits..typed.len()).any(|i| self.lexicon.is_dev_word(&typed[..i]))
     }
 
     /// 打鍵列全体が英語として確定したことのある語か、開発用語の一覧の語か、4 文字以上の英単語か。
@@ -1667,6 +1685,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.segments.clear();
         self.split_origin = None;
         self.acronym_prefix = None;
+        self.split_memo.take();
         self.romaji.clear();
         self.hiragana.clear();
         self.reset_candidates();

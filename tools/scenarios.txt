@@ -375,6 +375,22 @@ git<S-space><space>2	義t
 ()<enter>	（）
 (kyou)<space><enter>	（強）
 (kyou)<enter>	（きょう）
+# 確定済みの今の行に閉じていない開き括弧があれば、行末が ASCII でも閉じ括弧は同じ幅。なければ従来どおり (行末が ASCII なら半角)。
+(<enter>api<enter>)<enter>	（api）
+(<enter>api<enter>)<enter>)<enter>	（api））
+(<enter>dev)<enter>	（dev）\n
+kyouha<space><enter>(<enter>prod)desu<enter>	今日は（prod）です
+Tokyo(<enter>dev)<enter>	Tokyo(dev)\n
+(<enter>api<enter>)<enter>dev)<enter>	（api）dev)\n
+api<enter>(api<enter>)<enter>	api(api)\n
+api<enter>(kyou<space><enter>)<enter>	api(強)\n
+# 英語分割のあとに子音が残ったまま Space で変換し、取り消しても、下線は Enter で確定するものと同じ (`mise run wysiwyg`)
+<live>gitwok<space><esc><enter>	gitをk
+<live>devkankyouk<space><esc><enter>	dev環境k
+# 開発用語の頭のあとの名詞の打鍵がそれ自体英単語なら、英語分割にしない
+gitmain<enter>	gitmain
+# 英語を打っていて打鍵列全体が英単語なら、下線も語の途中で切れる分割 (gitig + のれ) でなく語そのもの
+gitignore<enter>	gitignore
 [kyou]<space><enter>	「強」
 [kyou]<enter>	「きょう」
 kyou[<space><enter>	強「
@@ -980,7 +996,7 @@ tokenga<space><enter>	tokenが
 tokenwo<space><enter>	tokenを
 gitwo<enter>	gitを
 # 英単語のあとにカタカナ語が続く: 頭に l q v x を含む語 (null, build) のあとで、続きがカタカナ語の読み (ちぇっく, ふぁいる) で始まれば、小さいかなを含んでいても切る (nulltyekkuga → nullチェックが)。
-# 全体が英単語の綴り (nullable, buildfile) や、頭に l q v x の無い語 (testkeesu) は今までどおり。
+# 全体が英単語の綴り (nullable, buildfile) や、頭に l q v x の無い辞書の語 (water) は今までどおり。開発用語の頭 (test) は辞書の名詞のあとの規則で、名詞の読み (ふぁいる) が続けば分ける。
 <live>nulltyekkuga<enter>	nullチェックが
 <live>nulltyekku<enter>	nullチェック
 nulltyekkuga<space><enter>	nullチェックが
@@ -992,7 +1008,9 @@ nulltyekku<space><enter>	nullチェック
 <live>buildfile<enter>	buildfile
 <live>loginpage<enter>	loginパげ
 <live>fileformat<enter>	fileformat
-<live>testkeesu<enter>	testkeesu
+<live>waterfairu<enter>	waterfairu
+<live>testfairu<enter>	testファイル
+<live>testtyekku<enter>	testチェック
 <live>apikii<enter>	アピ聞い
 <live>loginjinihiraku<enter>	login時に開く
 <live>loginfa<enter>	ォ銀ふぁ
@@ -1038,3 +1056,68 @@ yu-ro.<space><S-space><S-space><enter>	€。
 kyou<C-h><enter>	きょ
 kyou<C-m>	きょう
 <C-h>	
+# 開発用語 (dev_words.txt) + 辞書の名詞 (3 かな以上の見出し) は、助詞が続かなくても英語の頭にする (devkankyou → dev環境)。名詞のあとは何も無いか、助詞か、別の名詞。打鍵全体のかなが見出しになる日本語 (毎日) や、辞書の英単語・語でない綴りの頭では分けない。
+devkankyou<space><enter>	dev環境
+devkankyou<enter>	devかんきょう
+<live>devkankyou<enter>	dev環境
+stgkankyoude<space><enter>	stg環境で
+<live>stgkankyoude<enter>	stg環境で
+devkankyoudesu<space><enter>	dev環境です
+devkankyoukouchiku<space><enter>	dev環境構築
+infrakankyou<space><enter>	infra環境
+mainichikankyou<space><enter>	毎日環境
+sedaikankyou<space><enter>	世代間強
+# 開発用語のあとの - の扱いは、名詞の分割を入れる前と同じ。
+devsa-ba-node-tawo<space><enter>	devsa-バーのデータを
+apiyu-za-ni<space><enter>	アピユーザーに
+wikiyu-za-no<space><enter>	wikiユーザーの
+stgku-te<enter>	stgku-て
+tokenga-do<space><enter>	tokenが-do
+pre-commit<enter>	pre-commit
+merge-<enter>	merge-\n
+corsera-<enter>	corsera-\n
+artifactwo-<enter>	artifactを-
+repo-name<enter>	れぽーなめ
+# 数字を含む開発用語の助詞と名詞。語のあとに英字が続く間 (ec2d, k8skan, es6g) は、英字の組成と同じに打鍵のまま見せて確定する。
+k8sni<enter>	k8sに
+s3wo<enter>	s3を
+base64wo<enter>	base64を
+es6g<enter>	es6g
+es2020ga<enter>	es2020が
+css3ga<enter>	css3が
+http3de<enter>	http3で
+ipv4de<enter>	ipv4で
+ec2de<enter>	ec2で
+ec2ga<enter>	ec2が
+ec2k<enter>	ec2k
+k8skankyou<enter>	k8sかんきょう
+k8snn<enter>	k8snn
+s3tesuto<enter>	s3てすと
+s3kyou<enter>	s3きょう
+ec2kyou<enter>	ec2きょう
+# インフラ・クラウドの語 (dev_words.txt)
+infrawo<enter>	infraを
+vpcni<enter>	vpcに
+terraformwo<enter>	terraformを
+grafanani<enter>	grafanaに
+kafkaga<enter>	kafkaが
+# 名詞のあとの打ちかけの n は、確定と同じに ん として分け方を決める (devてすと + n は分けない)。
+devtesuton<enter>	devtesuton
+<live>devtesutokan<enter>	devテスト間
+devtesutokankyou<enter>	devてすとかんきょう
+<live>devtesutokankyou<enter>	devテスト環境
+mergetesuton<enter>	mergetesuton
+mergetesutoapin<enter>	mergetesutoapin
+# 閉じ括弧の幅は、確定する組成の中の開き括弧も数える (組成の中で閉じた括弧は対にする)。
+(<enter>min(x)<enter>	（min(x)\n
+(<enter>foo(bar)<enter>	（foo(bar)\n
+# 開き括弧が `（` のとき、英語の組成 (Dangling / 大文字の Literal / 英語分割の Mixed) に入る `)` も `）`。`（` が無ければ半角のまま。
+kyouha(<enter>Dev)<enter>	きょうは（Dev）
+(<enter>API)<enter>	（API）
+(<enter>devwo)<enter>	（devを）
+(<enter>devkankyou)<enter>	（devかんきょう）
+(<enter>Tokyo)<enter>	（Tokyo）
+kyouha(dev)<enter>	kyouha(dev)\n
+min(x)<enter>	min(x)\n
+foo(bar)<enter>	foo(bar)\n
+Tokyo(dev)<enter>	Tokyo(dev)

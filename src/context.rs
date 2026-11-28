@@ -166,6 +166,21 @@ pub fn ends_ascii(context: &str) -> bool {
     current_line(context).trim_end().chars().next_back().is_some_and(|c| c.is_ascii() && !c.is_ascii_control())
 }
 
+/// 今の行で閉じられていない開き括弧 (`(` か `（`) のうち、いちばん内側のもの。閉じ括弧は幅によらず直前の開き括弧と対にする。
+pub fn unmatched_paren(context: &str) -> Option<char> {
+    let mut open: Vec<char> = Vec::new();
+    for c in current_line(context).chars() {
+        match c {
+            '(' | '（' => open.push(c),
+            ')' | '）' => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    open.last().copied()
+}
+
 /// 今の行の末尾に続く ASCII 数字の並び (空白は飛ばさない: `"11 "` は空)。
 pub fn trailing_digits(context: &str) -> &str {
     let line = current_line(context);
@@ -181,6 +196,17 @@ pub fn at_line_start(context: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 閉じていない開き括弧のうち内側のものを返す() {
+        assert_eq!(unmatched_paren("foo(bar"), Some('('));
+        assert_eq!(unmatched_paren("（a"), Some('（'));
+        assert_eq!(unmatched_paren("(a（b"), Some('（'));
+        assert_eq!(unmatched_paren("(a（b）"), Some('('));
+        assert_eq!(unmatched_paren("(a)"), None);
+        assert_eq!(unmatched_paren("前（\nfoo"), None);
+        assert_eq!(unmatched_paren("a)"), None);
+    }
 
     #[test]
     fn 今の行の末尾の数字だけを返す() {
