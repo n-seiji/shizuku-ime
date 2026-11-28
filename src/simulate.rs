@@ -8,7 +8,8 @@
 //
 // IMK 側のイベント (番号は candidates 表示と同じ 1 起点):
 // <pick:N> 候補パネルで N 番目をクリック / <highlight:N> パネルのハイライトを N 番目へ /
-// <live> <space-mode> 変換モードをライブ変換 / スペース変換へ / <commit-all> 入力ソース切替などで組成を確定。
+// <live> <space-mode> 変換モードをライブ変換 / スペース変換へ / <commit-all> 入力ソース切替などで組成を確定 / <click> クリックの mouseDown (組成を確定し、クリックはホストに渡す)。
+// Ctrl+文字 (<C-p> など) は組成中なら先に確定してからアプリへ素通しする。ただし <C-h> は Backspace、<C-m> は Enter として扱う。
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -68,6 +69,7 @@ enum Step {
     Live,
     SpaceMode,
     CommitAll,
+    Click,
 }
 
 fn token_step(name: &str) -> Result<Step, String> {
@@ -81,6 +83,7 @@ fn token_step(name: &str) -> Result<Step, String> {
             "live" => Step::Live,
             "space-mode" => Step::SpaceMode,
             "commit-all" => Step::CommitAll,
+            "click" => Step::Click,
             _ => Step::Key(token_key(name)?),
         },
     };
@@ -283,9 +286,9 @@ impl Sim {
         }
     }
 
-    /// imk.rs の handleEvent と同じ input::route と Controller でキーを処理する。
+    /// imk.rs の handleEvent と同じ input::route_while と Controller でキーを処理する。
     fn press(&mut self, key: &KeyInput) {
-        if !self.controller.on_key(input::route(key), self.client.clone()) {
+        if !self.controller.on_key(input::route_while(key, self.controller.is_composing()), self.client.clone()) {
             self.pass_through(key);
         }
     }
@@ -317,6 +320,7 @@ impl Sim {
                 }
             }
             Step::CommitAll => self.controller.on_commit_composition(Some(self.client.clone())),
+            Step::Click => self.controller.on_mouse_down(self.client.clone()),
         }
         Ok(())
     }
@@ -628,7 +632,7 @@ mod tests {
 
     #[test]
     fn imk_イベントのトークンを解釈する() {
-        let steps: Vec<_> = parse_keys("<pick:2><highlight:3><live><space-mode><commit-all>")
+        let steps: Vec<_> = parse_keys("<pick:2><highlight:3><live><space-mode><commit-all><click>")
             .unwrap()
             .into_iter()
             .map(|(_, s)| s)
@@ -641,6 +645,7 @@ mod tests {
                 Step::Live,
                 Step::SpaceMode,
                 Step::CommitAll,
+                Step::Click,
             ]
         );
     }

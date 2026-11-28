@@ -230,6 +230,10 @@ kyou<space><space><C-k><enter>	キョウ
 <F7>	
 <C-a>	
 kyou<C-a>
+kyou<C-p>	きょう
+kyou<space><C-p>	強
+kyouha<C-p>	きょうは
+k<C-p>	k
 kyou<C-;><enter>	kyou
 kyou<C-:><enter>	ｷｮｳ
 kyonn<enter>	きょん
@@ -1031,3 +1035,6 @@ kakeru<space><pick:4>	×
 kakeru!<space><S-space><S-space><enter>	×！
 yu-ro.<space><S-space><S-space><enter>	€。
 <live>kaomozi<enter>	顔文字
+kyou<C-h><enter>	きょ
+kyou<C-m>	きょう
+<C-h>	

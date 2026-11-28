@@ -148,8 +148,12 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
             }
         }
         match route {
-            // Cmd / Ctrl / Option のショートカット (貼り付け・取り消し・全選択など) は、文脈に触れない。
-            Route::PassThrough => false,
+            // Cmd / Ctrl / Option のショートカット (貼り付け・取り消し・全選択・Ctrl+P など) は、文脈を捨てない。
+            // ホストがカーソルを動かすとマーク文字列も付いて動くので、組成中なら先に確定してから素通しする。
+            Route::PassThrough => {
+                self.commit_if_composing(&client);
+                false
+            }
             Route::Translit(form) => self.dispatch(Key::Translit(form), "", &client),
             Route::Keys(keys) => {
                 let handled = keys.iter().fold(false, |handled, (key, text)| self.dispatch(*key, text, &client) || handled);
@@ -192,6 +196,23 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         let effects = self.session.borrow_mut().commit_selected(&gates, text);
         self.run(effects, Some(&client));
         self.sync_activity();
+    }
+
+    /// 未確定のローマ字か組成中の文字がある。
+    pub fn is_composing(&self) -> bool {
+        self.session.borrow().has_pending()
+    }
+
+    /// 組成中ならカーソルが動く前に commitComposition と同じに確定する。何も組成していなければ何もしない。
+    fn commit_if_composing(&self, client: &C) {
+        if self.is_composing() {
+            self.on_commit_composition(Some(client.clone()));
+        }
+    }
+
+    /// クリックなど、ホストがカーソルを動かす操作の前触れ。組成中なら確定する (処理済みとは返さず、ホストにクリックを渡す)。
+    pub fn on_mouse_down(&self, client: C) {
+        self.commit_if_composing(&client);
     }
 
     pub fn on_commit_composition(&self, client: Option<C>) {
@@ -471,6 +492,62 @@ mod tests {
         let f = fixture();
         assert!(!f.0.on_key(Route::PassThrough, f.1.clone()));
         assert_eq!(f.1.marked(), "");
+    }
+
+    #[test]
+    fn 組成中のショートカットは先に確定してから素通しする() {
+        let f = fixture();
+        type_letters(&f, "a");
+        assert_eq!(f.1.marked(), "あ");
+        assert!(!f.0.on_key(Route::PassThrough, f.1.clone()), "ショートカット自体はホストに渡す");
+        assert_eq!(f.1.committed(), "あ", "カーソルが動く前に確定済み");
+        assert_eq!(f.1.marked(), "");
+        assert_eq!(f.0.phase(), Phase::Empty);
+        assert!(!f.2.visible());
+    }
+
+    #[test]
+    fn 変換中のショートカットは選んでいる候補を確定する() {
+        let f = fixture();
+        type_letters(&f, "a");
+        press(&f, Key::Space, " ");
+        press(&f, Key::Space, " ");
+        assert!(f.2.visible());
+        let Phase::Converting { selected, .. } = f.0.phase() else { panic!("not converting") };
+        let highlighted = f.0.candidate_texts()[selected].clone();
+        assert!(!f.0.on_key(Route::PassThrough, f.1.clone()));
+        assert_eq!(f.1.committed(), highlighted, "ハイライト中の候補がそのまま確定される");
+        assert_eq!(f.1.marked(), "");
+        assert!(!f.2.visible());
+    }
+
+    #[test]
+    fn 組成していなければショートカットは何も確定しない() {
+        let f = fixture();
+        assert!(!f.0.on_key(Route::PassThrough, f.1.clone()));
+        assert_eq!(f.1.committed(), "");
+        assert!(f.2.calls().is_empty(), "パネルにも触らない");
+    }
+
+    #[test]
+    fn 組成中のクリックは確定する() {
+        let f = fixture();
+        type_letters(&f, "a");
+        f.0.on_mouse_down(f.1.clone());
+        assert_eq!(f.1.committed(), "あ");
+        assert_eq!(f.1.marked(), "");
+        assert_eq!(f.0.phase(), Phase::Empty);
+        f.0.on_mouse_down(f.1.clone());
+        assert_eq!(f.1.committed(), "あ", "組成していないクリックは何もしない");
+    }
+
+    #[test]
+    fn 矢印キーは未確定文があれば握りつぶすのでカーソルは動かない() {
+        let f = fixture();
+        type_letters(&f, "a");
+        assert!(f.0.on_key(Route::Navigation, f.1.clone()));
+        assert_eq!(f.1.marked(), "あ");
+        assert_eq!(f.1.committed(), "");
     }
 
     #[test]
@@ -1035,6 +1112,25 @@ mod tests {
         assert!(!press(&f, Key::Up, ""));
         assert!(!press(&f, Key::Down, ""));
         assert_eq!(context_of("app.one"), "@");
+    }
+
+    #[test]
+    fn ショートカットやクリックで確定した文字列は文脈に入り_後続のショートカットでも残る() {
+        for (click, app) in [(false, "app.shortcut"), (true, "app.click")] {
+            let f = fixture();
+            f.1.set_bundle(app);
+            type_letters(&f, "a");
+            if click {
+                f.0.on_mouse_down(f.1.clone());
+            } else {
+                assert!(!f.0.on_key(Route::PassThrough, f.1.clone()));
+            }
+            assert_eq!(f.1.committed(), "あ");
+            assert_eq!(context_of(app), "あ", "click={click}");
+            assert!(!f.0.on_key(Route::PassThrough, f.1.clone()));
+            f.0.on_mouse_down(f.1.clone());
+            assert_eq!(context_of(app), "あ", "組成していないショートカットとクリックは文脈を捨てない");
+        }
     }
 
     fn tail_of(app: &str) -> Option<Rcid> {

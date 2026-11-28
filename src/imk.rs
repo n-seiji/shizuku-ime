@@ -4,7 +4,7 @@ use objc2::runtime::{AnyObject, Bool};
 use objc2::{
     declare_class, extern_class, msg_send_id, mutability, sel, ClassType, DeclaredClass,
 };
-use objc2_foundation::{NSArray, NSObject, NSString};
+use objc2_foundation::{NSArray, NSObject, NSPoint, NSString};
 
 use crate::controller::{new_session, CandidatePanel, Controller, Environment};
 use crate::imk_client::Client;
@@ -128,7 +128,7 @@ declare_class!(
         #[method(recognizedEvents:)]
         fn recognized_events(&self, _client: Option<&AnyObject>) -> usize {
             platform::guard(|| 0, || {
-                platform::NS_EVENT_MASK_KEY_DOWN
+                platform::NS_EVENT_MASK_KEY_DOWN | platform::NS_EVENT_MASK_LEFT_MOUSE_DOWN
             })
         }
 
@@ -136,14 +136,21 @@ declare_class!(
         #[method(handleEvent:client:)]
         fn handle_event(&self, event: Option<&AnyObject>, client: Option<&AnyObject>) -> Bool {
             self.guard_session(|| Bool::NO, || {
-                let (Some(event), Some(client)) = (event.and_then(platform::key_event), client) else {
+                let (Some(raw), Some(client)) = (event, client) else {
                     return Bool::NO;
                 };
-                let route = input::route(&event);
+                // handleEvent を実装しているので、IMK はマウスダウンもここへ届ける (mouseDownOnCharacterIndex には来ないことがある)。
+                if platform::is_left_mouse_down(raw) {
+                    self.note_mouse_down("handleEvent", client);
+                    return Bool::NO;
+                }
+                let Some(event) = platform::key_event(raw) else {
+                    return Bool::NO;
+                };
+                let route = input::route_while(&event, self.ivars().controller.is_composing());
                 if route == Route::PassThrough {
                     trace::record("handleEvent", "key=Shortcut action=PassThrough");
-                    // 文脈を捨てるために知らせる (常に素通し)。
-                    self.ivars().controller.on_key(route, Client::new(client));
+                    // 組成中なら先に確定させる (常に素通し)。
                     return Bool::NO;
                 }
                 let started = std::time::Instant::now();
@@ -209,6 +216,29 @@ declare_class!(
             })
         }
 
+        /// クリックでカーソルが動く前に組成を確定する。NO を返してクリックはホストに処理させる。
+        /// recognizedEvents にマウスダウンを含めたので IMK 既定の確定は働かない。handleEvent 側でも同じ確定をする (2 回目は何もしない)。
+        #[method(mouseDownOnCharacterIndex:coordinate:withModifier:continueTracking:client:)]
+        fn mouse_down(
+            &self,
+            _index: usize,
+            _point: NSPoint,
+            _flags: usize,
+            keep_tracking: *mut Bool,
+            client: Option<&AnyObject>,
+        ) -> Bool {
+            self.guard_session(|| Bool::NO, || {
+                if !keep_tracking.is_null() {
+                    // SAFETY: IMK は continueTracking に BOOL の書き込み先 (nil 可) を渡す。nil でないことは確認済み。
+                    unsafe { keep_tracking.write(Bool::NO) };
+                }
+                if let Some(client) = client {
+                    self.note_mouse_down("imk", client);
+                }
+                Bool::NO
+            })
+        }
+
         #[method(commitComposition:)]
         fn commit_composition(&self, client: Option<&AnyObject>) {
             self.guard_session(|| (), || {
@@ -229,6 +259,13 @@ impl ShizukuInputController {
             },
             f,
         )
+    }
+
+    /// クリックの前触れで組成を確定する。trace には経路と組成中かだけを書く (文字は書かない)。
+    fn note_mouse_down(&self, path: &str, client: &AnyObject) {
+        let controller = &self.ivars().controller;
+        trace::record("mouseDown", &format!("path={path} composing={}", u8::from(controller.is_composing())));
+        controller.on_mouse_down(Client::new(client));
     }
 
     fn reset_after_panic(&self) {

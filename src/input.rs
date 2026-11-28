@@ -63,6 +63,21 @@ pub fn route(input: &KeyInput) -> Route {
     stroke(input.key_code, &input.characters, input.mods.shift)
 }
 
+/// 組成中だけ Ctrl+H を Backspace、Ctrl+M を Enter として扱う (素の Backspace / Enter と同じ)。
+/// 何も組成していなければ `route` と同じ (Ctrl+H / Ctrl+M は素通し)。他の Ctrl キーはそのまま。
+pub fn route_while(input: &KeyInput, composing: bool) -> Route {
+    let routed = route(input);
+    if !(composing && routed == Route::PassThrough && input.mods.control && !input.mods.command_or_option) {
+        return routed;
+    }
+    let key = match input.characters_ignoring_modifiers.to_ascii_lowercase().as_str() {
+        "h" => Key::Backspace,
+        "m" => Key::Enter,
+        _ => return routed,
+    };
+    Route::Keys(vec![(key, String::new())])
+}
+
 /// keyCode と characters から打鍵を解釈する。特殊キーは keyCode で、それ以外は文字で分類する。
 fn stroke(key_code: u16, characters: &str, shift: bool) -> Route {
     let special = match key_code {
@@ -150,6 +165,27 @@ mod tests {
         let m = Modifiers { control: true, ..NONE };
         assert_eq!(route(&input(0, "a", m)), Route::PassThrough);
         assert_eq!(route(&input(36, "\r", m)), Route::PassThrough);
+    }
+
+    #[test]
+    fn 組成中のctrl_hはバックスペース_ctrl_mはエンターになる() {
+        let m = Modifiers { control: true, ..NONE };
+        let ctrl_h = KeyInput { key_code: 4, characters: "\u{8}".to_string(), characters_ignoring_modifiers: "h".to_string(), mods: m };
+        let ctrl_m = KeyInput { key_code: 46, characters: "\r".to_string(), characters_ignoring_modifiers: "m".to_string(), mods: m };
+        assert_eq!(route_while(&ctrl_h, true), Route::Keys(vec![(Key::Backspace, String::new())]));
+        assert_eq!(route_while(&ctrl_m, true), Route::Keys(vec![(Key::Enter, String::new())]));
+        assert_eq!(route_while(&ctrl_h, false), Route::PassThrough);
+        assert_eq!(route_while(&ctrl_m, false), Route::PassThrough);
+    }
+
+    #[test]
+    fn 組成中でも他のctrlキーとcmd_optionつきは素通しのまま() {
+        let m = Modifiers { control: true, ..NONE };
+        assert_eq!(route_while(&input(0, "p", m), true), Route::PassThrough);
+        assert_eq!(route_while(&input(0, "a", m), true), Route::PassThrough);
+        let both = Modifiers { control: true, command_or_option: true, ..NONE };
+        assert_eq!(route_while(&input(0, "h", both), true), Route::PassThrough);
+        assert_eq!(route_while(&input(0, "h", NONE), true), route(&input(0, "h", NONE)));
     }
 
     #[test]
