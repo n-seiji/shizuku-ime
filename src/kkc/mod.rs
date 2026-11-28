@@ -387,6 +387,37 @@ fn append_tail(top: &mut Vec<result::Cand>, rest: &[result::Cand], katakana: &st
     }
 }
 
+/// この文字数以下の記号だけの表記 (`()` `[]` `!` `->` `!?`) は候補に出さない。顔文字 (`^_^` `(^^)`) は 3 文字以上なので残る。
+const MAX_DROPPED_SYMBOL_CHARS: usize = 2;
+
+/// 英数字を含まない短い ASCII だけの表記 (`()` `!` `->` など)。US 配列でそのまま打てる。
+fn is_ascii_symbols(text: &str) -> bool {
+    !text.is_empty()
+        && text.chars().count() <= MAX_DROPPED_SYMBOL_CHARS
+        && text.is_ascii()
+        && !text.chars().any(|c| c.is_ascii_alphanumeric())
+}
+
+/// 読みが仮名 (かっこ -> `()`) の語。読みが記号そのもの (`>`) の語は含まない。
+fn has_kana(ruby: &str) -> bool {
+    ruby.chars().any(|c| matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}'))
+}
+
+fn is_dropped(cand: &result::Cand, reading: &str) -> bool {
+    let text = cand.text.replace('\u{1F}', "");
+    (text != reading && is_ascii_symbols(&text))
+        || cand.data.iter().any(|e| has_kana(&e.ruby) && is_ascii_symbols(&e.word.replace('\u{1F}', "")))
+}
+
+/// IME 用: 変換結果から、仮名の読みが短い ASCII 記号の表記になった候補を、先頭の枠 (`TOP_N` より前) になる前に取り除く。
+/// 候補全体が記号だけのものと、`()と自` のように語のどれかがそうなったもの。後ろの候補が繰り上がり、`last` の添字は表示と揃う。
+/// 全部落ちて空になったら、composer が平仮名・片仮名の候補を出す。`convert_all` (azooKey との一致) は変えない。
+/// 読みそのもの (`->` を打った組成の `>`) と同じ表記と、読みが記号の語は、打った記号なので残す。
+fn without_ascii_symbols(mut converted: Converted, reading: &str) -> Converted {
+    converted.main.retain(|c| !is_dropped(c, reading));
+    converted
+}
+
 /// 数字を頭に付けて変換した結果から、数字をそのまま (11 のまま) 1 語で置いた候補だけを残し、その語を外す。数字だけの候補 (`11` の FirstClause) は外すと空になるので捨てる。
 fn strip_digit_prefix(mut converted: Converted, digits: &str) -> Converted {
     converted.main = converted
@@ -467,11 +498,11 @@ impl RustEngine {
             // 直前に確定した数字 (同じ行) は読みの前に付けて変換し、候補から外す (11がつは -> 11月は)。
             let prefixed = format!("{digits}{hiragana}");
             let c = core.convert_all_open_tail(&prefixed, open_from.map(|n| n + digits.chars().count()), None);
-            converted = Some(strip_digit_prefix(c, digits)).filter(|c| !c.main.is_empty());
+            converted = Some(without_ascii_symbols(strip_digit_prefix(c, digits), hiragana)).filter(|c| !c.main.is_empty());
         }
         // 数字経路では読みそのまま (がつは / ガツハ) の候補が落ちるので、通常変換の全読み候補を末尾に補う。
-        let plain = if converted.is_some() { Some(core.convert_all_open_tail(hiragana, open_from, left)) } else { None };
-        let converted = converted.unwrap_or_else(|| core.convert_all_open_tail(hiragana, open_from, left));
+        let plain = if converted.is_some() { Some(without_ascii_symbols(core.convert_all_open_tail(hiragana, open_from, left), hiragana)) } else { None };
+        let converted = without_ascii_symbols(converted.unwrap_or_else(|| core.convert_all_open_tail(hiragana, open_from, left)), hiragana);
         let mut top: Vec<result::Cand> = converted.main[..converted.main.len().min(TOP_N)].to_vec();
         let katakana = dict::to_katakana(hiragana);
         let preferred = add_variants(core, &mut top, &katakana, body.map_or("", |b| &hiragana[b.len()..]), left);
@@ -614,6 +645,61 @@ mod tests {
 
     fn engine() -> RustEngine {
         RustEngine::with_core(Rc::new(KkcCore::open().unwrap()))
+    }
+
+    #[test]
+    fn ascii_symbol_only_candidates_are_not_shown_but_full_width_ones_are() {
+        for reading in ["かっこ", "びっくり", "はてな"] {
+            let shown = engine().with_judge(no_judge).convert(1, reading);
+            assert!(!shown.is_empty(), "{reading}");
+            assert!(shown.iter().all(|t| !is_ascii_symbols(&t.replace('\u{1F}', ""))), "{reading}: {shown:?}");
+        }
+        let mut e = engine().with_judge(no_judge);
+        let shown = e.convert(1, "かっこ");
+        assert_ne!(shown[0], "()");
+        assert_eq!(shown[0], "カッコ");
+        for want in ["（）", "「」", "『』", "【】"] {
+            assert!(shown.iter().any(|t| t == want), "{want} が残る: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn ascii_kaomoji_stay() {
+        let shown = engine().with_judge(no_judge).convert(1, "えがお");
+        assert!(shown.iter().any(|t| t == "(^^)"), "{shown:?}");
+        let shown = engine().with_judge(no_judge).convert(1, "かおもじ");
+        assert!(shown.iter().any(|t| t.chars().count() >= 3 && t.is_ascii()), "{shown:?}");
+    }
+
+    #[test]
+    fn compounds_starting_with_a_dropped_symbol_word_are_dropped() {
+        for reading in ["かっことじ", "かっこをとじる", "びっくりした"] {
+            let shown = engine().with_judge(no_judge).convert(1, reading);
+            let first8: Vec<&String> = shown.iter().take(8).collect();
+            assert!(first8.iter().all(|t| !t.starts_with("()") && !t.starts_with('!')), "{reading}: {shown:?}");
+        }
+    }
+
+    #[test]
+    fn a_symbol_reading_keeps_its_ascii_text() {
+        let shown = engine().with_judge(no_judge).convert(1, ">");
+        assert!(shown.iter().any(|t| t == ">"), "{shown:?}");
+    }
+
+    #[test]
+    fn words_stay_in_step_with_the_candidates_after_symbols_are_dropped() {
+        let mut e = engine().with_judge(no_judge);
+        let shown = e.convert(1, "かっこ");
+        for (i, text) in shown.iter().enumerate() {
+            let words: String = e.words(1, i).unwrap().iter().map(|(w, _)| w.as_str()).collect();
+            assert_eq!(&words.replace('\u{1F}', ""), text, "{i}");
+        }
+    }
+
+    #[test]
+    fn the_parity_conversion_still_has_ascii_symbols() {
+        let main = KkcCore::open().unwrap().convert_all("かっこ").main;
+        assert!(main.iter().any(|c| c.text == "()"));
     }
 
     /// 上位 9 件のうち `want` の添字。
@@ -1224,7 +1310,7 @@ mod tests {
         let mut e = RustEngine::with_core(core.clone()).with_judge(no_judge);
         for reading in ["。", "！？", "「」", "『』", "1。", "abc。"] {
             let shown = e.convert(1, reading);
-            let want: Vec<String> = core.convert_all(reading).main.iter().map(|c| c.text.replace('\u{1F}', "")).collect();
+            let want: Vec<String> = core.convert_all(reading).main.iter().map(|c| c.text.replace('\u{1F}', "")).filter(|t| !is_ascii_symbols(t)).collect();
             assert_eq!(shown, want[..shown.len().min(want.len())], "{reading}");
         }
         let shown = e.convert(2, "「」");

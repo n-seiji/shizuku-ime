@@ -1021,3 +1021,7 @@ nulltyekku<space><enter>	nullチェック
 <live>buildfairu<enter>	buildファイル
 wildfire<space><enter>	wildfire \n
 ceilingfan<space><enter>	ceilingfan \n
+kakko<space><enter>	カッコ
+kyouha.<enter>	きょうは。
+sou!?<enter>	そう！？
+egao<space><space><enter>	(^^)
