@@ -1022,6 +1022,12 @@ nulltyekku<space><enter>	nullチェック
 wildfire<space><enter>	wildfire \n
 ceilingfan<space><enter>	ceilingfan \n
 kakko<space><enter>	カッコ
+<live>kakko<enter>	カッコ
+<live>kakeru<enter>	かける
 kyouha.<enter>	きょうは。
 sou!?<enter>	そう！？
-egao<space><space><enter>	(^^)
+egao<space><space><enter>	えがお
+kakeru<space><pick:4>	×
+kakeru!<space><S-space><S-space><enter>	×！
+yu-ro.<space><S-space><S-space><enter>	€。
+<live>kaomozi<enter>	顔文字

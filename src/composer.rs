@@ -96,6 +96,10 @@ pub trait CandidateEngine {
     fn has_dictionary(&self) -> bool {
         true
     }
+    /// 読み全体がちょうど `hiragana` の記号語 (かっこ -> `()` `（）`、かお -> 顔文字)。変換には入れず、Space の候補にだけ並べる。辞書の順。
+    fn symbols_for(&self, _hiragana: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// 直近の `convert` の候補 `index` の語列 ((表記, カタカナの読み))。読むだけで、学習用の状態は取り出さない。
     /// 語の情報を持たない engine や、世代の合わない呼び出しは None。
     fn words(&self, _revision: u64, _index: usize) -> Option<Vec<(String, String)>> {
@@ -314,6 +318,9 @@ fn is_kana_char(c: char) -> bool {
 const PUNCT_KANA: [&str; 6] = ["。", "、", "！", "？", "「", "」"];
 /// 1 回の変換で入れる絵文字の上限
 const EMOJI_LIMIT: usize = 5;
+/// 1 回の変換で入れる、辞書の記号語 (`CandidateEngine::symbols_for`) の上限。候補が際限なく長くならないための数で、
+/// 実際にこれを超える読みはかおもじ・やじるし・えがお・きごうだけ (辞書の value が高い順に残す)。
+pub(crate) const SYMBOL_WORD_MAX: usize = 30;
 /// 絵文字より前に並べるエンジン候補の数
 const EMOJI_AFTER_ENGINE: usize = 3;
 /// live 変換は、読みがこの文字数 (かな) を超えてから表示を変換する。これ以下はひらがなのまま (Space の変換は別)。
@@ -1591,6 +1598,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.insert_raw_candidate(&mut list, phase, true);
         self.insert_english_candidates(&mut list, phase);
         self.insert_emoji_candidates(&mut list, phase);
+        self.insert_symbol_word_candidates(&mut list, phase);
         // 英単語でない raw は絵文字の位置に影響しないよう、最後に末尾へ足す。
         self.insert_raw_candidate(&mut list, phase, false);
         if list.is_empty() {
@@ -1778,6 +1786,22 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             .collect();
         // 絵文字は、上位 3 件のエンジン候補と英単語・raw の後ろに入れる (3 番目より前には入れない)。
         let position = Self::emoji_position(list);
+        list.splice(position..position, fresh);
+    }
+
+    /// engine の辞書にある記号語 (かっこ -> `()`、かお -> 顔文字。変換からは外してある) を、辞書の順に最大 SYMBOL_WORD_MAX 件、
+    /// エンジン候補と絵文字のあと・末尾の raw の前に入れる。手書きの記号の呼び名と絵文字の位置や上限は変えず、実語の順位も押し下げない。
+    fn insert_symbol_word_candidates(&self, list: &mut Vec<Candidate>, phase: Phase) {
+        if matches!(phase, Phase::Dangling | Phase::Mixed) || self.is_symbol() {
+            return;
+        }
+        let mut fresh: Vec<Candidate> = Vec::new();
+        for text in self.engine.symbols_for(&self.hiragana) {
+            if fresh.len() < SYMBOL_WORD_MAX && !list.iter().chain(&fresh).any(|c| c.text == text) {
+                fresh.push(Candidate { text, source: Source::Emoji });
+            }
+        }
+        let position = list.len() - usize::from(list.last().is_some_and(|c| c.source == Source::Raw));
         list.splice(position..position, fresh);
     }
 

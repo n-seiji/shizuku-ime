@@ -67,6 +67,8 @@ pub struct Found {
 pub struct LookupCache {
     map: HashMap<(char, usize), Rc<[Found]>>,
     limit: usize,
+    /// true なら、仮名の読みで表記が記号だけの語 (`Entry::is_kana_symbol`) を引かない (IME 用)。ノードごとに 1 度だけ判定し、メモに残るのは残りだけ。
+    skip_symbols: bool,
 }
 
 const CACHE_LIMIT: usize = 20_000;
@@ -76,8 +78,13 @@ impl LookupCache {
         Self::with_limit(CACHE_LIMIT)
     }
 
+    /// IME 用。仮名の読みの記号語 (かっこ -> `()`) をラティスに入れない。
+    pub fn skipping_symbols() -> Self {
+        Self { skip_symbols: true, ..Self::new() }
+    }
+
     fn with_limit(limit: usize) -> Self {
-        Self { map: HashMap::new(), limit }
+        Self { map: HashMap::new(), limit, skip_symbols: false }
     }
 
     /// `substring` (カタカナ化済み・最大 20 文字) の先頭から始まる辞書語すべて (短い順) を、ノードごとの塊で。
@@ -103,8 +110,10 @@ impl LookupCache {
                     Vec::new()
                 }
             };
+            let skip_symbols = self.skip_symbols;
             let found: Rc<[Found]> = entries
                 .into_iter()
+                .filter(|e| !(skip_symbols && e.is_kana_symbol()))
                 .map(|e| {
                     let ruby_chars = e.ruby.chars().count();
                     Found { elem: Rc::new(Elem::new(e.word, e.ruby, e.lcid as usize, e.rcid as usize, e.mid as usize, e.value)), ruby_chars }
@@ -456,12 +465,13 @@ mod tests {
         (e.word.clone(), e.ruby.clone(), e.lcid, e.rcid, e.mid, e.base.to_bits())
     }
 
-    fn check_against_uncached(limit: usize, rounds: usize) -> usize {
+    fn check_against_uncached(limit: usize, rounds: usize, skip_symbols: bool) -> usize {
         let dict = Dictionary::open_default().unwrap();
         let corpus = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/kkc_corpus.txt")).unwrap();
         let readings: Vec<&str> = corpus.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("typed-seq")).collect();
         assert!(readings.len() >= 100, "corpus too small");
         let mut cache = LookupCache::with_limit(limit);
+        cache.skip_symbols = skip_symbols;
         let mut checked = 0;
         for _ in 0..rounds {
             for r in readings.iter().step_by(readings.len() / 80 + 1) {
@@ -472,6 +482,7 @@ mod tests {
                         .prefix_entries(&sub)
                         .unwrap()
                         .into_iter()
+                        .filter(|e| !(skip_symbols && e.is_kana_symbol()))
                         .map(|e| (e.word, e.ruby, e.lcid as usize, e.rcid as usize, e.mid as usize, e.value.to_bits()))
                         .collect();
                     let got: Vec<_> = cache.lookup(&dict, &sub).iter().flat_map(|g| g.iter()).map(|f| key(&f.elem)).collect();
@@ -485,12 +496,18 @@ mod tests {
 
     #[test]
     fn node_cache_lookup_matches_uncached_lookup() {
-        assert!(check_against_uncached(CACHE_LIMIT, 2) > 500);
+        assert!(check_against_uncached(CACHE_LIMIT, 2, false) > 500);
+    }
+
+    #[test]
+    fn node_cache_lookup_matches_uncached_lookup_without_kana_symbols() {
+        assert!(check_against_uncached(CACHE_LIMIT, 2, true) > 500);
+        assert!(check_against_uncached(7, 2, true) > 500);
     }
 
     #[test]
     fn node_cache_lookup_matches_uncached_lookup_when_cleared_often() {
-        assert!(check_against_uncached(7, 2) > 500);
+        assert!(check_against_uncached(7, 2, false) > 500);
     }
 
     fn totals(l: &Lattice, idx: usize) -> Vec<f32> {
