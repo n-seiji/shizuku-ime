@@ -22,12 +22,14 @@ pub struct Config {
     pub emoji_path: Option<PathBuf>,
     /// ライブ変換の審判モデルの置き場所 (`SHIZUKU_JUDGE_DIR`、無ければアプリバンドルの Resources/judge)。
     pub judge_dir: Option<PathBuf>,
+    /// 打ち間違いの補正 (`kkc::typo`) を使うか。`SHIZUKU_TYPO=off` のときだけ切る (評価用。ほかの値・未設定は有効)。
+    pub typo_correction: bool,
 }
 
 impl Config {
     /// 何も読み書きしない設定 (`init` されていないテストの既定)。
     pub fn inert() -> Self {
-        Self { memory_dir: None, learning_enabled: false, loanwords_path: None, dev_words_path: None, dev_kana_words_path: None, emoji_path: None, judge_dir: None }
+        Self { memory_dir: None, learning_enabled: false, loanwords_path: None, dev_words_path: None, dev_kana_words_path: None, emoji_path: None, judge_dir: None, typo_correction: false }
     }
 
     pub fn from_env() -> Self {
@@ -43,8 +45,13 @@ impl Config {
             dev_kana_words_path: std::env::var_os("SHIZUKU_DEV_KANA_WORDS").map(PathBuf::from).or_else(|| bundled("dev_kana_words.txt")),
             emoji_path: std::env::var_os("SHIZUKU_EMOJI").map(PathBuf::from).or_else(|| bundled("emoji.tsv")),
             judge_dir: std::env::var_os("SHIZUKU_JUDGE_DIR").map(PathBuf::from).or_else(|| bundled("judge")),
+            typo_correction: typo_correction_from_env(),
         }
     }
+}
+
+fn typo_correction_from_env() -> bool {
+    std::env::var("SHIZUKU_TYPO").as_deref() != Ok("off")
 }
 
 /// Contents/MacOS/shizuku から見た Contents/Resources/<name>

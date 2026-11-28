@@ -12,6 +12,7 @@ pub mod lattice;
 pub mod live_backspace;
 pub mod louds;
 pub mod result;
+pub mod typo;
 pub mod variants;
 pub mod wise;
 
@@ -65,6 +66,8 @@ pub struct KkcCore {
     scratch: RefCell<lattice::Scratch>,
     /// 辞書にない開発用語のカタカナ語 (`dev_kana_words.txt`)。`open` は空のまま (azooKey と同じ結果を保つ)。上限 (`Limits`) も `open` は PARITY、`open_with_config` は IME。
     extra: lattice::ExtraWords,
+    /// 打ち間違いの補正。`open` は off (azooKey と同じ結果を保つ)、`open_with_config` は設定のとおり。
+    typo: typo::Typo,
     limits: Limits,
     /// `suru_noun_rcid` の結果 (辞書は変わらないので 1 度だけ引く)。
     suru_noun: std::cell::OnceCell<Option<elem::Rcid>>,
@@ -73,35 +76,41 @@ pub struct KkcCore {
 impl KkcCore {
     /// 辞書だけで開く (差分テストや計測は辞書にないカタカナ語の影響を受けない)。
     pub fn open() -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::default(), Limits::PARITY, false)
+        Self::open_with_extra(lattice::ExtraWords::default(), Limits::PARITY, false, typo::Typo::off())
     }
 
     /// 辞書にないカタカナ語の一覧 (設定の `dev_kana_words_path`) も使って開く。IME 本体用。
     pub fn open_with_config(config: &crate::config::Config) -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::from_file(config.dev_kana_words_path.as_deref()), Limits::IME, true)
+        Self::open_with_extra(lattice::ExtraWords::from_file(config.dev_kana_words_path.as_deref()), Limits::IME, true, if config.typo_correction { typo::Typo::new(typo::rule::ALL) } else { typo::Typo::off() })
     }
 
-    fn open_with_extra(extra: lattice::ExtraWords, limits: Limits, skip_symbols: bool) -> Result<Self, DictError> {
+    fn open_with_extra(extra: lattice::ExtraWords, limits: Limits, skip_symbols: bool, typo: typo::Typo) -> Result<Self, DictError> {
         let cache = if skip_symbols { lattice::LookupCache::skipping_symbols() } else { lattice::LookupCache::new() };
-        Ok(Self { dict: Dictionary::open_default()?, cache: RefCell::new(cache), scratch: RefCell::new(lattice::Scratch::default()), extra, limits, suru_noun: std::cell::OnceCell::new() })
+        Ok(Self { dict: Dictionary::open_default()?, cache: RefCell::new(cache), scratch: RefCell::new(lattice::Scratch::default()), extra, typo, limits, suru_noun: std::cell::OnceCell::new() })
     }
 
     /// 一覧の語を文字列で渡して開く (テスト用)。
     #[cfg(test)]
     pub fn open_with_words(words: &str) -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::parse(words), Limits::PARITY, false)
+        Self::open_with_extra(lattice::ExtraWords::parse(words), Limits::PARITY, false, typo::Typo::off())
     }
 
     /// IME と同じに仮名の読みの記号語を変換から外して開く (テスト用。上限は IME)。
     #[cfg(test)]
     pub fn open_skipping_symbols() -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::default(), Limits::IME, true)
+        Self::open_with_extra(lattice::ExtraWords::default(), Limits::IME, true, typo::Typo::off())
+    }
+
+    /// IME の上限で、打ち間違いの補正を `rules` で有効にして開く (テスト用)。
+    #[cfg(test)]
+    pub fn open_with_typo(rules: u32) -> Result<Self, DictError> {
+        Self::open_with_extra(lattice::ExtraWords::default(), Limits::IME, true, typo::Typo::new(rules))
     }
 
     /// 上限を指定して開く (テスト用)。
     #[cfg(test)]
     pub fn open_with_limits(limits: Limits) -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::default(), limits, false)
+        Self::open_with_extra(lattice::ExtraWords::default(), limits, false, typo::Typo::off())
     }
 
     #[cfg(test)]
@@ -174,7 +183,7 @@ impl KkcCore {
         let katakana = dict::to_katakana(reading);
         let chars: Vec<char> = katakana.chars().collect();
         let mut scratch = self.scratch.borrow_mut();
-        let mut lat = lattice::Lattice::build(&self.dict, &mut self.cache.borrow_mut(), &self.extra, &chars, &mut scratch);
+        let mut lat = lattice::Lattice::build(&self.dict, &mut self.cache.borrow_mut(), &self.extra, &self.typo, &chars, &mut scratch);
         if let Some(left) = left {
             lat.start_after(left);
         }
@@ -317,13 +326,15 @@ fn add_variants(core: &KkcCore, top: &mut Vec<result::Cand>, katakana: &str, tra
     let Some(&last_full) = full.last() else {
         return Vec::new();
     };
-    let origins: Vec<&[Rc<elem::Elem>]> = full.iter().take(variants::ORIGINS).map(|&i| top[i].data.as_slice()).collect();
+    // 派生候補の元にするのは打った読みどおりの候補だけ (打ち間違いの補正を使った候補からは作らない)
+    let full_typed: Vec<usize> = full.iter().copied().filter(|&i| !top[i].is_corrected()).collect();
+    let origins: Vec<&[Rc<elem::Elem>]> = full_typed.iter().take(variants::ORIGINS).map(|&i| top[i].data.as_slice()).collect();
     let mut exclude: HashSet<String> = top.iter().map(|c| c.text.replace('\u{1F}', "")).collect();
     let made = variants::generate(&origins, &exclude, &|ruby| core.headwords(ruby));
     let mut cands: Vec<result::Cand> = made
         .into_iter()
         .map(|(k, v)| {
-            let value = top[full[k]].value - variants::PENALTY;
+            let value = top[full_typed[k]].value - variants::PENALTY;
             result::Cand::new(v.text, value, v.data, result::Source::Full)
         })
         .collect();
@@ -351,7 +362,7 @@ fn nasou_candidates(core: &KkcCore, katakana: &str, trailing_punct: &str, exclud
         .main
         .iter()
         .take(TOP_N)
-        .filter(|c| c.source == result::Source::Full)
+        .filter(|c| c.source == result::Source::Full && !c.is_corrected())
         .take(variants::ORIGINS)
         .map(|c| (c.value, c.data.as_slice()))
         .collect();
@@ -369,6 +380,19 @@ fn nasou_candidates(core: &KkcCore, katakana: &str, trailing_punct: &str, exclud
     added.iter_mut().for_each(|c| append_punct(core, c, trailing_punct, &punct_elems));
     preferred.iter_mut().for_each(|text| text.push_str(trailing_punct));
     (added, preferred)
+}
+
+/// 審判がないとき、補正した全文候補を、打った読みのままの候補より後ろに回す (正しく打った読みの並びを変えない)。後ろに回した候補の添字を返し、`ranked` からは外す。
+/// 例外は、打った読みのままのどの候補よりも value が高い補正した候補で、先頭に置く (がこう -> 学校)。`allow_lead` が偽なら例外もない。
+/// `ranked[j]` は j 番目の全文枠に入る候補の添字、`values` `corrected` は添字ごと。
+fn demote_corrected(ranked: &mut Vec<usize>, values: &[f32], corrected: &[bool], allow_lead: bool) -> Vec<usize> {
+    let best = ranked.iter().filter(|&&k| !corrected[k]).map(|&k| values[k]).fold(f32::NEG_INFINITY, f32::max);
+    let leads = |k: usize| allow_lead && corrected[k] && values[k] > best;
+    let mut kept: Vec<usize> = ranked.iter().copied().filter(|&k| leads(k)).collect();
+    kept.extend(ranked.iter().copied().filter(|&k| !corrected[k]));
+    let demoted = ranked.iter().copied().filter(|&k| corrected[k] && !leads(k)).collect();
+    *ranked = kept;
+    demoted
 }
 
 /// 〜なそう の動詞形 (`preferred`) がある読みで、先頭が動詞形でないとき、動詞形を先頭にする。
@@ -400,7 +424,7 @@ fn append_tail(top: &mut Vec<result::Cand>, rest: &[result::Cand], katakana: &st
         if top.len() >= MAX_SHOWN {
             break;
         }
-        let covers_all = cand.ruby() == katakana;
+        let covers_all = !cand.is_corrected() && cand.ruby() == katakana;
         // ASCII だけ (server, VAN, @hotmail.com など) の候補は足さない。英単語は composer が loanwords.tsv から入れる。記号・絵文字は足す
         // (composer が emoji.tsv の絵文字を入れるときは、この後ろの複製を消して決まった位置に入れる)。
         let has_letter = !cand.text.is_ascii();
@@ -494,26 +518,44 @@ impl RustEngine {
         }
         // 数字経路では読みそのまま (がつは / ガツハ) の候補が落ちるので、通常変換の全読み候補を末尾に補う。
         let plain = if converted.is_some() { Some(core.convert_all_open_tail(hiragana, open_from, left)) } else { None };
-        let converted = converted.unwrap_or_else(|| core.convert_all_open_tail(hiragana, open_from, left));
+        let mut converted = converted.unwrap_or_else(|| core.convert_all_open_tail(hiragana, open_from, left));
+        // 打ち間違いを補正した全文候補は別にして、打った読みのままの候補だけで main と同じ並びを作る。補正した候補は審判にかける枠として、その後ろに足す
+        let (corrected, typed): (Vec<result::Cand>, Vec<result::Cand>) = std::mem::take(&mut converted.main).into_iter().partition(|c| c.source == result::Source::Full && c.is_corrected());
+        converted.main = typed;
         let mut top: Vec<result::Cand> = converted.main[..converted.main.len().min(TOP_N)].to_vec();
         let katakana = dict::to_katakana(hiragana);
         let preferred = add_variants(core, &mut top, &katakana, body.map_or("", |b| &hiragana[b.len()..]), left);
+        top.extend(corrected);
         let head_len = top.len();
         append_tail(&mut top, &converted.main[converted.main.len().min(TOP_N)..], &katakana);
         if let Some(plain) = &plain {
             append_tail(&mut top, &plain.main, &katakana);
         }
-        let mut order: Vec<usize> = (0..top.len()).collect();
         let slots: Vec<usize> = (0..head_len).filter(|&i| top[i].source == result::Source::Full).collect();
         let texts: Vec<String> = slots.iter().map(|&i| top[i].text.replace('\u{1F}', "")).collect();
         let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
-        let scores: Vec<f32> = slots.iter().map(|&i| top[i].value).collect();
+        let scores: Vec<f32> = slots.iter().map(|&i| top[i].value - core.typo.judge_penalty(top[i].data.iter().filter(|e| e.typo).count())).collect();
         let judged = (self.judge)(&self.context, &refs, &scores).filter(|r| is_permutation(r, slots.len()));
         let mut ranked = judged.clone().unwrap_or_else(|| (0..slots.len()).collect());
-        promote_derived(&mut ranked, &texts, &preferred, judged.is_some());
-        for (&slot, k) in slots.iter().zip(ranked) {
-            order[slot] = slots[k];
+        let mut demoted = Vec::new();
+        if judged.is_none() {
+            let values: Vec<f32> = slots.iter().map(|&i| top[i].value).collect();
+            let corrected: Vec<bool> = slots.iter().map(|&i| top[i].is_corrected()).collect();
+            // 〜なそう の動詞形がある読みは、打った読みが正しい
+            demoted = demote_corrected(&mut ranked, &values, &corrected, preferred.is_empty());
         }
+        promote_derived(&mut ranked, &texts, &preferred, judged.is_some());
+        // 全文枠の位置に並べ直す。後ろに回した候補が抜けた枠は詰める
+        let mut kept = ranked.into_iter();
+        let mut order: Vec<usize> = Vec::with_capacity(top.len() + demoted.len());
+        for p in 0..top.len() {
+            if slots.binary_search(&p).is_err() {
+                order.push(p);
+            } else if let Some(k) = kept.next() {
+                order.push(slots[k]);
+            }
+        }
+        order.extend(demoted.into_iter().map(|k| slots[k]));
         let texts: Vec<String> = order.iter().map(|&i| top[i].text.replace('\u{1F}', "")).collect();
         self.last = Some((revision, order.iter().map(|&i| top[i].data.clone()).collect()));
         texts
@@ -1263,7 +1305,7 @@ mod tests {
     fn wide_lattice_full(core: &KkcCore, reading: &str) -> Vec<(String, f32)> {
         let katakana = dict::to_katakana(reading);
         let chars: Vec<char> = katakana.chars().collect();
-        let mut lat = lattice::Lattice::build(&core.dict, &mut core.cache.borrow_mut(), &core.extra, &chars, &mut lattice::Scratch::default());
+        let mut lat = lattice::Lattice::build(&core.dict, &mut core.cache.borrow_mut(), &core.extra, &core.typo, &chars, &mut lattice::Scratch::default());
         lat.run(&core.dict, WIDE_N_BEST, None);
         let main = result::process(&core.dict, &lat, &katakana, Limits::PARITY.full).main;
         main.into_iter().filter(|c| c.source == result::Source::Full).map(|c| (c.text.replace('\u{1F}', ""), c.value)).collect()
@@ -1688,5 +1730,109 @@ mod tests {
             }
             assert_eq!(c.display(), "等を", "live={live}");
         }
+    }
+
+    fn typo_core() -> KkcCore {
+        KkcCore::open_with_typo(typo::rule::ALL).unwrap()
+    }
+
+    fn first_text(core: &KkcCore, reading: &str) -> String {
+        core.convert_all(reading).main.iter().find(|c| c.source == result::Source::Full).map(|c| c.text.clone()).unwrap_or_default()
+    }
+
+    #[test]
+    fn 打ち間違えた読みでも辞書の語が先頭の候補になる() {
+        let core = typo_core();
+        for (typed, want) in [("つずける", "続ける"), ("がこう", "学校"), ("おとさん", "お父さん"), ("あない", "案内")] {
+            let texts: Vec<String> = core.convert_all(typed).main.iter().map(|c| c.text.clone()).collect();
+            assert_eq!(texts.first().map(String::as_str), Some(want), "{typed}: {texts:?}");
+        }
+        // みなの は 皆の としても正しいので、補正した候補は先頭でなくてもよい
+        let texts: Vec<String> = core.convert_all("みなの").main.iter().map(|c| c.text.clone()).collect();
+        assert!(texts.iter().take(5).any(|t| t == "みんなの"), "{texts:?}");
+    }
+
+    #[test]
+    fn 補正した候補も読みをつなぐと打った読みになり_語の読みは打った読みのまま() {
+        let core = typo_core();
+        let converted = core.convert_all("がこうにいく");
+        let cand = converted.main.iter().find(|c| c.text.starts_with("学校")).expect("学校 の候補");
+        assert!(cand.is_corrected());
+        assert_eq!(cand.ruby(), "ガコウニイク");
+        assert!(cand.data.iter().any(|e| e.typo && e.word == "学校" && e.ruby == "ガコウ"));
+    }
+
+    #[test]
+    fn 正しく打った読みの先頭は補正が入っても変わらない() {
+        let on = typo_core();
+        let off = KkcCore::open_with_typo(0).unwrap();
+        for reading in ["おばさん", "ちず", "きょうはいいてんきですね", "がっこうにいく", "こんにちは", "ありがとうございます", "おとうさん", "あんない", "みんなのこえ", "ほんをよむ"] {
+            assert_eq!(first_text(&on, reading), first_text(&off, reading), "{reading}");
+        }
+    }
+
+    #[test]
+    fn おばさんは補正されず_おばあさんは候補に残るだけ() {
+        let core = typo_core();
+        let texts: Vec<String> = core.convert_all("おばさん").main.iter().map(|c| c.text.clone()).collect();
+        assert_eq!(texts[0], "おばさん");
+    }
+
+    #[test]
+    fn 補正を使う語は1つの候補に上限までしか入らない() {
+        let core = typo_core();
+        for reading in ["がこうにいてあんないをみなのためにつずけるおとさん", "おとさんがこうつずけるあない"] {
+            for c in core.convert_all(reading).main {
+                assert!(c.data.iter().filter(|e| e.typo).count() <= typo::MAX_PER_SENTENCE, "{reading}");
+            }
+        }
+    }
+
+    #[test]
+    fn ちずとちづは辞書にある読みの方へだけ届き_打った方は残る() {
+        let core = typo_core();
+        let texts = |reading: &str| -> Vec<String> { core.convert_all(reading).main.iter().map(|c| c.text.clone()).collect() };
+        assert!(texts("ちづ").iter().take(5).any(|t| t == "地図"), "ちづ -> 地図: {:?}", texts("ちづ"));
+        assert_eq!(texts("ちず")[0], "地図");
+        assert!(texts("ちづ").iter().any(|t| t == "ちづ"), "打った読みの候補は残る");
+        // きず -> 傷、きづ -> 傷 (辞書が キズ だけなら ヅ を ズ に直して届く)
+        assert!(texts("きづ").iter().take(5).any(|t| t == "傷"), "{:?}", texts("きづ"));
+    }
+
+    #[test]
+    fn open_は補正を持たない() {
+        let core = KkcCore::open().unwrap();
+        assert!(core.convert_all("つずける").main.iter().all(|c| !c.is_corrected()));
+        assert!(core.convert_all("がこう").main.iter().all(|c| !c.is_corrected()));
+    }
+
+    #[test]
+    fn 補正した候補は_末尾に足す候補にも単語の候補にも入らない() {
+        let core = typo_core();
+        for reading in ["かじ", "かこ"] {
+            let converted = core.convert_all(reading);
+            let (corrected, typed): (Vec<_>, Vec<_>) = converted.main.iter().partition(|c| c.is_corrected());
+            assert!(corrected.iter().all(|c| matches!(c.source, result::Source::Full | result::Source::FirstClause)), "{reading}: 単語の候補には入らない");
+            assert!(!typed.is_empty());
+        }
+        let mut top = Vec::new();
+        let rest: Vec<result::Cand> = core.convert_all("かじ").main;
+        append_tail(&mut top, &rest, "カジ");
+        assert!(top.iter().all(|c| !c.is_corrected()));
+    }
+
+    #[test]
+    fn 審判がないとき_補正した候補は先頭に出る場合を除いて後ろに回る() {
+        // 添字: 0 打った読みのまま -15.2, 1 打った読みのまま -17.6, 2 補正 -14.9, 3 補正 -20.0
+        let values = [-15.2, -17.6, -14.9, -20.0];
+        let corrected = [false, false, true, true];
+        let mut ranked = vec![2, 0, 1, 3];
+        let demoted = demote_corrected(&mut ranked, &values, &corrected, true);
+        assert_eq!(ranked, vec![2, 0, 1], "-14.9 は打った読みのままのどれよりも高いので先頭");
+        assert_eq!(demoted, vec![3]);
+        let mut ranked = vec![2, 0, 1, 3];
+        let demoted = demote_corrected(&mut ranked, &values, &corrected, false);
+        assert_eq!(ranked, vec![0, 1]);
+        assert_eq!(demoted, vec![2, 3]);
     }
 }

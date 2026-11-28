@@ -58,6 +58,16 @@ description = "固定の入力 (tools/dogfood/seed.tsv) をライブ変換+審�
 depends = ["build"]
 run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/dogfood/run.py tools/dogfood/seed.tsv --judge required --text"
 
+[tasks.typo-eval]
+description = "打ち間違い補正の評価。tools/typo の語・文から 1 キーの打ち間違いを作り (variants)、正しい入力 (correct, prefixes) と一緒にシミュレータで流す。結果は $SHIZUKU_DOGFOOD_DIR/typo (既定 ~/.local/share/shizuku-dogfood/typo)。前回との比較は TYPO_BASELINE=<dir> (その dir の variants/ correct/ prefixes/ の state.tsv)。審判を付けるには TYPO_JUDGE=--judge"
+depends = ["build"]
+run = [
+  "uv run --script tools/typo/gen.py",
+  "uv run --script tools/typo/run.py ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/variants.tsv --out ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/variants $TYPO_JUDGE ${TYPO_BASELINE:+--baseline $TYPO_BASELINE/variants/state.tsv} --timing ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/variants_sentences.tsv",
+  "uv run --script tools/typo/run.py tools/typo/correct.tsv --out ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/correct $TYPO_JUDGE ${TYPO_BASELINE:+--baseline $TYPO_BASELINE/correct/state.tsv}",
+  "uv run --script tools/typo/run.py tools/typo/prefixes.tsv --prefix --out ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/prefixes $TYPO_JUDGE ${TYPO_BASELINE:+--baseline $TYPO_BASELINE/prefixes/state.tsv}",
+]
+
 [tasks.kkc-compare]
 env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
 description = "Rust 版 KKC を azooKey (Swift) 版の golden と比べる (mise run kkc-compare -- --golden tools/golden/typed.jsonl.gz --show 20)"
