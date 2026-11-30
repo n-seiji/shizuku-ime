@@ -925,27 +925,71 @@ fn floor_unknown(scores: &[f64], unknown: &[bool]) -> Option<Vec<f64>> {
     Some(scores.iter().zip(unknown).map(|(&s, &u)| if u { floor } else { s }).collect())
 }
 
-/// engine のスコアと審判の対数尤度の合計が大きい順の添字。どれかが有限でなければ `None`
+/// engine のスコアと審判の対数尤度の合計 (大きいほど良い)。どれかが有限でなければ `None`
 /// (NaN が混じると並べ替えが全順序にならず、順番が不定になるため)。
-fn order_by_total(engine_scores: &[f32], judge_scores: &[f64]) -> Option<Vec<usize>> {
+fn combine(engine_scores: &[f32], judge_scores: &[f64]) -> Option<Vec<f64>> {
     let combined: Vec<f64> = engine_scores.iter().zip(judge_scores).map(|(&b, &j)| f64::from(b) + WEIGHT * j).collect();
-    if combined.len() != engine_scores.len() || combined.iter().any(|v| !v.is_finite()) {
-        return None;
-    }
-    let mut order: Vec<usize> = (0..combined.len()).collect();
-    order.sort_by(|&a, &b| combined[b].total_cmp(&combined[a]));
-    Some(order)
+    (combined.len() == engine_scores.len() && combined.iter().all(|v| v.is_finite())).then_some(combined)
 }
 
-/// 全文候補 `texts` を `engine_scores` (大きいほど良い) + 審判の対数尤度で並べ替えた添字 (良い順)。
+/// 合計が大きい順の添字 (同点は元の順)。
+fn order_by_total(combined: &[f64]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..combined.len()).collect();
+    order.sort_by(|&a, &b| combined[b].total_cmp(&combined[a]));
+    order
+}
+
+/// `rerank` の結果。
+#[derive(Debug, Clone, PartialEq)]
+pub struct Judged {
+    /// 良い順の入力の添字
+    pub order: Vec<usize>,
+    /// 入力ごとの合計 (engine のスコア + 審判の対数尤度)。`order` の元になった値で、候補どうしの差を見るのに使う。
+    pub totals: Vec<f64>,
+}
+
+/// 全文候補 `texts` を `engine_scores` (大きいほど良い) + 審判の対数尤度で並べ替えた添字 (良い順) と、その元の合計。
 /// `context` は候補の直前にある確定済みの文字列 (空なら文脈なし)。
 /// 審判が使えない・失敗したときは `None` (呼び出し側は engine の順のままにする)。
-pub fn rerank(context: &str, texts: &[&str], engine_scores: &[f32]) -> Option<Vec<usize>> {
+pub fn rerank(context: &str, texts: &[&str], engine_scores: &[f32]) -> Option<Judged> {
     if texts.len() < 2 || texts.len() != engine_scores.len() {
         return None;
     }
     let (scores, unknown) = score_texts(context, texts)?;
-    order_by_total(engine_scores, &floor_unknown(&scores, &unknown)?)
+    rank(engine_scores, &scores, &unknown)
+}
+
+/// 審判の対数尤度 `scores` (`unknown` は未知トークンを含む入力) と engine のスコアから並べ替えの結果を作る。
+fn rank(engine_scores: &[f32], scores: &[f64], unknown: &[bool]) -> Option<Judged> {
+    let totals = combine(engine_scores, &floor_unknown(scores, unknown)?)?;
+    Some(Judged { order: order_by_total(&totals), totals })
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_JUDGE: Option<Judge> = {
+        let dir = std::env::var_os("SHIZUKU_JUDGE_DIR").map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/judge"), Into::into);
+        (dir.join("model_q8_0.gguf").exists() && dir.join("tokenizer.json").exists()).then(|| Judge::open(&dir).expect("judge model exists but cannot be loaded"))
+    };
+}
+
+/// 試験用の `rerank`。大域の設定に頼らず、`SHIZUKU_JUDGE_DIR` か `resources/judge` の本物のモデルで採点する (スレッドごとに読む)。
+/// モデルが無い環境では `None` (呼び出す側は `has_test_model` で先に飛ばす)。
+#[cfg(test)]
+pub fn rerank_test_model(context: &str, texts: &[&str], engine_scores: &[f32]) -> Option<Judged> {
+    if texts.len() < 2 || texts.len() != engine_scores.len() {
+        return None;
+    }
+    TEST_JUDGE.with(|j| {
+        let (scores, unknown, _) = j.as_ref()?.score(context, texts).ok()?;
+        rank(engine_scores, &scores, &unknown)
+    })
+}
+
+/// 試験用のモデルがあるか。
+#[cfg(test)]
+pub fn has_test_model() -> bool {
+    TEST_JUDGE.with(Option::is_some)
 }
 
 /// 読み込み済みの審判。背景で読み込み中・使えないときは `None` (待たない)。
@@ -1189,16 +1233,18 @@ mod tests {
         // 未知の文が審判の最良でも、既知の最小まで下がる。
         let floored = floor_unknown(&[-20.07, -11.32], &[false, true]).unwrap();
         assert_eq!(floored, vec![-20.07, -20.07]);
-        assert_eq!(order_by_total(&[-8.75, -16.90], &floored), Some(vec![0, 1]));
+        assert_eq!(combine(&[-8.75, -16.90], &floored).map(|t| order_by_total(&t)), Some(vec![0, 1]));
     }
 
     #[test]
     fn 合計が有限でないときは並べ替えず_有限なら大きい順() {
-        assert_eq!(order_by_total(&[0.0, 0.0, 0.0], &[-3.0, -1.0, -2.0]), Some(vec![1, 2, 0]));
-        assert_eq!(order_by_total(&[-1.0, 0.0], &[0.0, -0.5]), Some(vec![1, 0]));
-        assert_eq!(order_by_total(&[0.0, 0.0], &[f64::NAN, -1.0]), None);
-        assert_eq!(order_by_total(&[f32::INFINITY, 0.0], &[0.0, -1.0]), None);
-        assert_eq!(order_by_total(&[0.0, f32::NAN], &[0.0, -1.0]), None);
+        let order = |engine: &[f32], judge: &[f64]| combine(engine, judge).map(|t| order_by_total(&t));
+        assert_eq!(order(&[0.0, 0.0, 0.0], &[-3.0, -1.0, -2.0]), Some(vec![1, 2, 0]));
+        assert_eq!(order(&[-1.0, 0.0], &[0.0, -0.5]), Some(vec![1, 0]));
+        assert_eq!(order(&[0.0, 0.0], &[f64::NAN, -1.0]), None);
+        assert_eq!(order(&[f32::INFINITY, 0.0], &[0.0, -1.0]), None);
+        assert_eq!(order(&[0.0, f32::NAN], &[0.0, -1.0]), None);
+        assert_eq!(combine(&[-1.0, -2.0], &[-3.0, 0.5]), Some(vec![-4.0, -1.5]));
     }
 
     fn lcg(state: &mut u64) -> f32 {
@@ -1279,7 +1325,7 @@ mod tests {
     /// 文脈の下での審判だけの順位 (engine のスコアは同じとして)。
     fn judged_order(judge: &Judge, context: &str, texts: &[&str]) -> Vec<usize> {
         let (scores, unknown, _) = judge.score(context, texts).unwrap();
-        order_by_total(&vec![0.0; texts.len()], &floor_unknown(&scores, &unknown).unwrap()).unwrap()
+        order_by_total(&combine(&vec![0.0; texts.len()], &floor_unknown(&scores, &unknown).unwrap()).unwrap())
     }
 
     /// 実際の審判で、`text` の対数尤度 − `over` の対数尤度 (文脈なし)。

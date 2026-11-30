@@ -1140,3 +1140,16 @@ gakkou<space><enter>	学校
 <live>kyouha<enter>	今日は
 <live>motteitte<enter>	持っていって
 <live>PCwomotteitte<enter>	PCを持っていって
+# resources/extra_words.tsv の語 (辞書にない 月初) は先頭の候補になる (審判なし)
+gessyo<space><enter>	月初
+gessyoni<space><enter>	月初に
+<live>gessyo<enter>	月初
+<live>gessyonimitumoriwookuru<enter>	月初に見積もりを送る
+<live>gessyonoyotei<enter>	月初の予定
+getumatu<space><enter>	月末
+# 候補の間引き: 審判なしでは engine の value が最良の全文より 15 以上低い合成候補を落とす。1 語の同音語は全部残る (kaku は 32 件のまま)。位置は間引いたあとのもの
+asita<space><pick:10>	足
+kakuninsimasu<space><pick:5>	かくにんします
+mondaiarimasen<space><pick:17>	もんだいありません
+kaku<space><pick:11>	描く
+kaku<space><pick:15>	舁く
