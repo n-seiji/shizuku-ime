@@ -269,7 +269,12 @@ pub fn split(
         })
         .collect();
     let dev_head = |head: &str| is_dev_word(head) && !crosses_headword(head);
-    let is_word = |head: &str| dev_head(head) || (knows(head) && not_japanese(head, &is_japanese_reading)) || dictionary_head(head, &is_dictionary_word, &is_japanese_reading);
+    // 確定済みの語・辞書の英単語の頭も、打鍵全体のかなの先頭が頭より長い見出しになるなら頭にしない (meritto = メリット、merit + と にしない)。
+    let is_word = |head: &str| {
+        dev_head(head)
+            || (((knows(head) && not_japanese(head, &is_japanese_reading)) || dictionary_head(head, &is_dictionary_word, &is_japanese_reading))
+                && !crosses_headword(head))
+    };
     // 助詞で始まらない続きを許す分け方。外来語の綴りらしい頭と、日本語として自然な続きだけに絞る。
     // 打ちかけの未確定ローマ字 (loginj の j) は、かなにしきれない印にしない。
     // 全体の変換で かな 1 つ分の途中 (leann の lean|n は ん=nn の内側) になる位置では切らない。
