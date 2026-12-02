@@ -7,49 +7,83 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::dict::{Dictionary, CC_MISSING};
+use super::dict::{to_katakana, Dictionary, CC_MISSING};
 use super::elem::{include_mm_value_calculation, is_clause, Elem, Rcid, CID_PROPER_NOUN, MID_BOS_EOS, MID_GENERAL};
 use super::typo::{self, Typo};
 use super::wise::wise_dicdata;
 
-/// 辞書にない語 (開発用語のカタカナ語) を、辞書の語と同じようにラティスへ足すための表。語は読み (カタカナ) と表記が同じ。
+/// 辞書にない語 (開発用語のカタカナ語、読みつきの漢字語) を、辞書の語と同じようにラティスへ足すための表。キーは読み (カタカナ)。
 #[derive(Debug, Default)]
 pub struct ExtraWords {
-    map: HashMap<String, Rc<Elem>>,
-    /// 最長の語の文字数 (これより長い切り出しは引かない)
+    map: HashMap<String, Vec<Rc<Elem>>>,
+    /// 最長の読みの文字数 (これより長い切り出しは引かない)
     max_chars: usize,
 }
 
-/// 一覧の語のスコア。リファクタリング (-13.58) と同じ帯。
+/// カタカナ語の一覧の語のスコア。リファクタリング (-13.58) と同じ帯。
 const EXTRA_WORD_VALUE: f32 = -13.5;
+
+/// 読みつきの語 (`extra_words.tsv`) のスコア。月末 (-12.42)・年初 (-12.28) と同じ帯で、辞書にある同じ読みの語 (期初 -14.76 など) の上に来る。
+const READING_WORD_VALUE: f32 = -12.4;
+/// 読みつきの語の品詞 ID。一般名詞 (辞書の 月末 / 月次 / 年初 と同じ lcid = rcid = 1285)。
+const READING_WORD_CID: usize = 1285;
+/// 読みつきの語の mid。辞書の 月末 と同じ。
+const READING_WORD_MID: usize = 380;
 
 impl ExtraWords {
     /// 1 行 1 語の一覧 (`resources/dev_kana_words.txt`)。`#` 始まりと空行は読み飛ばし、カタカナと長音だけの行を語とする。
     pub fn parse(text: &str) -> Self {
         let mut out = Self::default();
         for w in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let n = w.chars().count();
-            if n > MAX_LENGTH || !w.chars().all(|c| ('\u{30A1}'..='\u{30FA}').contains(&c) || c == 'ー') {
+            if !w.chars().all(|c| ('\u{30A1}'..='\u{30FA}').contains(&c) || c == 'ー') {
                 continue;
             }
-            out.max_chars = out.max_chars.max(n);
-            let elem = Elem::new(w.to_string(), w.to_string(), CID_PROPER_NOUN, CID_PROPER_NOUN, MID_GENERAL, EXTRA_WORD_VALUE);
-            out.map.insert(w.to_string(), Rc::new(elem));
+            out.insert(w.to_string(), Elem::new(w.to_string(), w.to_string(), CID_PROPER_NOUN, CID_PROPER_NOUN, MID_GENERAL, EXTRA_WORD_VALUE));
         }
         out
     }
 
+    /// `読み<TAB>語` の行 (`resources/extra_words.tsv`、読みはひらがなと長音) を足す。`#` 始まりと空行、形の合わない行は読み飛ばす。
+    pub fn add_readings(&mut self, text: &str) {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let Some((reading, word)) = line.split_once('\t') else { continue };
+            let word = word.trim();
+            if word.is_empty() || word.contains('\t') || !reading.chars().all(|c| ('\u{3041}'..='\u{3096}').contains(&c) || c == 'ー') {
+                continue;
+            }
+            let ruby = to_katakana(reading);
+            self.insert(ruby.clone(), Elem::new(word.to_string(), ruby, READING_WORD_CID, READING_WORD_CID, READING_WORD_MID, READING_WORD_VALUE));
+        }
+    }
+
+    fn insert(&mut self, ruby: String, elem: Elem) {
+        let n = ruby.chars().count();
+        if n == 0 || n > MAX_LENGTH {
+            return;
+        }
+        self.max_chars = self.max_chars.max(n);
+        let slot = self.map.entry(ruby).or_default();
+        if !slot.iter().any(|e| e.word == elem.word) {
+            slot.push(Rc::new(elem));
+        }
+    }
+
     /// 一覧のファイルから。無い・読めないときは空 (ログも出さない)。
-    pub fn from_file(path: Option<&std::path::Path>) -> Self {
-        path.and_then(|p| std::fs::read_to_string(p).ok()).map(|s| Self::parse(&s)).unwrap_or_default()
+    pub fn from_files(kana_words: Option<&std::path::Path>, readings: Option<&std::path::Path>) -> Self {
+        let read = |p: Option<&std::path::Path>| p.and_then(|p| std::fs::read_to_string(p).ok());
+        let mut out = read(kana_words).map(|s| Self::parse(&s)).unwrap_or_default();
+        if let Some(s) = read(readings) {
+            out.add_readings(&s);
+        }
+        out
     }
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
 
-    pub fn get(&self, katakana: &str) -> Option<&Rc<Elem>> {
-        self.map.get(katakana)
+    pub fn get(&self, katakana: &str) -> &[Rc<Elem>] {
+        self.map.get(katakana).map_or(&[], Vec::as_slice)
     }
 }
 
@@ -286,12 +320,13 @@ impl Lattice {
                 let mut word = String::new();
                 for len in 1..=extra.max_chars.min(upper - start) {
                     word.push(chars[start + len - 1]);
-                    let Some(elem) = extra.get(&word) else { continue };
                     let end = start + len;
-                    if nodes[from..].iter().any(|n| n.end == end && n.elem.word == elem.word && n.elem.ruby == elem.ruby) {
-                        continue;
+                    for elem in extra.get(&word) {
+                        if nodes[from..].iter().any(|n| n.end == end && n.elem.word == elem.word && n.elem.ruby == elem.ruby) {
+                            continue;
+                        }
+                        nodes.push(Node::new(elem.clone(), end, false));
                     }
-                    nodes.push(Node::new(elem.clone(), end, false));
                 }
             }
             if typo.is_on() {
