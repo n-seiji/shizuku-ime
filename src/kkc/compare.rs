@@ -754,7 +754,7 @@ mod tests {
         }
     }
 
-    fn no_judge(_context: &str, _texts: &[&str], _scores: &[f32]) -> Option<Vec<usize>> {
+    fn no_judge(_context: &str, _texts: &[&str], _scores: &[f32]) -> Option<crate::judge::Judged> {
         None
     }
 
