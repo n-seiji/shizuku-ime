@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 import run
+from imeeval.simulator import BatchRun, FileRow, SimConfig, SimulatorError
 from reporting import Outcome
-from simulator import BatchRun, FileRow, SimConfig, SimulatorError
 from typing_plan import parse_input
 
 

@@ -1,0 +1,214 @@
+"""How the typist corrects, as pure functions of what is on the screen. No I/O.
+
+`decide` gets the fixed `Task`, what the typist remembers (`Memory`) and the `Screen` after the
+keys pressed so far, and returns the next keys (or a `Stop`). The moves, live conversion only:
+
+ 1. type 1 to 3 reading tokens (the chunk size comes from the sentence's seed);
+ 2. the underline continues the target: Enter;
+ 3. otherwise Space for the list (not when the underline is plain ASCII: Space would commit
+    that English text as typed, so the chunk is corrected as in 4); the first candidate that continues the target is picked with
+    Space + a digit (ranks 2 to 9), Enter (rank 1) or Space presses (rank 10 and more);
+ 4. no such candidate: Backspace the chunk away and type it again one token at a time, doing
+    2 and 3 for each token;
+ 5. a single token with no candidate: F7 (katakana) or F6 (hiragana) when that is the target.
+
+"Continues the target" is a prefix test: committed + text must be the start of a gold sentence
+(the whole gold for the last chunk), numerals written either way. The simulator does not say which reading a candidate
+covers, so nothing is cut out of a candidate. Progress is the growth of `committed`: when it
+grows, the chunk that was open is done.
+"""
+
+from __future__ import annotations
+
+import random
+from dataclasses import dataclass, replace
+
+from imeeval.kana import hira, key_count, to_keys
+from imeeval.notation import is_equivalent
+
+MARKS = "、。？！"
+MAX_CHUNK = 3
+DIGIT_MAX_RANK = 9
+
+
+@dataclass(frozen=True)
+class Task:
+    golds: tuple[str, ...]
+    tokens: tuple[str, ...]
+    keys: tuple[str, ...]  # the romaji of each token
+    chunk_ends: tuple[int, ...]  # the token index where each baseline chunk ends
+
+    @property
+    def minimal_keys(self) -> int:
+        return sum(key_count(k) for k in self.keys) + len(self.chunk_ends)
+
+
+@dataclass(frozen=True)
+class Screen:
+    phase: str  # Empty | Composing | Converting | Reverted | Transliterated
+    marked: str
+    committed: str
+    candidates: tuple[str, ...] = ()  # only when the last key opened the list
+    selected: int | None = None
+
+
+EMPTY = Screen("Empty", "", "")
+
+
+@dataclass(frozen=True)
+class Memory:
+    pos: int = 0  # tokens whose text is committed
+    typed: int = 0  # tokens typed into the open composition
+    seen: int = 0  # length of `committed` the last time it was looked at
+    listed: bool = False  # Space was pressed for this composition
+    clearing: bool = False  # the composition is being backspaced away
+    careful_until: int = 0  # one token at a time while pos is below this
+
+
+@dataclass(frozen=True)
+class Decision:
+    keys: str  # appended to the key line
+    label: str
+    memory: Memory
+
+
+@dataclass(frozen=True)
+class Stop:
+    reason: str  # "done" | "unreachable:<why>"
+    memory: Memory
+
+    @property
+    def done(self) -> bool:
+        return self.reason == "done"
+
+
+def make_task(golds: tuple[str, ...], tokens: tuple[str, ...], seed: int) -> Task:
+    return Task(
+        golds, tokens, tuple(to_keys(t) for t in tokens), chunk_ends(tokens, seed)
+    )
+
+
+def chunk_ends(tokens: tuple[str, ...], seed: int) -> tuple[int, ...]:
+    """Where a person who types 1 to 3 tokens and presses Enter would stop; one `random()` draw
+    per chunk. A mark token never starts a chunk."""
+    rng = random.Random(seed)
+    ends: list[int] = []
+    pos = 0
+    while pos < len(tokens):
+        end = min(len(tokens), pos + 1 + int(rng.random() * MAX_CHUNK))
+        while end < len(tokens) and all(c in MARKS for c in tokens[end]):
+            end += 1
+        ends.append(end)
+        pos = end
+    return tuple(ends)
+
+
+def accepts(task: Task, text: str, final: bool) -> bool:
+    """Whether `text` (committed + a candidate) continues a gold; a final chunk must complete it.
+    Numerals may be written either way (十時 / 10時), as in the dogfood score."""
+    return any(_continues(g, text, final) for g in task.golds)
+
+
+def _continues(gold: str, text: str, final: bool) -> bool:
+    if final:
+        return is_equivalent(text, gold)
+    if gold.startswith(text) and len(gold) > len(text):
+        return True
+    return any(is_equivalent(text, gold[:n]) for n in range(1, len(gold)))
+
+
+def _compatible(task: Task, committed: str) -> bool:
+    """Whether the committed text is the start of a gold, or all of it."""
+    return (
+        not committed
+        or accepts(task, committed, False)
+        or accepts(task, committed, True)
+    )
+
+
+def _baseline_end(task: Task, pos: int) -> int:
+    return min(e for e in task.chunk_ends if e > pos)
+
+
+def _settle(memory: Memory, screen: Screen) -> Memory:
+    """Committed text that grew means the open chunk is done."""
+    if len(screen.committed) == memory.seen:
+        return memory
+    return replace(
+        memory,
+        pos=memory.pos + memory.typed,
+        typed=0,
+        seen=len(screen.committed),
+        listed=False,
+        clearing=False,
+    )
+
+
+def pick_keys(rank: int) -> str:
+    """The keys that choose candidate `rank` (1-based) when the list was just opened by Space.
+    Digits work only once the panel is open, which the second Space does."""
+    if rank == 1:
+        return "<enter>"
+    if rank <= DIGIT_MAX_RANK:
+        return f"<space>{rank}"
+    return "<space>" * (rank - 1) + "<enter>"
+
+
+def _begin(task: Task, memory: Memory) -> Decision:
+    goal = (
+        1
+        if memory.pos < memory.careful_until
+        else _baseline_end(task, memory.pos) - memory.pos
+    )
+    end = memory.pos + goal
+    return Decision(
+        "".join(task.keys[memory.pos : end]),
+        f"type {memory.pos}-{end}",
+        replace(memory, typed=goal, listed=False),
+    )
+
+
+def _fallback(
+    task: Task, memory: Memory, screen: Screen, final: bool
+) -> Decision | Stop:
+    if memory.typed > 1:
+        return Decision("<bs>", "clear", replace(memory, clearing=True, listed=False))
+    token = task.tokens[memory.pos]
+    for key, text in (("<F7>", token), ("<F6>", hira(token))):
+        if accepts(task, screen.committed + text, final):
+            return Decision(key + "<enter>", "kana " + key[1:-1], memory)
+    return Stop("unreachable:no candidate or kana form", memory)
+
+
+def decide(task: Task, memory: Memory, screen: Screen) -> Decision | Stop:
+    memory = _settle(memory, screen)
+    if not _compatible(task, screen.committed):
+        return Stop("unreachable:committed text left the target", memory)
+    if memory.pos == len(task.tokens):
+        if accepts(task, screen.committed, True):
+            return Stop("done", memory)
+        return Stop("unreachable:final text is not the target", memory)
+    if memory.typed == 0:
+        return _begin(task, memory)
+    if memory.clearing:
+        if screen.phase != "Empty":
+            return Decision("<bs>", "clear", memory)
+        retry = replace(
+            memory, typed=0, clearing=False, careful_until=memory.pos + memory.typed
+        )
+        return _begin(task, retry)
+    if screen.phase == "Empty":
+        return Stop("unreachable:composition vanished", memory)
+    final = memory.pos + memory.typed == len(task.tokens)
+    if not memory.listed:
+        if accepts(task, screen.committed + screen.marked, final):
+            return Decision("<enter>", "enter", memory)
+        if (
+            screen.marked and screen.marked.isascii()
+        ):  # Space would commit English as typed, with no list
+            return _fallback(task, memory, screen, final)
+        return Decision("<space>", "list", replace(memory, listed=True))
+    for rank, candidate in enumerate(screen.candidates, 1):
+        if accepts(task, screen.committed + candidate, final):
+            return Decision(pick_keys(rank), f"pick {rank}", memory)
+    return _fallback(task, memory, screen, final)

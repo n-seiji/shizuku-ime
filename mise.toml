@@ -58,6 +58,12 @@ description = "固定の入力 (tools/dogfood/seed.tsv) をライブ変換+審�
 depends = ["build"]
 run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/dogfood/run.py tools/dogfood/seed.tsv --judge required --text"
 
+[tasks.typist]
+env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
+description = "自動タイピスト。tools/dogfood/seed.tsv の各文をライブ変換で打ち、下線が目標の続きなら Enter、違えば Space で一覧から選び、無ければ Backspace で消して 1 トークンずつ打ち直し、最後はカタカナ/ひらがな変換、という決まった手順で目標の文になるまで直し、余分な打鍵数 ÷ 最小打鍵数を出す (LLM は使わない)。結果はリポジトリの外 ($SHIZUKU_TYPIST_DIR、既定 ~/.local/share/shizuku-typist/)。ジャッジ無しは `mise run typist -- --judge off`"
+depends = ["build"]
+run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/typist/run.py tools/dogfood/seed.tsv --text"
+
 [tasks.typo-eval]
 description = "打ち間違い補正の評価。tools/typo の語・文から 1 キーの打ち間違いを作り (variants)、正しい入力 (correct, prefixes) と一緒にシミュレータで流す。結果は $SHIZUKU_DOGFOOD_DIR/typo (既定 ~/.local/share/shizuku-dogfood/typo)。前回との比較は TYPO_BASELINE=<dir> (その dir の variants/ correct/ prefixes/ の state.tsv)。審判を付けるには TYPO_JUDGE=--judge"
 depends = ["build"]
