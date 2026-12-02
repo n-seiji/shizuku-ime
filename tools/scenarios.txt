@@ -1153,3 +1153,9 @@ kakuninsimasu<space><pick:5>	かくにんします
 mondaiarimasen<space><pick:17>	もんだいありません
 kaku<space><pick:11>	描く
 kaku<space><pick:15>	舁く
+# 辞書の英単語の頭 (merit) も、打鍵全体のかなの先頭が頭より長い見出しになるなら頭にしない (meritto = メリット、merit + と にしない)。英単語のままなら従来どおり (meritga)。
+meritto<space><enter>	メリット
+<live>meritto<enter>	メリット
+<live>merittoga<enter>	メリットが
+<live>merit<enter>	merit
+<live>meritga<enter>	meritが
