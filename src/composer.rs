@@ -328,6 +328,11 @@ const EMOJI_AFTER_ENGINE: usize = 3;
 const LIVE_MIN_KANA: usize = 2;
 /// 未確定のローマ字がこれだけのとき、読みには `PENDING_N_KANA` を足して見せる (`Composer::pending_kana`)。
 const PENDING_N: &str = "n";
+
+/// 打鍵列の先頭の `/` (英語の語の前に打つ) を除いたもの。
+fn strip_slash(raw: &str) -> &str {
+    raw.strip_prefix('/').unwrap_or(raw)
+}
 const PENDING_N_KANA: &str = "ん";
 
 /// 候補列の各候補の末尾 `old` を `new` に置き換えた候補列。末尾が `old` でない候補があれば None (使い回せない)。
@@ -514,7 +519,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// Enter で確定される文字列 (状態は変えない)。表示 (`preedit`) と同じ判定で、未確定ローマ字は表示のまま足す。
     /// かな入力中は、確定の前に行う flush が局面を英語に変える分 (merge, artifactni) も見込む。
     pub fn commit_preview(&self) -> String {
-        match self.settle(self.is_typing_english()) {
+        match self.settle(self.is_typing_english(), true) {
             Settle::Mixed(split) => match self.live_split_text(&split) {
                 Some(text) => text.to_string() + &split.pending,
                 None => format!("{}{}{}", split.head, split.tail_kana(), split.pending),
@@ -561,13 +566,15 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 読みに足して見せる、未確定のローマ字のかな。n だけなら ん (次の打鍵で `mina` の な や `ny` に差し替わる)、それ以外は空。
     /// かなを入力中 (Typing::Kana の Editing) で、Enter の flush が組成を英語として扱い直さない (raw で確定しない) ときだけ。
     /// 扱い直す組成 (ASCII のまま残ったかながある) は、n も打鍵のまま見せる。英語分割は読みに ん を足す側で、`preedit` が分割ごと作り直す。この条件を決めるのはここだけ。
+    /// 判定は `settle(.., enter = true)`、つまり Enter の確定と同じ判定 (Space や記号のキーの flush ではなく)。下線と Enter の確定が同じ文字列になるように、Enter が flush して英語 (raw) に直さない組成だけ ん を足す。
+    /// `kyouha5kmn` は Enter の判定ではかなのままなので、下線も確定も 今日は5kmん。
     fn pending_kana(&self) -> &'static str {
         let folded = matches!(self.stage, Stage::Editing)
             && self.typing == Typing::Kana
             && !self.segments.is_empty()
             && self.romaji.buffer() == PENDING_N
             && !self.segments.iter().all(Segment::is_bare_consonant)
-            && matches!(self.settle(self.is_typing_english()), Settle::Unchanged);
+            && matches!(self.settle(self.is_typing_english(), true), Settle::Unchanged);
         if folded { PENDING_N_KANA } else { "" }
     }
 
@@ -763,10 +770,15 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 未確定のローマ字を確定かなとして取り込む。変換しきれない子音が残れば (`enter` の `r`) 局面を Dangling にする。
     pub fn flush_romaji(&mut self) {
+        self.flush_romaji_as(false);
+    }
+
+    /// enter は、Enter で確定するための flush か (`settle`)。
+    fn flush_romaji_as(&mut self, enter: bool) {
         let english = self.is_typing_english();
         let keys = self.romaji.buffer().to_string();
         let flush = self.romaji.flush();
-        self.absorb_flush(english, keys, flush);
+        self.absorb_flush(english, keys, flush, enter);
     }
 
     /// 確定のための flush。表示がかな + 未確定のローマ字のままなら (kyout)、flush しない:
@@ -778,24 +790,24 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             let english = self.is_typing_english();
             let keys = self.romaji.buffer().to_string();
             self.romaji.clear();
-            self.absorb_flush(english, keys.clone(), Some(keys));
+            self.absorb_flush(english, keys.clone(), Some(keys), true);
             return;
         }
         let shown_as_kana = self.has_romaji()
             && matches!(self.stage, Stage::Editing)
             && self.typing == Typing::Kana
-            && matches!(self.settle(self.is_typing_english()), Settle::Unchanged);
+            && matches!(self.settle(self.is_typing_english(), true), Settle::Unchanged);
         if !shown_as_kana {
-            self.flush_romaji();
+            self.flush_romaji_as(true);
         }
     }
 
     /// english は、未確定のローマ字を残した状態で英語と見なせていたか。
-    fn absorb_flush(&mut self, english: bool, keys: String, flush: Option<String>) {
+    fn absorb_flush(&mut self, english: bool, keys: String, flush: Option<String>, enter: bool) {
         if let Some(kana) = flush {
             self.push_kana(keys, &kana);
         }
-        match self.settle(english) {
+        match self.settle(english, enter) {
             Settle::Mixed(split) => self.fix_english_split(split),
             Settle::Dangling => {
                 self.pin = None;
@@ -809,7 +821,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     /// ローマ字を確定し終えた組成が、英語として扱い直されるか。
-    fn settle(&self, english: bool) -> Settle {
+    /// enter は、Enter で確定するときの判定か (`commit_preview` と Enter の flush)。それ以外の flush (Space、数字、記号のキー) の判定は enter が false。
+    fn settle(&self, english: bool, enter: bool) -> Settle {
         // 打鍵列全体が英単語なら、語の途中で切れる分割 (refactor の refac + と + r) より語そのものを優先する。
         if english && self.is_whole_word_typed() {
             return Settle::Dangling;
@@ -823,10 +836,18 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if let Some(split) = self.english_split(true) {
             return Settle::Mixed(split);
         }
-        if self.is_kana_editing() && (english || self.has_ascii_kana()) {
+        // かなにしきれない打鍵 (ASCII のかな) が残っていれば英語。ただし Enter の確定 (enter) は、下線 (`is_typing_english`) が英語にする組成 (英語になりうる文字だけの打鍵列) のときだけ英語にする (kyouha5km や ?.vucm は下線と同じかなで確定)。
+        // Enter 以外の flush (Space・数字・記号のキー) は、ASCII のかなが残っていれば今までどおり英語 (min(x の次の `)`、a11y)。
+        let ascii_kana_english = self.has_ascii_kana() && (!enter || self.is_english_charset(&self.typed_text()));
+        if self.is_kana_editing() && (english || ascii_kana_english) {
             return Settle::Dangling;
         }
         Settle::Unchanged
+    }
+
+    /// 打鍵列 (先頭の `/` は除く)。
+    fn typed_text(&self) -> String {
+        strip_slash(&self.raw()).to_string()
     }
 
     fn is_kana_editing(&self) -> bool {
@@ -999,7 +1020,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 語でない打鍵列に子音が残っただけ (kyout) は英語とせず、かな表示のまま確定する (`kana_view`)。
     pub fn is_typing_english(&self) -> bool {
         let raw = self.raw();
-        let typed = raw.strip_prefix('/').unwrap_or(&raw);
+        let typed = strip_slash(&raw);
         let word = || self.is_whole_word_pending();
         self.is_kana_editing()
             && self.is_english_charset(typed)
@@ -1053,7 +1074,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// Dangling の英単語の直後の `-` を、英単語の区切りではなく長音として読みに続けるか。
     /// 英語と判定された語のかな読み + ー で始まる見出しがあるときだけ (api-ru → アピール)。なければ英語のまま確定して `-` を入れる (repo-name, test-case)。
     /// 組成の途中の日本語に続く英単語 (kyouhaapi-) は対象外 (全体が 1 つの英単語のときだけ)。
+    /// 英単語 + かな (Mixed。英語分割 gitwo、略語のあとのかな URLmo, FIFAkokusaisakka) の末尾がかなで、未確定の打鍵が無いときの `-` も、かなだけの組成と同じに長音として読みに続ける (`punct_continues_kana` の句読点と同じ条件)。
+    /// 読みの途中の英語の語 (Dangling) は、上の条件のときだけ。
     pub fn hyphen_continues_kana(&self) -> bool {
+        if self.punct_continues_kana() {
+            return true;
+        }
         let raw = self.raw();
         self.phase() == Phase::Dangling
             && self.pin.is_none()
@@ -1087,7 +1113,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 打鍵列全体 (先頭の `/` は除く) が英単語か。ローマ字が確定済みでもよい。
     fn is_whole_word_typed(&self) -> bool {
         let raw = self.raw();
-        let typed = raw.strip_prefix('/').unwrap_or(&raw);
+        let typed = strip_slash(&raw);
         self.is_kana_editing() && self.is_english_charset(typed) && self.is_english_word_raw(typed)
     }
 
@@ -1217,7 +1243,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         let english = self.is_typing_english();
         let keys = self.romaji.buffer().to_string();
         self.romaji.clear();
-        self.absorb_flush(english, keys, flush);
+        self.absorb_flush(english, keys, flush, false);
     }
 
     pub fn push_literal(&mut self, text: &str) {
@@ -1269,7 +1295,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 組成の末尾が「大文字だけの略語 (2 文字以上) + 小文字」なら、その位置と打鍵。手前に英字の区切りがあるとき (Tokyo + URL) は対象外。
     /// 略語のあとの区切りは、打った小文字 (Literal) か、`fold_acronym` が打鍵のまま (keys) かなにしたもの (Kana) だけ。
     fn acronym_run(&self) -> Option<AcronymRun> {
-        let upper = |s: &Segment| matches!(s, Segment::Literal(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_uppercase()));
+        let upper = |s: &Segment| matches!(s, Segment::Literal(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()));
         let lower = |s: &Segment| match s {
             Segment::Literal(t) => t.bytes().all(|b| b.is_ascii_lowercase()),
             Segment::Kana { keys, .. } => !keys.is_empty() && keys.bytes().all(|b| b.is_ascii_lowercase()),
@@ -1338,7 +1364,26 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         let Some(run) = self.acronym_run() else {
             return false;
         };
-        let split = english_split::split_acronym(&run.head, &run.tail_raw, |w| self.is_english_word_raw(w));
+        let split = english_split::split_acronym(
+            &run.head,
+            &run.tail_raw,
+            |w| self.is_english_word_raw(w),
+            |kana| self.engine.has_reading(kana),
+            |w| self.lexicon.knows_english(w) || self.lexicon.is_dev_word(w) || self.lexicon.is_english_word(w),
+            |w| self.lexicon.is_english_prefix(w),
+            |w| {
+                english_split::split(
+                    w,
+                    false,
+                    |w| self.lexicon.knows_english(w),
+                    |w| self.lexicon.is_english_word(w),
+                    |w| self.lexicon.is_english_prefix(w),
+                    |kana| self.engine.has_reading(kana),
+                    |w| self.lexicon.is_dev_word(w),
+                )
+                .is_some()
+            },
+        );
         let Some(split) = split else {
             return false;
         };
