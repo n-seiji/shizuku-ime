@@ -2347,16 +2347,22 @@ fn 英語分割が見えている間の_n_は_ん_で見せて_enter_と一致�
 }
 
 #[test]
-fn enterで英語として扱い直す組成の_n_は_ん_にせず打鍵のまま見せる() {
-    // 記号があって英語の判定は働かないが、ASCII のまま残ったかな (y, m) があるので、Enter の flush は raw で確定する。
+fn 記号のある組成は_ascii_のかなが残っても_enter_は下線と同じかなで確定し_n_も_ん_で見せる() {
+    // 記号があって英語の判定は働かない (英語になりうる文字だけの打鍵列でない) ので、ASCII のまま残ったかな (y, m) があっても、Enter は下線と同じ文字列を確定する。
     let (mut c, _) = composer();
     c.type_text(".");
     type_keys(&mut c, "ymn");
     assert_eq!(c.phase(), Phase::Composing);
-    assert_eq!(c.preedit(), "。ymn");
+    assert_eq!(c.preedit(), "。ymん");
+    assert_eq!(c.commit_preview(), "。ymん");
+    c.flush_romaji_for_commit();
+    assert_eq!(c.phase(), Phase::Composing);
+    // Enter 以外のキー (数字、記号、Space) の flush は、記号を含む組成を今までどおり英語として扱う (min(x の次の `)`)。
+    let (mut c, _) = composer();
+    c.type_text(".");
+    type_keys(&mut c, "ymn");
     c.flush_romaji();
     assert_eq!(c.phase(), Phase::Dangling);
-    assert_eq!(c.commit_preview(), ".ymn");
 }
 
 /// 審判が英語を却下する engine (headwords の読みは辞書の見出し)。一覧の語は api、表の語は made。
@@ -2832,6 +2838,115 @@ fn 英単語でもある助詞の組み合わせは略語のあとでかなに�
     assert!(c.begin_conversion(), "Space で変換に入る");
 }
 
+/// 略語のあとの名詞のテスト用: 見出しは `headwords`、encode は辞書にないが encoder の途中。
+fn acronym_noun_composer(live: bool) -> AcronymComposer {
+    let (mut c, log) = acronym_composer(live);
+    log.headwords.borrow_mut().extend(["さくせい", "せつぞく", "かんきょう", "えんこ", "めもり"].map(String::from));
+    c.lexicon = FakeLexicon::default().with_english_word(|w| matches!(w, "mode" | "token" | "memory")).with_english_prefix(|w| "encoder".starts_with(w));
+    c
+}
+
+#[test]
+fn 略語のあとが辞書の名詞なら助詞がなくても略語と日本語に分ける() {
+    for (keys, shown) in [("PRsakusei", "PRさくせい"), ("DBsetuzoku", "DBせつぞく"), ("CIkankyou", "CIかんきょう"), ("kyouhaPRsakusei", "きょうはPRさくせい"), ("PRsakuseiwo", "PRさくせいを")] {
+        for live in [false, true] {
+            let mut c = acronym_noun_composer(live);
+            let mut typed = String::new();
+            for ch in keys.chars() {
+                typed.push(ch);
+                type_cased(&mut c, &ch.to_string());
+                assert_acronym_wysiwyg(&c);
+                assert_eq!(c.raw(), typed);
+            }
+            if !live {
+                assert_eq!(c.preedit(), shown, "{keys}");
+            }
+            assert_eq!(c.phase(), Phase::Mixed, "{keys} live={live}");
+        }
+    }
+}
+
+#[test]
+fn 略語のあとの名詞は見出しになるまでは英字のまま_消すと打鍵のとおり判定し直す() {
+    for live in [false, true] {
+        let mut c = acronym_noun_composer(live);
+        for (n, prefix) in ["CIkank", "CIkanky", "CIkankyo"].iter().enumerate() {
+            let mut fresh = acronym_noun_composer(live);
+            type_cased(&mut fresh, prefix);
+            assert_eq!(fresh.preedit(), *prefix, "{n}");
+            assert_acronym_wysiwyg(&fresh);
+        }
+        type_cased(&mut c, "CIkankyou");
+        assert_eq!(c.phase(), Phase::Mixed);
+        assert!(c.backspace());
+        assert_eq!(c.preedit(), "CIkankyo", "見出しでなくなれば英字に戻る");
+        assert_acronym_wysiwyg(&c);
+        type_cased(&mut c, "u");
+        assert_eq!(c.phase(), Phase::Mixed);
+        assert_acronym_wysiwyg(&c);
+    }
+}
+
+#[test]
+fn 略語のあとが英単語や英単語の綴りなら名詞と助詞に読めても英字のまま() {
+    for keys in ["URLencode", "URLencoded", "GPUmemory", "PCmode", "APItoken"] {
+        for live in [false, true] {
+            let mut c = acronym_noun_composer(live);
+            type_cased(&mut c, keys);
+            assert_eq!(c.preedit(), keys, "{keys} live={live}");
+            assert_acronym_wysiwyg(&c);
+            assert_eq!(commit_text(&mut c), keys, "{keys} live={live}");
+        }
+    }
+}
+
+#[test]
+fn 数字を含む略語のあとの助詞はかなになり_途中でも表示と確定が一致する() {
+    for (keys, shown) in [("G7no", "G7の"), ("MP3de", "MP3で"), ("EC2wo", "EC2を"), ("H2Owo", "H2Oを"), ("kyouhaG7no", "きょうはG7の")] {
+        for live in [false, true] {
+            let (mut c, _) = acronym_composer(live);
+            let mut typed = String::new();
+            for ch in keys.chars() {
+                typed.push(ch);
+                type_cased_digits(&mut c, &ch.to_string());
+                assert_acronym_wysiwyg(&c);
+                assert_eq!(c.raw(), typed);
+            }
+            assert_eq!(c.phase(), Phase::Mixed, "{keys} live={live}");
+            if !live {
+                assert_eq!(c.preedit(), shown, "{keys}");
+                assert_eq!(commit_text(&mut c), shown, "{keys}");
+            }
+        }
+    }
+}
+
+/// `type_cased` に数字を足したもの: Literal / Mixed の間の数字は英字の続き、それ以外ではローマ字側 (かな) の数字。
+fn type_cased_digits(c: &mut AcronymComposer, keys: &str) {
+    for ch in keys.chars() {
+        if ch.is_ascii_digit() && matches!(c.phase(), Phase::Literal | Phase::Mixed) {
+            c.push_literal(&ch.to_string());
+        } else if ch.is_ascii_digit() {
+            c.flush_romaji();
+            c.type_text(&ch.to_string());
+        } else {
+            type_cased(c, &ch.to_string());
+        }
+    }
+}
+
+#[test]
+fn 数字を含む略語でも数字で始まる頭や小文字まじりと英単語の続きは英字のまま() {
+    for keys in ["4Kno", "3Dno", "IPv6no", "Web3no", "S3bucket", "UTF8mb4", "B2", "R2D2", "MP3mode", "Tokyo2020no"] {
+        for live in [false, true] {
+            let (mut c, _) = acronym_composer(live);
+            type_cased_digits(&mut c, keys);
+            assert_eq!(c.preedit(), keys, "{keys} live={live}");
+            assert_acronym_wysiwyg(&c);
+        }
+    }
+}
+
 #[test]
 fn 助詞の続きは途中のどの打鍵でも英字に戻らない() {
     for live in [false, true] {
@@ -3304,4 +3419,52 @@ fn dictionary_symbols_are_capped() {
     assert_eq!(texts[1], "s0");
     assert_eq!(texts[SYMBOL_WORD_MAX], format!("s{}", SYMBOL_WORD_MAX - 1));
     assert_eq!(texts.last(), Some(&"kakko"));
+}
+
+/// 数字は Session と同じに、未確定のローマ字を取り込んでから打つ。
+fn typed_keys(keys: &str) -> Composer<MockEngine, FakeLexicon> {
+    let (mut c, _) = composer();
+    for ch in keys.chars() {
+        if ch.is_ascii_digit() {
+            c.flush_romaji();
+            c.type_text(&ch.to_string());
+        } else {
+            c.type_romaji(&ch.to_string());
+        }
+    }
+    c
+}
+
+#[test]
+fn 数字のあとの単位のような英字が変換できなくても_日本語の組成のまま表示と確定が一致する() {
+    for (keys, shown) in [
+        ("kyouha5km", "きょうは5km"),
+        ("kyouha5kmhasiru", "きょうは5kmはしる"),
+        ("taijuu90kg", "たいじゅう90kg"),
+        ("kyou5km", "きょう5km"),
+        ("kyouha100ms", "きょうは100ms"),
+    ] {
+        let c = typed_keys(keys);
+        assert_eq!(c.preedit(), shown, "{keys}");
+        assert_eq!(c.commit_preview(), shown, "{keys}: Enter は下線と同じ文字列を確定する");
+    }
+}
+
+#[test]
+fn 数字のあとの英字が変換できなくても_打鍵の途中のどこでも表示と確定が一致する() {
+    for keys in ["kyouha5kmmm", "5kmhasiru", "kyouha5xy", "kyouha12345kmde", "kyouha5kmm"] {
+        for end in (1..=keys.len()).filter(|i| keys.is_char_boundary(*i)) {
+            let c = typed_keys(&keys[..end]);
+            assert_eq!(c.preedit(), c.commit_preview(), "{}", &keys[..end]);
+        }
+    }
+}
+
+#[test]
+fn 数字を含まない英字だけの組成は今までどおり英語として確定する() {
+    for keys in ["kyouhakm", "git", "kyouhaxy"] {
+        let c = typed_keys(keys);
+        assert_eq!(c.preedit(), c.commit_preview(), "{keys}");
+    }
+    assert_eq!(typed_keys("kyouhakm").commit_preview(), "kyouhakm");
 }

@@ -645,7 +645,7 @@ PCmode<enter>	PCmode
 XMLnode<enter>	XMLnode
 <live>URLmoD<enter>	URLもD
 <live>URLmo1<enter>	URLも1
-<live>URLmo-<enter>	URLも-
+<live>URLmo-<enter>	URLもー
 <live>URLmoURLmo<enter>	URLもURLも
 # 続きが英単語でも、続き全体が助詞 (でも とか とも から まで して) になるなら助詞として分ける。live の漢字はエンジン順 (judge なし)。
 <live>PCdemo<enter>	PCでも
@@ -672,8 +672,8 @@ githubwoAPIdetataku<enter>	githubをAPIでたたく
 <live>artifactwoAPIdesu<enter>	artifactをAPIです
 <live>PCwoA<enter>	PCをA
 <live>PCwotatakuOK<enter>	PCを叩くOK
-<live>PCwokopi-<enter>	PCをコピ-
-<live>githubwokopi-<enter>	githubをこぴ-
+<live>PCwokopi-<enter>	PCをコピー
+<live>githubwokopi-<enter>	githubをコピー
 <live>kyouhaOKdesuPRmo<enter>	今日はOKですPRも
 # 略語のあとの続きが 2 かな以下なら、live でもひらがなのまま (Space で変換できる)。
 <live>PCmade<space><enter>	PCまで
@@ -741,6 +741,96 @@ URLmo,<enter>	URLも、
 # 打ちかけのローマ字は小文字の英語分割と同じに表示のまま確定し、n だけは ん になる。
 <live>URLmok<enter>	URLもk
 <live>URLmonn<enter>	URLもん
+# 略語のあとに助詞でなく辞書の名詞 (3 かな以上の見出し) が続いても、最後までかなにしきれて名詞のあとが空か助詞か別の名詞なら、略語と日本語に分ける (開発用語の頭の名詞と同じ規則)。
+# 続きの打鍵が英単語、英単語の綴りの途中 (encode は encoder の途中、config は configure の途中)、または英単語 + 助詞 (sessionwo) に分けられるときは、名詞に読めても分けない (main と同じ)。漢字はエンジン順 (judge なし) のもの。
+<live>PRsakusei<enter>	PR作成
+<live>APIsekkei<enter>	API設計
+<live>DBsetuzoku<enter>	DB接続
+<live>URLitirann<enter>	URL一覧
+<live>CIkankyou<enter>	CI環境
+<live>USBmemori<enter>	USBmemori
+<live>USBmemoriwo<enter>	USBメモリを
+<live>OSSkomyunithi<enter>	OSSコミュニティ
+<live>APIsekkeiwo<enter>	API設計を
+<live>PRsakuseisita<enter>	PR作成した
+<live>CIkankyoude<enter>	CI環境で
+<live>APIsekkeitoDBsetuzoku<enter>	API設計とDB接続
+<live>kyouhaPRsakusei<enter>	今日はPR作成
+<live>kyouhaPRsakuseiwositai<enter>	今日はPR作成をしたい
+<live>PRsakusei.<enter>	PR作成。
+<live>PRsakusei<bs><enter>	PR作成
+<live>PRsakusei<bs><bs><enter>	PRsakus
+<live>PRsakusei<space><enter>	PR作成
+<live>PRsakusei<space><esc><enter>	PR作成
+<live>CIkank<enter>	CIkank
+<live>CIkankyouk<enter>	CI環境k
+<live>URLencode<enter>	URLencode
+<live>URLsessionwo<enter>	URLsessionwo
+<live>URLconfigwo<enter>	URLconfigwo
+<live>URLinputwo<enter>	URLinputwo
+<live>URLerrorga<enter>	URLerrorga
+<live>URLsettingwo<enter>	URLsettingwo
+<live>URLcontentwo<enter>	URLcontentwo
+<live>URLmessagewo<enter>	URLmessagewo
+<live>URLconfig<enter>	URLconfig
+<live>URLsession<enter>	URLsession
+<live>OSsettei<enter>	OS設定
+<live>DBkousinn<enter>	DB更新
+<live>GCPpurojekuto<enter>	GCPプロジェクト
+<live>URLencoded<enter>	URLencoded
+<live>APIgateway<enter>	APIgateway
+<live>JSONschema<enter>	JSONschema
+<live>GPUmemory<enter>	GPUmemory
+<live>USBmemorin<enter>	USBmemorin
+CIkankyou<space><enter>	CI環境
+CIkankyou<enter>	CIかんきょう
+# 数字を含む大文字の略語 (大文字で始まり、大文字と数字だけ、2 文字以上: G7, MP3, EC2, UTF8, H2O) も同じに扱う。数字で始まる頭 (4K) や小文字まじり (IPv6, Web3)、続きが英単語や助詞・名詞で始まらないもの、かなが数字で終わるあと (kyou7G7no) は今までどおり。
+<live>G7no<enter>	G7の
+<live>G7nokaigi<enter>	G7の会議
+<live>MP3de<enter>	MP3で
+<live>S3ni<enter>	S3に
+<live>EC2wo<enter>	EC2を
+<live>A4no<enter>	A4の
+<live>UTF8de<enter>	UTF8で
+<live>K8Sni<enter>	K8Sに
+<live>H2Owo<enter>	H2Oを
+<live>B2Bno<enter>	B2Bの
+<live>G20kaigi<enter>	G20会議
+<live>EC2kankyou<enter>	EC2環境
+<live>S3wotukau<enter>	S3を使う
+<live>kyouhaG7no<enter>	今日はG7の
+<live>G7no.<enter>	G7の。
+<live>G7no<bs><enter>	G7n
+<live>G7no<bs><bs><enter>	G7
+<live>G7no<bs>o<enter>	G7の
+<live>G7no<space><esc><enter>	G7の
+<live>I18n<enter>	I18n
+<live>L10n<enter>	L10n
+<live>A11y<enter>	A11y
+<live>E2e<enter>	E2e
+<live>K8s<enter>	K8s
+<live>K8sni<enter>	K8sni
+<live>X11forwarding<enter>	X11forwarding
+<live>V8engine<enter>	V8engine
+<live>S3bucket<enter>	S3bucket
+<live>EC2instance<enter>	EC2instance
+<live>MP3player<enter>	MP3player
+<live>H2database<enter>	H2database
+<live>ES6module<enter>	ES6module
+<live>UTF8mb4<enter>	UTF8mb4
+<live>SHA256sum<enter>	SHA256sum
+<live>MD5hash<enter>	MD5hash
+<live>R2D2<enter>	R2D2
+<live>Tokyo2020no<enter>	Tokyo2020no
+<live>IPv6ni<enter>	IPv6ni
+<live>Web3no<enter>	Web3no
+<live>4Kno<enter>	4Kno
+<live>3Dno<enter>	3Dno
+<live>kyou7G7no<enter>	今日7G7no
+<live>kyou1OSde<enter>	今日1OSde
+<live>k8sni<enter>	k8sに
+<live>s3wo<enter>	s3を
+<live>ec2de<enter>	ec2で
 # 固定したあとに大文字から始まる英字が続いても、固定は保ち、見えている固定と残りの後ろに英字を付ける (読み全体を変換し直さない)。Space は固定を外して読み全体を変換し直す (英字は残る)。
 <live>kugiwoutu<bs>A<enter>	釘を打A
 <live>kyouha<bs>OK<enter>	今日OK
@@ -1067,16 +1157,27 @@ devkankyoukouchiku<space><enter>	dev環境構築
 infrakankyou<space><enter>	infra環境
 mainichikankyou<space><enter>	毎日環境
 sedaikankyou<space><enter>	世代間強
-# 開発用語のあとの - の扱いは、名詞の分割を入れる前と同じ。
+# 開発用語のあとの - は、英語 + かなに分けたあとなら、かなだけの組成と同じに長音 (gitwo- は gitをー)。分けていない英単語 (devsa-ba-, pre-commit, merge-) や読みの途中 (stgku-te) は、名詞の分割を入れる前と同じ。
+gitwo-<enter>	gitをー
+devkankyou-<enter>	devかんきょうー
+<live>FIFAkokusaisakka-<enter>	FIFA国際サッカー
+FIFAkokusaisakka-<enter>	FIFAこくさいさっかー
 devsa-ba-node-tawo<space><enter>	devsa-バーのデータを
 apiyu-za-ni<space><enter>	アピユーザーに
 wikiyu-za-no<space><enter>	wikiユーザーの
 stgku-te<enter>	stgku-て
-tokenga-do<space><enter>	tokenが-do
+tokenga-do<space><enter>	tokenガード
 pre-commit<enter>	pre-commit
 merge-<enter>	merge-\n
 corsera-<enter>	corsera-\n
-artifactwo-<enter>	artifactを-
+gitno-to<enter>	gitのーと
+<live>k8sno-dowokesu<enter>	k8sノードを消す
+URLmo-<enter>	URLもー
+devsa-ba-<enter>	devsa-ばー
+apiyu-za-ni<enter>	あぴゆーざーに
+gitno1-3<enter>	gitの1-3
+URLno2-5<enter>	URLの2-5
+artifactwo-<enter>	artifactをー
 repo-name<enter>	れぽーなめ
 # 数字を含む開発用語の助詞と名詞。語のあとに英字が続く間 (ec2d, k8skan, es6g) は、英字の組成と同じに打鍵のまま見せて確定する。
 k8sni<enter>	k8sに
@@ -1159,3 +1260,18 @@ meritto<space><enter>	メリット
 <live>merittoga<enter>	メリットが
 <live>merit<enter>	merit
 <live>meritga<enter>	meritが
+
+# 数字のあとの単位のような英字が変換できずに残っても (kyouha5km の km)、英語になりうる文字だけの打鍵列でなければ日本語の組成のまま。下線と Enter の確定は同じ文字列 (今日は5km)。英字だけの打鍵列 (kyouhakm) は今までどおり英語。
+<live>kyouha5km<enter>	今日は5km
+<live>kyouha5kmhasiru<enter>	今日は5km走る
+<live>taijuu90kg<enter>	体重90kg
+<live>kyouha5k<enter>	今日は5k
+<live>kyouha5kai<enter>	今日は5回
+<live>5kmhasiru<enter>	5km走る
+5km<enter>	5km
+kyouha5km<enter>	きょうは5km
+kyouha5kmhasiru<enter>	きょうは5kmはしる
+kyou5km<enter>	きょう5km
+kyouha60fps<enter>	きょうは60fps
+<live>kyouhakm<enter>	kyouhakm
+kyouhakm<enter>	kyouhakm
