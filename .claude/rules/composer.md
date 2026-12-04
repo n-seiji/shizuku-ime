@@ -11,78 +11,145 @@ paths:
 
 # Composer and English split
 
-`src/composer.rs` - Composition phases (Composing / Converting / Dangling / ...), the candidate list, and the only owner of the pending romaji (`preedit()` decides the underlined text, `commit_preview()` what Enter commits). Falls back to hiragana + katakana candidates when the engine returns nothing.
+`src/composer.rs` owns the phases (Composing / Converting / Dangling / ...), the candidate list and the pending romaji. `preedit()` is the underline, `commit_preview()` what Enter commits. No engine result: hiragana + katakana candidates.
 
 ## Pending `n`
 
-A pending romaji of exactly `n` in Kana editing is shown as ん (`pending_kana`: the reading, the live conversion and Enter all include it, the next key still replaces it as in `mina` -> みな, and Backspace reconverts the reading without it) unless Enter's flush would turn the composition into English, and `Controller::commit_preview` (the WYSIWYG oracle) covers that case.
+- A pending `n` in Kana editing shows as ん (`pending_kana`); the reading, live conversion and Enter include it.
+- The next key still replaces it (`mina` -> みな); Backspace reconverts without it.
+- Not when Enter's flush would make the text English; `Controller::commit_preview` (WYSIWYG oracle) covers that.
 
 ## Punctuation after an English head
 
-A composition that starts with an English word and continues in Japanese (`english_split`, Mixed) takes `. , ! ? [ ]` as 。、！？「」 like a Japanese-only one, and once it ends in one of them, the next key that adds text commits it as Enter would and is then handled as if nothing were composed (`closed_by_punct_after_english_head`, in Space and live mode alike), while an English-only composition (`Tokyo.`) or one ending in an ASCII consonant kana (`artifactwok.`) still commits with ASCII punctuation.
+- In Mixed (`english_split`), `. , ! ? [ ]` become 。、！？「」.
+- Ending in one, the next text key commits as Enter would, then starts fresh (`closed_by_punct_after_english_head`, Space and live).
+- English-only (`Tokyo.`) or ending in an ASCII consonant kana (`artifactwok.`): ASCII punctuation.
 
-## Lowercase English head + particle
+## Lowercase head + particle
 
-The lowercase split (`english_split::split`, `artifactwo` -> artifactを) takes a `dev_words.txt` word as the head whatever its length and whether or not its kana reading is a dictionary headword (`gitwo`, `tokenga`, `mainni`), as long as the rest starts with one of `TAILS` and no prefix of the whole typed text's kana that is longer than the head's kana is a dictionary headword (`has_reading`: `jointo`, `jointowo` and `todonotumari` stay Japanese; prefixes of headwords are not checked, so `todoga` is todoが and `todono`..`todonotumar` still show todoの… until the headword is complete); a learned or 4+ letter dictionary head still needs a reading that is not a Japanese word, and the same `crosses_headword` guard (`meritto` is メリット, not meritと; `inputto`, `robotto`, `chatto` likewise; measured over 4-8 letter words of /usr/share/dict/words + と/を/が/に/は/で/の, 28 of 524,629 inputs change, among them a few rare ones that now give odd kana: `pinewo`, `bootto`, `habitatto`, and `arenani` -> あれ何).
+`english_split::split` (`artifactwo` -> artifactを).
+
+- A `dev_words.txt` head of any length splits, even if its kana is a headword (`gitwo`), when the rest starts with one of `TAILS`.
+- Guard `crosses_headword`: no prefix of the whole kana longer than the head's may be a headword (`has_reading`), so `jointo` stays Japanese. Prefixes of headwords are not checked: `todonotumar` shows todoの… until the headword is complete.
+- A learned or 4+ letter dictionary head also needs a non-Japanese reading, plus the guard (`meritto` -> メリット).
+- Measured on 4-8 letter words of /usr/share/dict/words + と/を/が/に/は/で/の: 28 of 524,629 inputs change.
+
+**Known limits**
+- A few of those 28 give odd kana (`pinewo`, `arenani` -> あれ何).
 
 ## Dev-word head + noun
 
-A `dev_words.txt` head is also taken when the rest starts with a dictionary noun instead of a particle (`devkankyou` -> dev環境, `stgkankyoude` -> stg環境で, `infrakankyou`): the rest's kana must begin with a headword of at least 3 kana (`has_reading`, `NOUN_MIN_KANA`) that is followed by nothing, a particle from `TAILS` (natural kana) or another headword of 2+ kana (`starts_with_noun`, so `かんきょ` + `う` is not a noun), and the head must end where a whole-reading kana unit ends (`unit_ends`: `domineito` is not dom + いねいと, `piperinn` is not pip + えりん, while `apikankyou` splits after a|pi). Only dev-word heads get this (the list promises a reading that is not everyday Japanese, and the same `crosses_headword` guard applies: `mainichikankyou` stays 毎日環境, `sedaikankyou` stays 世代間強); a 4+ letter dictionary head, a learned word or a non-word spelling still needs a particle (`wildfire` unchanged; `build` is a dev word, so `buildkankyou` -> build環境). The noun's keys must not themselves be an English word (a dev word, a learned word or a dictionary word: `gitmain`, `mergemain` stay English, not gitマイン), and the noun chain is bounded (`starts_with_noun`, memoized: a noun of at most `NOUN_MAX_KANA` kana, at most `MAX_NOUNS` nouns in a row before a particle or the end), so the dictionary lookups per key do not grow with the length of the typed text. Digits are only accepted in this dev-head path: `k8sni` -> k8sに, `s3wo`, `base64wo` (digits after the first letter, as `dev_words.txt` allows).
+A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境, `stgkankyoude` -> stg環境で).
+
+- The rest must start with a headword of `NOUN_MIN_KANA` (3)+ kana (`has_reading`), then nothing, a `TAILS` particle or another 2+ kana headword (`starts_with_noun`; かんきょ + う is not a noun).
+- The head must end where a whole-reading kana unit ends (`unit_ends`): `domineito` is not dom + いねいと, while `apikankyou` splits after a|pi.
+- Dev words only: the list promises a non-everyday reading. `crosses_headword` applies (`mainichikankyou` -> 毎日環境). A 4+ letter dictionary head, a learned word or a non-word spelling still needs a particle (`wildfire`); `build` is a dev word, so `buildkankyou` -> build環境.
+- The noun's keys must not be an English word: `gitmain` stays English.
+- Bounded so lookups per key do not grow: memoized, noun of at most `NOUN_MAX_KANA` (10) kana, at most `MAX_NOUNS` (2) in a row.
+- Digits after the first letter only on this path: `k8sni` -> k8sに.
 
 ## `-` after a lowercase head
 
-A `-` is never part of a split (`english_split::is_typed_word` rejects it), so a `-` typed after a dev head behaves as on main: `devsa-ba-`, `apiyu-za-ni`, `stgku-te`, `pre-commit`, `merge-` and `corsera-` give what they gave on 0.8.3. A `-` typed after an English head + kana (the Mixed phase that the split, or the acronym fold, has already made when `-` arrives, and the last segment is kana with no ASCII kana: `Composer::hyphen_continues_kana` -> `punct_continues_kana`) is a long vowel appended to the reading and reconverted, as in a Japanese-only composition: `gitwo-` -> gitをー, `devkankyou-` -> devかんきょうー, `URLmo-` -> URLもー, `<live>FIFAkokusaisakka-` -> FIFA国際サッカー, `<live>PCwokopi-` -> PCをコピー; `tokenga-do` gives tokenがーど on Enter and tokenガード with Space.
+- `-` is never in a lowercase split (`english_split::is_typed_word`): `devsa-ba-`, `pre-commit` are unchanged by it.
+- After an English head + kana (the Mixed phase made by the split or the acronym fold, last segment kana without ASCII kana), `-` is a long vowel and the reading reconverts (`Composer::hyphen_continues_kana` -> `punct_continues_kana`): `gitwo-` -> gitをー; `tokenga-do` -> tokenがーど (Space: tokenガード).
 
 ## Digit dev words
 
-Letters typed after a digit dev word keep the composition English (`Composer::is_english_charset` also accepts a dev word with a digit followed by letters only), so `es6g`, `ec2k`, `ec2d`, `s3tesut` show and commit the typed text, as `gitg` does, until a particle or noun split takes over (`ec2de` -> ec2で, `k8skankyou` -> k8sかんきょう, `s3kyou` -> s3きょう). The noun test in `split_at` judges a trailing unconverted `n` as ん, as Enter does (`devtesuton` is not dev + てすと + n, because てすとん is not a noun followed by nothing; `devtesutokan` is devてすと + かん either way).
+- Letters after a digit dev word stay English (`Composer::is_english_charset`): `es6g` commits as typed, like `gitg`.
+- A particle or noun split takes over: `ec2de` -> ec2で.
+- `split_at` judges a trailing `n` as ん, as Enter does: `devtesuton` is not dev + てすと + n.
 
-## Katakana word after a head that is not kana
+## Katakana word after a non-kana head
 
-A head with l q v x whose whole does not convert to kana (`null`, `build`) or whose rest has no particle is also split when the rest starts with a dictionary reading of 3+ kana that contains a small kana (`has_reading`, `starts_with_katakana_word`: `nulltyekkuga` -> nullチェックが, `buildfairu`), and the rest after it is natural kana. It is not split when the rest typed is itself an English word or the start of one (`wildfire`, `realfare`, `ceilingfan`), and a trailing unconverted `n` is judged as ん both while typing and on Enter so the underline matches the commit; `-` is not part of such a split.
+- A head with l q v x that does not convert to kana (`null`), or whose rest has no particle, splits before a 3+ kana reading containing a small kana, if the remainder is natural kana (`starts_with_katakana_word`): `nulltyekkuga` -> nullチェックが.
+- Guard: not when the typed rest is an English word or its start (`ceilingfan`).
+- A trailing `n` is ん while typing and on Enter. `-` is not part of this split.
 
-## Underline equals commit (pending consonant, split memo)
+## Underline equals commit
 
-While a consonant other than `n` is pending after a split (`artifactwok`, `gitnituit`), Enter converts only the reading and appends the consonant as typed (`Settle::Mixed` keeps `pending`, `fix_english_split` adds it after each candidate), so the underline and the commit are the same text, as for Japanese-only `kyouhat` -> 今日はt. The underline and Enter use the same split (`Composer::shown_split`: the one with the pending romaji or a leftover consonant as pending when there is one, not a lone `n`, otherwise the finished one), so the underline does not change when Space's flush turns a pending consonant into a segment and Esc brings it back (`<live>gitwok<space><esc>` stays gitをk). `Composer::english_split` keeps its last result for each of finished / not finished, keyed by the typed text (`split_memo`, dropped on commit, the only time the English memory changes), because one key asks for the same split several times. When the whole typed text is an English word and the composition is being typed as English, the underline shows the word even if a split would cut it (`gitignore` is not gitig + のれ), as `settle` does on Enter.
+- A pending consonant other than `n` after a split (`artifactwok`): Enter appends it as typed (`Settle::Mixed` keeps `pending`; `fix_english_split` appends it to each candidate).
+- Underline and Enter share one split (`Composer::shown_split`: pending romaji or leftover consonant as pending, not a lone `n`; else the finished one): `<live>gitwok<space><esc>` stays gitをk.
+- `Composer::english_split` memoizes per finished / not finished, keyed by typed text (`split_memo`), since one key asks several times. Dropped on commit, the only time the English memory changes.
+- A whole English word typed as English shows unsplit (`gitignore`), as `settle` does.
 
 ## Uppercase acronym + particle
 
-An all-uppercase acronym of 2+ letters followed by lowercase keys (`URLmo`, `PCwo`, `kyouhaPRdesu`, also after a lowercase English split such as `githubwoAPIdetataku`) is split the same way (`english_split::split_acronym`): the lowercase run must start with one of `english_split::TAILS` and convert to kana (a trailing unconverted romaji stays as typed, a lone `n` becomes ん, as in lowercase splits). It is not split when the whole run (or the run minus one trailing `s`, unless that stem converts to a particle: `PCdemos` -> PCでもs) is an English word by `Composer::is_english_word_raw` (`PCmode`, `XMLnode`, `APItoken(s)`, `USAtoday`; only once the word is complete, so `PCmod` shows `PCもd`) or when the lowercased whole is one, except that a run that converts entirely to a particle (`english_split::PARTICLES`: `PCdemo` -> PCでも, `PCmade`, `PCsite`, `URLkara`; not ので) is split even if it is an English word. The acronym is not taken when the segment right before it is an English letter (`Tokyo` + `URL`) or kana that ends in an unconverted ASCII letter or a digit (`macOSde`, `kyou1OSde`) (a digit committed before the composition started is not seen, so `1OSde` becomes 1OSで).
+`english_split::split_acronym`: 2+ uppercase letters then lowercase keys (`URLmo`; also after a lowercase split, `githubwoAPIdetataku`).
+
+- The run must start with one of `english_split::TAILS` and convert to kana; a trailing romaji stays typed, a lone `n` is ん.
+- Guard: no split when the run, or run minus one `s`, is English by `Composer::is_english_word_raw` (`PCmode`), or the lowercased whole is. Only once complete: `PCmod` shows `PCもd`.
+- Exceptions: an `s` stem that is a particle splits (`PCdemos` -> PCでもs); a run that is wholly a particle (`english_split::PARTICLES`, not ので) splits (`PCdemo` -> PCでも).
+- Guard: no acronym after an English letter (`Tokyo` + `URL`) or kana ending in an ASCII letter or digit (`macOSde`).
+- Left alone: `Xwo`, `iPhone`, runs neither particle nor noun (`URLs`).
+
+**Known limits**
+- A digit committed before the composition is not seen: `1OSde` -> 1OSで.
 
 ## Acronym + noun
 
-The run may also start with a dictionary noun instead of a particle (`PRsakusei` -> PR作成, `APIsekkei`, `DBsetuzoku`, `URLitirann`, `CIkankyou`, `USBmemori`, `OSSkomyunithi`, `PRsakuseisita`): `split_acronym` reuses `starts_with_noun` (a headword of 3+ kana followed by nothing, a natural particle or another noun, the noun's keys not an English word, a trailing `n` judged as ん; one `has_reading` and one `is_english_keys` closure per call, so the dictionary lookups per key are bounded as in the dev-head path) and keeps every guard above. Two more guards for the noun path only: the typed run is not split when it is an English spelling that is not in the table but is the start of a table word (`english_split::looks_english`: the run, or the run minus a trailing `d` / `ed` / `s` / `es` / `ing`, is an English prefix: `URLencode(d)` for encoder, `URLconfig`, `URLsession`; no exception, so a lone `USBmemori` stays raw because of memorial, while `USBmemoriwo` -> USBメモリを), and when the whole run splits as an English word + particle by the lowercase `split` (`URLsessionwo`, `URLinputwo`, `URLsettingwo`: a table word of 4+ letters or a dev word, then a `TAILS` particle; `set` + `tei` or `sakuseiwo` are not affected). The split shows once the reading is a headword that qualifies and the text before that stays as typed (`CIkank`, `CIkanky`); note that `has_reading` is exact but the engine's typo correction can already convert a near-headword (`CIkankyo` -> CI環境, as `devkankyo` -> dev環境).
+`PRsakusei` -> PR作成, `USBmemoriwo` -> USBメモリを.
 
-Known false-positive class: an English word missing from the table whose CV-only spelling is a 3+ kana headword (`URLdecode` -> URLで子で, `URLbegin`, `URLcanada`, `URLrerun`, `URLtaken`, `URLencodewo`); it cannot be told from romaji by the dictionary alone.
+- `split_acronym` reuses `starts_with_noun` and every guard above; one `has_reading` and one `is_english_keys` closure per call bound lookups.
+- Guard `english_split::looks_english`: no split when the run (minus `d` / `ed` / `s` / `es` / `ing`) is a prefix of a table word (`URLconfig`). No exception: `USBmemori` stays raw (memorial).
+- Guard: no split when the run splits as English word + particle by `split` (`URLsessionwo`: 4+ letter or dev word, then `TAILS`); `set` + `tei` and `sakuseiwo` are not affected.
+- Shows once the reading is a qualifying headword (`CIkank` stays typed). The engine's typo correction may convert a near-headword first (`CIkankyo` -> CI環境).
+
+**Known limits**
+- False positives: an English word missing from the table whose CV spelling is a 3+ kana headword (`URLdecode` -> URLで子で). The dictionary cannot tell.
 
 ## Acronyms with digits
 
-The head may contain digits (`english_split::is_acronym`: starts with an uppercase letter, then uppercase letters and digits only, 2+ chars: `G7no` -> G7の, `MP3de`, `S3ni`, `EC2wo`, `UTF8de`, `K8Sni`, `H2Owo`, `B2Bno`, `G20kaigi`, `EC2kankyou`); the digits are `Literal` segments in `push_literal` like the letters, so the fold / unfold / Backspace / `keep` paths are unchanged, and the rest of the rules (particle or noun, English guards, the segment before the head) are the same. Heads that start with a digit (`4K`, `3D`) or mix in lowercase (`IPv6`, `Web3`, `I18n`) are not acronyms. `iOS17ni` now becomes いOS17に, like `iOSde` -> いOSで; a kana that ends in a digit still stops the acronym (`kyou7G7no`). A short noun (2 kana: `S2sen`) is not split, as for letters.
+- `english_split::is_acronym`: uppercase letter, then uppercase and digits, 2+ chars (`G7no` -> G7の).
+- Digits are `Literal` segments in `push_literal`, so fold / unfold / Backspace / `keep` and all rules are unchanged.
+- Not acronyms: `4K`, `IPv6`.
+- `iOS17ni` -> いOS17に, like `iOSde` -> いOSで (`OS17` is the acronym after the kana い).
+- Kana ending in a digit stops it (`kyou7G7no`). 2-kana nouns do not split (`S2sen`).
 
 ## Acronym + long vowel (`-`)
 
-After an acronym the run may also contain `-`, read as the long vowel ー (`english_split::convert_with_hyphen`; the romaji table has no `-`), so a noun whose reading has ー splits: `PCyu-za-` -> PCゆーざー (Space: PCユーザー), `APIsa-ba-ni` -> APIサーバーに, `URLparame-ta` -> URLパラメータ (`URLde-ta` -> URLデータ on Space was already so on main). A run with `-` is split only by the noun rule (3+ kana headword followed by nothing, a particle or another noun; same English-word guards), and a leading particle alone does not split it (`split_acronym("URL", "de-")` is None; typed end to end `URLde-` is still URLでー, as on main, because `de` already split as a particle and the `-` then continues as kana). A leading `-` (`URL-encoded`), `--`, and English hyphen words are not split, and `URLno2-5` stays URLの2-5 (the digit ends the lowercase run). English hyphen guard (`split_acronym`, only for a run with `-`): no split when the keys with the `-` removed are an English word (`APIre-do`), an English word of 4+ letters followed by a particle (`APIre-dowo`), or when the part before the first `-` is an English word of 4+ letters (`PCgame-`, `PCgame-changer`, `APIfirst-class`); a word of 3 letters or fewer before the `-` is not looked at (`me-ru`, `no-to`, `so-su` stay nouns). `PCpre-commit` and `APIe-mail` stay raw. `acronym_run` accepts `-` in the lowercase run (a typed `-` Literal or a folded ー Kana), and a folded run that contains `-` is an acronym run (re-judged from the typed keys on a lowercase key, Backspace and a live toggle) only if the acronym rule made that fold: `fold_acronym` records `(start of the run, head)` in `Composer::hyphen_folds` when the keys it folded contain `-` (it first drops the entries at or after that start, because the fold replaces everything from there), `clear` empties it, and `acronym_run` looks the run up there, so the provenance is recorded, never guessed from the keys. A fold the `-`-less rule made (a particle or noun splits first and the `-` is then typed as kana ー, `Session` routing it through `hyphen_continues_kana`: `APInosa-ba-`, `PCnome-ru`, `URLmo-ikkai`, `PCha-ikkai`, `PRyasa-ba-`) has no entry, so it is never re-judged: Backspace on it is exactly as without the `-`, popping the kana one at a time and keeping っ (`APInosa-ba-gakitte<bs><bs>` -> APIのさーばーがき, `<live>PCnome-ruwokatta<bs>` -> PCのめーるをかっ, `<live>URLmo-ikkai<bs><bs>` -> URLもーいっ). A fold the acronym rule made is re-judged every time, and when the keys then do not split the acronym and its keys are the typed keys, as on main, never kana with later letters appended raw (an earlier folded acronym in the same composition still keeps its kana, the existing `keep` path in `push_literal`): `<live>DBkankyouyu-za-wotukuru` -> DB環境ユーザーを作る, `PCkankyoupa-ti-ga` -> PCかんきょうぱーちーが (live PC環境パーチーが), `kyouhaAIooisa-ba-` -> きょうはAIおおいさーばー, `AWSkankyoupa-tisyon` stays raw. Backspace after such a fold works as in main's acronym + noun: `unfold_acronym` also runs while the `-` typed as kana has left `Typing::Kana` editing (`in_hyphen_fold_kana`, only with a recorded fold), so every press pops one key, not a kana, and a multi-kana unit never ends up as kana followed by raw letters (`APIsa-ba-wotateru<bs><bs>` -> APIさーばーをたて, like `PRsakuseiwotateru<bs><bs>` -> PRさくせいをたて, while plain Japanese `sakuseiwotateru<bs><bs>` pops a kana: さくせいをた; `DBsa-ba-wohensyu<bs>uusuru` -> DBさーばーをへんしゅうする, `APIyu-za-gakyo<bs>ou` -> APIゆーざーがきょう).
+- `-` in the run reads as ー (`english_split::convert_with_hyphen`; no `-` in the romaji table): `PCyu-za-` -> PCゆーざー, `APIsa-ba-ni` -> APIサーバーに.
+- Such a run splits only by the noun rule: `split_acronym("URL", "de-")` is None (`URLde-` typed is URLでー since `de` split first).
+- Not split: leading `-` (`URL-encoded`), `--`; `URLno2-5` stays URLの2-5 (digit ends the run).
+- English hyphen guard: no split when the keys without `-` are English (`APIre-do`), a 4+ letter word + particle (`APIre-dowo`), or a 4+ letter word precedes the first `-` (`PCgame-changer`). 3 letters or fewer are not checked (`me-ru`).
+- `acronym_run` accepts `-`. A folded run with `-` is re-judged (lowercase key, Backspace, live toggle) only if the acronym rule made it: `fold_acronym` records `(start of the run, head)` in `Composer::hyphen_folds` (dropping entries at or after that start, because the fold replaces everything from there); `clear` empties it. Never guessed from keys.
+- Folds by the `-`-less rule (`-` typed after, via `Session` -> `hyphen_continues_kana`) have no entry and Backspace pops kana: `APInosa-ba-gakitte<bs><bs>` -> APIのさーばーがき.
+- A recorded fold that no longer splits reverts to typed keys, never kana + raw letters; an earlier fold keeps its kana (`keep`): `<live>DBkankyouyu-za-wotukuru` -> DB環境ユーザーを作る.
+- Backspace on a recorded fold: `unfold_acronym` also runs after `-` left `Typing::Kana` (`in_hyphen_fold_kana`), so each press pops one key: `APIsa-ba-wotateru<bs><bs>` -> APIさーばーをたて.
+- Live: runs of at most `LIVE_MIN_KANA` (2) kana, ー not counted, stay hiragana (`<live>PCyu-za-`).
 
-Known limit: a key removed from the middle of the fold's kana gives the fold up and the text goes raw, as main's acronym + noun does (`<live>APIsa-ba-kitte<bs><bs>ki` -> APIsa-ba-kitki, `PRsakuseikitte<bs><bs>ki` -> PRsakuseikitki, `DByu-za-kara<bs>to` -> DByu-za-karto); and a particle (の や も で まで より) followed by a `-` noun keeps main's defect, kana then raw letters after Backspace (`URLnome-rugakitte<bs><bs>ki` -> URLのめーるがきki, `APIde-ta<bs>ga` -> APIでーga, identical on main).
-
-Known limit: the English-hyphen guard is empirical (a word before the `-`, not a list of loanwords): a loanword whose romaji happens to spell an English word stays raw (`APIme-ta-`, `meta`; `PCra-menwo`, `ramen`), while `APIbe-tawo` -> APIべーたを (live APIベータを) and `PCta-nwo` -> PCたーんを split, and a particle + noun whose first part is an English word of 4+ letters stays raw (`DBnode-tawokesu`, `node`; main is raw too). A `-` typed after an already split particle (`URLmo-`, still URLもー) followed by more letters appends the letters after URLもー (`URLno-to` -> URLのーと on Enter, URLノート on Space). Lowercase heads (`devsa-ba-`, `apiyu-za-ni`) are unchanged (`-` is still never part of a lowercase split). In live conversion a run of at most `LIVE_MIN_KANA` kana (ー not counted) stays hiragana as everywhere, so `<live>PCyu-za-` shows PCゆーざー and Space converts; longer runs (`PCyu-za-ni`, `URLparame-ta`) convert as usual.
-
-Known limit: with two nouns in a row (`OSme-rumemori`) the display goes back to the typed keys for a key or two while the second noun is incomplete.
-
-Known limit: an English hyphen word that is not in the dictionary and whose first part is 3 letters or fewer splits when what follows reads as kana (`sonoPCre-runwo` -> そのPCれーるんを; `rerun` is not a word the lexicon knows, so `PCre-run` alone stays raw but with the particle it splits).
+**Known limits**
+- Removing a key mid-fold gives the fold up; text goes raw: `PRsakuseikitte<bs><bs>ki` -> PRsakuseikitki.
+- Particle (の や も で まで より) + `-` noun leaves kana then raw letters on Backspace: `APIde-ta<bs>ga` -> APIでーga.
+- The hyphen guard is empirical: loanwords spelling English stay raw (`APIme-ta-`, `meta`); particle + noun with a 4+ letter English first part stays raw (`DBnode-tawokesu`, `node`).
+- `-` after a split particle then letters: `URLno-to` -> URLのーと (Space: URLノート).
+- Two nouns (`OSme-rumemori`): typed keys show for a key or two.
+- An unknown hyphen word with a first part of 3 letters or fewer splits before kana: `sonoPCre-runwo` -> そのPCれーるんを.
 
 ## や after an acronym
 
-や is a particle after an uppercase acronym only (it is not in `TAILS`, so lowercase heads never take it: `playa`, `papaya`, `gityaAPI` are unchanged): `URLyaAPI` -> URLやAPI, `CMOSyaCCD` -> CMOSやCCD, `PCyaMac` -> PCやMac (Mac is not an acronym, so it stays typed). The English-word guards apply (`USAyard` stays raw), but a word not in the dictionary splits like any other particle-led run (`URLyahoo` -> URLやほお, live URLや頬; the same class as `PChadoop` -> PCはどおp on main; known limit). や is not accepted after a noun: `PRsakuseiya` gives PRさくせいや (live PR作成や), the や being plain kana input, as on main.
+- Particle after an uppercase acronym only; not in `TAILS` (`papaya` unchanged).
+- `URLyaAPI` -> URLやAPI; `PCyaMac` -> PCやMac (Mac is not an acronym, so it stays typed). English guards apply (`USAyard`).
+- Not after a noun: `PRsakuseiya` -> PRさくせいや.
 
-## Inputs the acronym split leaves alone
+**Known limits**
+- Unknown words split like any particle run: `URLyahoo` -> URLやほお, like `PChadoop` -> PCはどおp.
 
-`Tokyo`, `Xwo`, `iPhone` and a run that is neither a particle nor such a noun (`URLs`, `DBname`) are unchanged.
+## Folding (`fold_acronym`)
 
-## Folding and unfolding (`fold_acronym`)
+- `Composer::fold_acronym` runs after each letter key, Backspace and live toggle: one `Literal` head plus kana segments, so Enter, Space, live conversion and punctuation take the Mixed path.
+- A pin before the acronym is kept; only the rest after the pin counts as the part before.
+- Kana before the acronym converts in live mode only, cached in `acronym_prefix` while reading and pin length hold; cleared on commit. With an earlier fold, the visible candidates minus the run are used. Only the part after a pin counts.
+- Live: `LIVE_MIN_KANA` kana or fewer stay hiragana; converted candidates follow.
+- A lowercase key undoes the fold first (`unfold_acronym`, only `Literal`/`Mixed` without pending romaji); the run is re-judged.
+- Uppercase, digits and symbols append to every candidate and keep the pin (`keep` in `push_literal`).
+- If a later fold cannot be redone while an earlier one remains, `unfold_acronym` rebuilds candidates from the kept part plus the run; Backspace strips the char (`resync_after_backspace`).
+- Punctuation makes it `Typing::Kana`; Backspace treats it as English (`has_folded_acronym`) and refolds to `Mixed`.
 
-`Composer::fold_acronym` (run after each English-letter key, Backspace and live toggle) makes the acronym one `Literal` head and the run kana segments, so Enter, Space, live conversion and punctuation take the Mixed path. The kana before the acronym is converted in live mode only (result cached in `acronym_prefix`, cleared on commit, while that reading and the pin length are unchanged; when it already holds a folded acronym the visible candidates minus the typed run are used); a pin before it is kept and only the rest after the pin counts as the part before. In live mode a run of `LIVE_MIN_KANA` kana or fewer stays hiragana (the converted candidates follow, so Space converts), as for the kana before it. A lowercase key first undoes the fold (`unfold_acronym`, only while the composition is `Literal`/`Mixed` with no pending romaji) and the run is judged again from the typed keys; uppercase letters, digits and symbols are appended after the kana (`keep` in `push_literal`: every candidate and the pin are kept, the character is appended to each candidate), as in a lowercase split; the same holds when the fold of a later acronym is undone and cannot be redone (the run became an English word, or Backspace made it no longer start with a particle) while an earlier folded acronym remains: `unfold_acronym` rebuilds the candidates from the kept part before it plus the typed run, and Backspace strips the removed character from them (`resync_after_backspace`). Punctuation after a folded acronym turns the composition into `Typing::Kana` as in lowercase splits; Backspace still treats a composition with a folded acronym (`has_folded_acronym`) as English input, so it is folded again from the keys and typing goes back to `Mixed`.
+## Digit keys in the panel
 
-## Digit keys in the candidate panel
+- Digits pick 1-9 only while the panel cannot have scrolled (`Composer::digits_pick`); from #10 they are swallowed until the cursor is on #1.
+- With ~30 candidates (about 60 for `きごう`) raw is last, so Shift+Space wraps take more presses.
 
-Digit keys pick candidates 1-9 only while the panel cannot have scrolled (`Composer::digits_pick`): once the cursor reaches #10 or later the scrolling panel's row labels are unknown, so digits are swallowed until the cursor is back on #1. With ~30 candidates (up to about 60 for a reading with many symbols, `きごう`) the raw reading is last, so wrapping around with Shift+Space takes more presses.
+## Symbol names and emoji
+
+- `symbols.rs` holds a hand-written table of symbol names (こめじるし -> ※, まる -> ○●◎). `emoji::emoji_for` puts them ahead of the emoji, so they take the same candidate slots and cap (`EMOJI_LIMIT`).

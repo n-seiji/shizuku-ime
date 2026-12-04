@@ -3,22 +3,49 @@ paths:
   - "tools/**"
   - "src/simulate.rs"
   - "src/cli.rs"
+  - "src/composer.rs"
   - "mise.toml"
 ---
 
 # Test and measurement tools
 
-- `mise run wysiwyg` - Same files with `--check-preedit` (also valid for `--simulate`): after each key where something is underlined (pending romaji included), the same key prefix is replayed in a fresh simulator followed by a real Enter, and the text it commits must equal the underlined text (independent of `Composer::preedit` / `commit_preview`; the memory must be off); a break fails the line as `WYSI` and names the keys. Rule: the underlined text is what Enter commits. A typed text that is a known English word (learned, `dev_words.txt` incl. 3-letter ones such as `git`, or a 4+ letter dictionary word; `/` before it allowed) shows and commits raw. A `dev_words.txt` word may contain digits after its first letter (`base64`, `md5`, `utf8`): it counts as English only when the whole typed text matches (`base6` stays ばせ6), and while an English composition is in progress a digit that continues such a word is typed into the composition (`Composer::digit_continues_dev_word`) instead of committing it (otherwise Enter would pass through as a newline; `git1` still commits `git` and inserts `1`). Other text with digits is unchanged; otherwise a trailing consonant stays after the kana in both (`kyout` -> きょうt); no kana at all (`k`, `nk`, `kk`) shows and commits raw. A leftover ASCII kana (`km` in `kyouha5km`) turns Enter's flush into English only when the underline would be English too (`Composer::settle`, `enter`: the whole typed text must be made of letters that can be English, `is_english_charset`, the same test as `is_typing_english`), so `?.vucm`, `min(x` and a digit followed by letters that do not convert (`kyouha5km`, `taijuu90kg`, `kyou5km`) commit what is underlined (今日は5km), while `kyouhakm` stays raw. The other flushes (Space, digit and symbol keys) are unchanged: any leftover ASCII kana makes the text English (`min(x` + `)` -> `min(x)`, `a11y<space>`, `foo2bar<space>`). Space still flushes a pending consonant into the composition and commits a lowercase-letters-only text raw (`kyout<space>` -> `kyout `, `heiziwith<space>`); the oracle does not cover Space
+## Simulator
 
-- `mise run judge-bench -- <testset.tsv>` - Judge accuracy and time over the real engine + judge path (`--judge-bench`; the argument is a TSV you supply, each line `reading<TAB>gold1|gold2`, optionally `<TAB>context` (the text committed just before; rows with it are also scored without it and the judge ms of the first key after a context change is reported separately); prints engine top-1 vs judged top-1 and judge ms). The test set is not committed, so you have to make your own TSV. Needs `resources/judge/` (or `SHIZUKU_JUDGE_DIR`)
+- `mise run simulate -- 'kyouha<space><enter>'`: real key path, no Cocoa. `SHIZUKU_SIM_LEARNING=1`: English memory on.
+- Tokens (1-based): `<pick:N>` (click), `<highlight:N>`, `<live>` / `<space-mode>`, `<commit-all>` (commitComposition), `<click>` (mouseDown). Header of `src/simulate.rs`.
+- `SHIZUKU_SIM_TIMING=1` (`--simulate*`): time percentiles, RSS. Judge off by default (deterministic oracles); `SHIZUKU_JUDGE_DIR` loads it. Trace adds `keyTime`, `judge` (ms only).
 
-- `SHIZUKU_SIM_TIMING=1` with `--simulate*` prints per-key and judge time percentiles and RSS (set `SHIZUKU_JUDGE_DIR` to make the simulator load the judge; it is off there by default so the oracles stay deterministic). The key-event trace also records `keyTime` and `judge` (milliseconds only)
+## WYSIWYG oracle
 
-- `mise run dogfood` - Type the fixed paragraphs of `tools/dogfood/seed.tsv` through the real key path (live conversion, the judge on): 30 `whole` paragraphs (one sentence each, one Enter at its end; the 2026-11-15 prototype's sentences, kept to reproduce it), then the paragraphs typed the way a person does, 11 `chunk` paragraphs (an Enter after every 1 to 3 reading tokens, in the middle of sentences; every one of the 30 sentences is in one) and 3 `punct` paragraphs (an Enter after each 、。？！). Score each clause by the extra keystrokes it costs: 0 when it equals a gold or differs only in how numerals are written (十時 / 10時; kana where the gold has kanji is not notation, a spelling that is fine either way is a second gold `a|b` in the input), otherwise the paragraph is typed again up to the clause and the clause is converted with Space: 1 to pick the gold with Space, 2 with a digit key, the rank from 10 up, the keys of its reading + 1 when the gold is not in the list (`retype`) or when Space opens no list at all (`nolist`, a clause that starts with English). A clause whose Space query had to commit a chunk early is marked `cut` (its rank is an estimate). Prints the totals with the clauses fixed or broken since the previous run (named by para.sent.clause, status and score; the wanted and committed text only with `--text`, which the task passes because `seed.tsv` is public). Results go to `$SHIZUKU_DOGFOOD_DIR` (default `~/.local/share/shizuku-dogfood/`), never into the repo, and nothing is written when the judge cannot be shown to have run (pass `SHIZUKU_JUDGE_DIR` in a worktree without `resources/judge/`). Only `--simulate` / `--simulate-file` are ever run, through `tools/dogfood/simulator.py`. The tools' own tests: `uv run --exclude-newer "7 days" --with pytest pytest tools/dogfood`. `scripts/stage-app.sh` fails if the bundle contains a path with `dogfood`
+`mise run wysiwyg`: scenario files with `--check-preedit` (also for `--simulate`). After each underlined key (pending romaji too), the prefix + Enter in a fresh simulator must commit the underline. Independent of `Composer::preedit` / `commit_preview`; memory off. Failure: `WYSI` plus the keys.
 
-- Other dev tools: `--kkc-check`, `--kkc-convert <reading>`, `--kkc-bench <reading>` (run `./target/release/shizuku <flag>`). `--kkc-convert` / `--kkc-bench` use the parity limits (9/5, `KkcCore::open`); `--simulate*` and `--judge-bench` use the IME limits (`shared_core`). An unknown `--` option (`--version`, a typo such as `--simulat`) is rejected with a message on stderr and exit code 2 instead of starting the IME (`src/cli.rs`, `classify`); arguments that do not start with `--` (such as macOS's `-psn_…`) still start it
+Rule: the underline is what Enter commits.
+- Known English (learned, `dev_words.txt` incl. `git`, 4+ letter dictionary word; `/` before allowed): raw.
+- Dev word with digits after the first letter (`base64`, `utf8`): English only on a whole match (`base6` -> ばせ6).
+- A digit continuing it joins the English composition (`Composer::digit_continues_dev_word`). Without that the digit would commit the word and Enter would pass through as a newline. `git1`: `git` + `1`.
+- Otherwise a trailing consonant follows the kana (`kyout` -> きょうt); no kana (`k`, `kk`): raw.
+- Enter: leftover ASCII kana (`km`) makes it English only if the underline is (`Composer::settle`, `enter`; `is_english_charset`, as `is_typing_english`): `kyouha5km` -> 今日は5km, `min(x`; `kyouhakm` raw.
+- Space, digit, symbol flushes: any leftover ASCII kana -> English (`min(x` + `)`, `a11y<space>`).
+- Space flushes a pending consonant, commits lowercase-only raw (`kyout<space>` -> `kyout `); not in the oracle.
 
-- `mise run simulate -- 'kyouha<space><enter>'` - Run a key sequence through the real key path without Cocoa (`SHIZUKU_SIM_LEARNING=1` to enable the English memory)
+## Judge bench
 
-- Besides keys, the sequence takes IMK-side event tokens (numbers are 1-based): `<pick:N>` (click a candidate), `<highlight:N>`, `<live>` / `<space-mode>`, `<commit-all>` (commitComposition), `<click>` (mouseDown). See the header of `src/simulate.rs`.
-- `mise run main-queue` - Post tasks from another thread with `platform::run_on_main_boxed` and check they run on the main thread, in order, with a panic in one not stopping the rest (no network)
+`mise run judge-bench -- <testset.tsv>` (`--judge-bench`): engine vs judged top-1, judge ms.
+- Lines `reading<TAB>gold1|gold2[<TAB>context]` (text committed before). Context rows also run without it; first-key ms after a context change is separate.
+- TSV not committed: make your own. Needs `resources/judge/` or `SHIZUKU_JUDGE_DIR`.
+
+## Dogfood
+
+`mise run dogfood`: `tools/dogfood/seed.tsv` through the real key path, live, judge on.
+- 30 `whole` (one sentence, one Enter; the 2026-11-15 prototype's, to reproduce it), 11 `chunk` (Enter every 1-3 tokens; covers all 30), 3 `punct` (Enter after 、。？！).
+- Clause score = extra keys. 0: a gold, or numerals only differ (十時 / 10時; kana for kanji does not count; use `a|b`).
+- Else retype to the clause, Space: 1 gold by Space, 2 digit key, rank from 10, reading keys + 1 if unlisted (`retype`) or no list (`nolist`, English start). `cut`: chunk committed early, rank estimated.
+- Prints totals, clauses fixed / broken since last run (para.sent.clause, status, score); texts only with `--text` (passed: `seed.tsv` is public).
+- Output: `$SHIZUKU_DOGFOOD_DIR` (`~/.local/share/shizuku-dogfood/`), never the repo; nothing if the judge did not provably run (worktree: set `SHIZUKU_JUDGE_DIR`).
+- Only `--simulate` / `--simulate-file` via `tools/dogfood/simulator.py`. Tests: `uv run --exclude-newer "7 days" --with pytest pytest tools/dogfood`.
+
+## Other
+
+- `./target/release/shizuku <flag>`: `--kkc-check` (dictionary reader check), `--kkc-convert <reading>` and `--kkc-bench <reading>` (parity limits 9/5, `KkcCore::open`). `--simulate*`, `--judge-bench`: IME limits (`shared_core`).
+- Unknown `--` option (`--version`, `--simulat`): stderr, exit 2 (`src/cli.rs`, `classify`). Non-`--` args (`-psn_…`) start the IME.
+- `mise run main-queue`: `platform::run_on_main_boxed` from another thread runs on main, in order; a panic does not stop the rest.

@@ -5,20 +5,56 @@ paths:
   - "src/english_memory.rs"
   - "src/controller.rs"
   - "src/session.rs"
+  - "src/config.rs"
 ---
 
 # Context memory, learning, outbound
 
-## `src/context.rs`
+## Context store
 
-`src/context.rs` - Per-app (bundle id) memory of the text the user typed through Shizuku, in process memory only (10 apps, last 100 chars each, plus a 32-vote English/Japanese window per app (one vote per insert), forgotten after 12 hours of uptime without input (sleep not counted); host app text is never read; not recorded when learning is not allowed). Enter is recorded as a `\n` break (every Enter is kept so Backspace stays in step); Enter, cursor keys, Cmd/Ctrl/Option shortcuts and commitComposition do not clear it, only a pass-through Backspace pops one char. `Controller` records it and passes it per key to `Session::set_context`, which hands the whole multi-line text to the judge (the candidate is scored after the context, last 32 tokens; the tokenizer turns `\n` into a space) and, when the current line (after the last `\n`) ends in ASCII, makes `! ? ( ) { } . , : ;` at the start of a composition go in half-width, except `)`, which follows the innermost unmatched opener on the current line (`context::unmatched_paren`, `Session::half_width_at_start`; a closer pairs with the last opener whatever its width): after an unclosed `（` it is `）` even when the line ends in ASCII (`（` + `api` committed, then `)`), after an unclosed `(` it is `)` even when the line ends in Japanese, and with no unmatched opener the ASCII-end rule applies. A `)` that commits an English composition (`CommitThenInsert`) is inserted as `）` when that opener is `（` (`（` committed, then `dev)` -> （dev）); `Session::closes_full_width` decides it from the context plus the composition's own text (`commit_preview`), so an opener typed inside the composition counts (`（` committed, then `min(x)` stays `min(x)`, not `min(x）`). The same rule turns a `)` typed into an English composition of any kind (Dangling, uppercase Literal, `english_split` Mixed) into `）` (`（` committed, then `Dev)`, `API)`, `devwo)`, `devkankyou)` -> （Dev）, （API）, （devを）, （devかんきょう）); with no `（` in the context nothing changes (`kyouha(dev)`, `min(x)`, `foo(bar)`, `Tokyo(dev)` are byte-identical to main). `ContextStore::record` also counts one vote per insert (any kana/kanji/katakana = Japanese, else any ASCII letter = English, digits/symbols/spaces/newlines = no vote; counts only, never text); `is_english_app` is true with ≥12 votes and ≥75% English. `Controller` passes that boolean per key (`Session::set_context(context, tail, english_app)`) and the judge's English-word check (`RustEngine::prefers_text`, MARGIN 4.0: English wins over a kana headword) then also asks at a line start (blank current line), never mid-Japanese-line; the veto (`rejects_english`, 2.0) is unchanged, except that a word in `resources/dev_words.txt` is never vetoed (`Composer::judge_word`; so `api` stays English, and such a word must not be everyday Japanese romaji such as `node` = ので). Learned and loanword-table words keep the veto. A `-` right after such a whole-word English composition continues as a long vowel (`api-ru` -> アピール) only when a dictionary headword starts with its reading + ー (`CandidateEngine::has_reading_prefix`); otherwise it commits the word and inserts `-`. Mid-Japanese (`kyouhaapi`) is not covered. Each app entry also keeps `tail: Option<Rcid>`, the right connection id of the last word of its text when the text ends with a committed engine candidate (`CandidateEngine::committed_tail`, read in `Composer::commit` before `Session::commit` calls `engine.cancel()`, carried by `Committed.tail` and `Effect::Insert { tail }`). It is `Some` only for a candidate-selection commit or a live-conversion Enter whose text really ends with the candidate's words and with a kana, kanji or katakana (`context::ends_with_word`), and `None` for a text ending in a mark / symbol / digit / letter, emoji, loanword, raw, kana fallback, English / Dangling, transliteration, a composition with an English segment, text followed by a suffix (`commit_and_insert` with one), and anything pass-through. `ContextStore::record(app, text, tail, now)` replaces it on every write, so pass-through text and `\n` clear it; `pop` (Backspace), the stale clear and eviction drop it; `get` / `tail` / `is_english_app` share one freshness filter, and `Controller::context_state` returns text, tail and the boolean through the same `context_app` gate as the text. `Session::set_context` hands it to `CandidateEngine::set_context`, and the engine uses it as the lattice start (see `src/kkc/`). The trace carries only `english_app=0|1`. Never logged (the id is not traced either).
+`src/context.rs`: per-app (bundle id) text typed through Shizuku.
 
-## `src/outbound.rs`
+- Process memory only: 10 apps, last 100 chars. Dropped after 12h of uptime without input (sleep not counted).
+- Host text never read; nothing recorded when learning is not allowed.
+- Enter is kept as `\n` so Backspace stays in step. Only a pass-through Backspace pops a char; Enter, cursor keys, shortcuts, commitComposition keep it.
+- `Controller` passes it per key to `Session::set_context`; the judge scores after the whole text (last 32 tokens, `\n` as space).
 
-`src/outbound.rs` - Whether the English memory and the context memory are allowed: not under secure input and not in password managers (`PASSWORD_MANAGERS`); and whether keys pass straight through as direct input, which happens under secure input only. Password manager apps compose Japanese normally but remember nothing and record no context.
+## Half-width at composition start
+
+- Line (after the last `\n`) ends in ASCII: `! ? ( ) { } . , : ;` go half-width (`Session::half_width_at_start`).
+- `)` follows the innermost unmatched opener on the line, either width (`context::unmatched_paren`): `（` + `api`, then `)` -> `）`. No opener: the ASCII rule.
+- A `)` committing an English composition (`CommitThenInsert`) or typed into one (Dangling, Literal, Mixed) is `）` after `（`: `dev)` -> （dev）, `devwo)` -> （devを）. `Session::closes_full_width` reads `commit_preview` too (`min(x)` stays). No `（`: unchanged.
+
+## English-app votes
+
+- `ContextStore::record`: one vote per insert (any kana / kanji / katakana: Japanese, else any ASCII letter: English; digits, symbols, spaces and newlines: no vote). Counts only, never text.
+- `is_english_app`: ≥12 votes (window 32), ≥75% English; passed via `Session::set_context(context, tail, english_app)`.
+- Then `RustEngine::prefers_text` (MARGIN 4.0: English beats a kana headword) also runs on a blank line, never mid-Japanese-line.
+- `rejects_english` (2.0) never vetoes a `resources/dev_words.txt` word (`Composer::judge_word`: `api`); such words must not be everyday romaji (`node` = ので). Learned and loanword words keep the veto.
+- `-` after such a whole word is ー (`api-ru` -> アピール) only if a headword starts with reading + ー (`CandidateEngine::has_reading_prefix`); else commit + `-`. Mid-Japanese (`kyouhaapi`) not covered.
+
+## Left id (`tail`)
+
+`tail: Option<Rcid>`: last word's rcid if the text ends with a committed engine candidate. `Session::set_context` -> `CandidateEngine::set_context`; use: `src/kkc/`.
+
+- `CandidateEngine::committed_tail` in `Composer::commit`, before `Session::commit` calls `engine.cancel()`; via `Committed.tail`, `Effect::Insert { tail }`.
+- `Some` only for a pick or live Enter ending with the candidate's words and a kana, kanji or katakana (`context::ends_with_word`).
+- `None`: mark / symbol / digit / letter end, emoji, loanword, raw, kana fallback, English, translit, English segment, suffix (`commit_and_insert`), pass-through.
+- `ContextStore::record(app, text, tail, now)` replaces it each write; `pop`, stale clear, eviction drop it.
+- `get` / `tail` / `is_english_app` share one freshness filter; `Controller::context_state` gates all via `context_app`.
+- Trace: only `english_app=0|1`. Text and id never logged.
+
+## Outbound
+
+`src/outbound.rs`: English and context memory off under secure input or in `PASSWORD_MANAGERS` (they compose normally, remember nothing). Keys pass through under secure input only.
 
 ## What is remembered
 
-Committed kanji choices are not learned: a conversion never depends on what was committed before (only the judge's context, the connection id of the last committed engine word that goes with it (`Rcid`, in process memory like the context), and the English memory carry over). The memory lives in `~/Library/Application Support/Shizuku/rust-learning/` (`SHIZUKU_MEMORY_DIR` to override the parent, `SHIZUKU_DISABLE_LEARNING=1` to turn the English memory and context off); a `learning.tsv` left there by an older version is never read. Concurrent IME processes are last-writer-wins. Words committed as English (Dangling) go to `english.txt` in that directory (`src/english_memory.rs`). Picking the raw-typed English word (`done`, `the`: 3+ lowercase letters, a dictionary word, not Mixed / Judged) from the candidate list also learns it (`Committed.picked`; not on commitComposition). A learned word whose kana is a headword (done -> どね) then types as English unless the judge vetoes (no judge loaded = always English), and `english_split` still refuses it as a head when its kana is a Japanese word (`donewo`, `madeni`). Space on such a word commits `done ` at once; Shift+Space converts.
+- Kanji choices are not learned; only context, `Rcid` and English memory carry over.
+- `~/Library/Application Support/Shizuku/rust-learning/` (`SHIZUKU_MEMORY_DIR` parent; `SHIZUKU_DISABLE_LEARNING=1` off). A `learning.tsv` there is never read. Processes: last writer wins.
+- Dangling -> `english.txt` (`src/english_memory.rs`). F10 not learned.
+- Picking the raw word (`done`, `the`: 3+ lowercase, dictionary, not Mixed / Judged) learns it (`Committed.picked`; not commitComposition).
+- Learned word with headword kana (done -> どね): English unless vetoed (no judge = English); never an `english_split` head (`donewo`). Space commits `done `; Shift+Space converts.
 
-Known flicker: a learned word that begins a longer Japanese word (kite -> kitekudasai) shows English for one key. F10 commits are not learned.
+**Known limits**
+- Flicker: a learned word starting a longer one (kite -> kitekudasai) shows English for one key.
