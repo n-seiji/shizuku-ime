@@ -54,11 +54,11 @@ import sys
 import time
 from pathlib import Path
 
+# ruff: noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # tools/, for imeeval
+
 import runstore
-from reporting import Outcome, report_lines, summary_items, write_run
-from runstore import Baseline, ClauseRow
-from scoring import Probe, Verdict, classify_sentence, rank_of, settle
-from simulator import (
+from imeeval.simulator import (
     SimConfig,
     SimulatorError,
     VerboseRun,
@@ -67,6 +67,9 @@ from simulator import (
     simulate_batch,
     simulate_keys,
 )
+from reporting import Outcome, report_lines, summary_items, write_run
+from runstore import Baseline, ClauseRow
+from scoring import Probe, Verdict, classify_sentence, rank_of, settle
 from typing_plan import (
     Chunk,
     InputError,
@@ -315,7 +318,7 @@ def execute(
     runs_dir = runstore.dogfood_dir(os.environ) / "runs"
     ensure_outside_repo(runs_dir)
     baseline = choose_baseline(args.against, runs_dir)
-    config = make_config(args.judge, os.environ, REPO_ROOT)
+    config = make_config(args.judge, os.environ, REPO_ROOT, "dogfood")
     preflight(config)
     outcomes = run_all(config, paragraphs, args.check_preedit)
     commit, dirty = git_state(REPO_ROOT)

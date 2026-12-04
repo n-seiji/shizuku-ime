@@ -32,7 +32,9 @@ By hand, `./target/release/shizuku --simulate*` / `--kkc-*` need `SHIZUKU_DICTIO
 
 `mise run dogfood` (live conversion with the judge, scored by extra keystrokes) records each run under `~/.local/share/shizuku-dogfood/` unless `SHIZUKU_DOGFOOD_DIR` is set. Before a `chore: release` commit, run it and explain any broken clause or higher score.
 
-Other tasks (`app`, `judge-model`, `typo-eval`, `judge-bench`, `main-queue`, `logs`, `reset-memory`) are in `mise.toml`.
+`mise run typist` types sentences in live conversion and scores the extra keys a person would need (`tools/typist/README.md`); like dogfood it records each run, under `~/.local/share/shizuku-typist/`.
+
+Other tasks (`corpus-fetch`, `corpus-verify`, `app`, `judge-model`, `typo-eval`, `judge-bench`, `main-queue`, `logs`, `reset-memory`) are in `mise.toml`.
 
 ## A behaviour change is done when
 
