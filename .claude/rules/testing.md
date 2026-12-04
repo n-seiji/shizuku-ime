@@ -43,7 +43,16 @@ Rule: the underline is what Enter commits.
 - Else retype to the clause, Space: 1 gold by Space, 2 digit key, rank from 10, reading keys + 1 if unlisted (`retype`) or no list (`nolist`, English start). `cut`: chunk committed early, rank estimated.
 - Prints totals, clauses fixed / broken since last run (para.sent.clause, status, score); texts only with `--text` (passed: `seed.tsv` is public).
 - Output: `$SHIZUKU_DOGFOOD_DIR` (`~/.local/share/shizuku-dogfood/`), never the repo; nothing if the judge did not provably run (worktree: set `SHIZUKU_JUDGE_DIR`).
-- Only `--simulate` / `--simulate-file` via `tools/dogfood/simulator.py`. Tests: `uv run --exclude-newer "7 days" --with pytest pytest tools/dogfood`.
+- Only `--simulate` / `--simulate-file` via `tools/imeeval/simulator.py`. Tests: `uv run --exclude-newer "7 days" --with pytest pytest tools/imeeval tools/dogfood tools/typist`.
+
+## Typist
+
+`mise run typist`: an automatic typist (`tools/typist/`, no LLM) types each sentence in live conversion and corrects it the way a person would. Score = total extra keys / total minimal keys.
+
+- Details (moves, scoring, corpus tools, comparing runs): `tools/typist/README.md`.
+- Results go to `$SHIZUKU_TYPIST_DIR` (`~/.local/share/shizuku-typist/`), never the repo. Converted text only with `--text`; the typed keys (which spell the reading) are always recorded. Corpus text is never committed.
+- `tools/imeeval/` is the code shared with dogfood (kana, simulator launcher, run store, numeral notation), imported with `tools/` on the path.
+- `SHIZUKU_BIN` points every `imeeval` user at another binary. The launcher drops every other `SHIZUKU_*` variable, so a knob such as `SHIZUKU_TYPO=off` needs a wrapper script that execs the binary.
 
 ## Other
 

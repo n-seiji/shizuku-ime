@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import run
 import runstore
-from simulator import SimulatorError, Step, VerboseRun
+from imeeval.simulator import SimulatorError, Step, VerboseRun
 from testkit import TWO_CLAUSES, clauses_of, run_dirs, write_input
 from typing_plan import Chunk
 

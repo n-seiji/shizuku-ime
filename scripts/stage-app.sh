@@ -20,10 +20,11 @@ rm -rf "$DST"
 mkdir -p dist
 cp -R "$SRC" "$DST"
 
-# The dogfood tools (tools/dogfood/) are never part of the app. Only paths inside the bundle
-# count, so a checkout directory with that word in its name does not trip this.
-stray=$(cd "$DST" && find . -iname '*dogfood*')
-[[ -z "$stray" ]] || fail "the bundle contains dogfood paths: $stray"
+# The evaluation tools (tools/dogfood/, tools/imeeval/, tools/typist/) are never part of the app.
+# Only paths inside the bundle count, so a checkout directory with these words in its name does
+# not trip this.
+stray=$(cd "$DST" && find . \( -iname '*dogfood*' -o -iname '*imeeval*' -o -iname '*typist*' \))
+[[ -z "$stray" ]] || fail "the bundle contains evaluation-tool paths: $stray"
 
 res=$DST/Contents/Resources
 missing=()

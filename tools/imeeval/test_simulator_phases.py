@@ -3,8 +3,9 @@
 import dataclasses
 
 import pytest
-import simulator
-from simulator import parse_verbose
+
+from imeeval import simulator
+from imeeval.simulator import parse_verbose
 
 # What the real binary printed (target/release/shizuku --simulate KEYS), one fixture per phase
 # that matters to the parsers: the phase column is `{:<34}` wide, so a long phase pushes the
