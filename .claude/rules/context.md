@@ -4,7 +4,9 @@ paths:
   - "src/outbound.rs"
   - "src/english_memory.rs"
   - "src/controller.rs"
+  - "src/controller/**"
   - "src/session.rs"
+  - "src/session/**"
   - "src/config.rs"
 ---
 

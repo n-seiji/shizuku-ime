@@ -7,6 +7,7 @@ paths:
   - "src/trace.rs"
   - "src/main.rs"
   - "src/controller.rs"
+  - "src/controller/**"
 ---
 
 # IMK controller and platform glue
