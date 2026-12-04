@@ -1522,9 +1522,9 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     fn resync_live_mixed(&mut self) {
         if matches!(self.stage, Stage::Editing) && self.unfold_acronym() {
-            // 戻した打鍵は、組み替えたときと同じなので、もう一度組み替えられる (変わるのは live の設定だけ)。
-            let refolded = self.fold_acronym();
-            debug_assert!(refolded, "unfolded acronym must fold again");
+            // 戻した打鍵は組み替えたときと同じなので、ふつうはもう一度組み替えられる。
+            // `-` を重ねた打鍵 (PCyu-za--) は組み替えられず、打ったままの英字になる (切り替えずに Enter したときと同じ)。
+            self.fold_acronym();
             self.sync_hiragana();
             self.typing = self.literal_typing();
             return;

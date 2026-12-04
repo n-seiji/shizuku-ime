@@ -1337,3 +1337,5 @@ kyouhaURLsa-ba-kiwo<bs>sa-ba-<enter>	きょうはURLsa-ba-kiwsa-ba-
 DBsa-ba-wohensyu<bs>uusuru<enter>	DBさーばーをへんしゅうする
 APIyu-za-gakyo<bs>ou<enter>	APIゆーざーがきょう
 <live>DBsa-ba-hyo<bs>ouji<space><enter>	DBサーバー表示
+PCyu-za--<live><enter>	PCyu-za--
+<live>PCyu-za--<space-mode><enter>	PCyu-za--
