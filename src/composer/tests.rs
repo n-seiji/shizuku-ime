@@ -1403,6 +1403,34 @@ fn live中の英語分割に子音が残っていても_下線の変換結果に
     assert_eq!(commit_text(&mut c), shown);
 }
 
+/// 開発用語の語 (maintain) の頭が別の開発用語 (main) で、残りが名詞の読み (たいん) になる綴りの composer。
+fn live_dev_prefix_composer(live: bool) -> Composer<MockEngine, FakeLexicon> {
+    let log = Log::default();
+    *log.headwords.borrow_mut() = vec!["たいん".to_string()];
+    let lexicon = FakeLexicon::default().with_dev_word(|w| matches!(w, "main" | "maintain"));
+    let mut c = Composer::new(MockEngine { log, table: vec![] }, lexicon);
+    c.set_live(live);
+    c
+}
+
+#[test]
+fn 開発用語の語の頭が別の開発用語でも_liveの下線と確定は語そのままで同じになる() {
+    let keys = "maintain";
+    for live in [false, true] {
+        for n in 1..=keys.len() {
+            let mut c = live_dev_prefix_composer(live);
+            type_keys(&mut c, &keys[..n]);
+            let shown = c.preedit();
+            assert_eq!(c.commit_preview(), shown, "live={live} {}", &keys[..n]);
+            c.flush_romaji_for_commit();
+            assert_eq!(commit_text(&mut c), shown, "live={live} {}", &keys[..n]);
+        }
+        let mut c = live_dev_prefix_composer(live);
+        type_keys(&mut c, keys);
+        assert_eq!(c.preedit(), keys, "live={live}");
+    }
+}
+
 fn live_kyou_composer() -> (Composer<MockEngine, FakeLexicon>, Log) {
     let (mut c, log) = composer();
     c.set_live(true);

@@ -1360,6 +1360,13 @@ parametersdesu<enter>	parametersです
 commandswo<enter>	commandsを
 maintainers<enter>	maintainers
 maintainerwo<enter>	maintainerを
+# 開発用語の語 (maintain) の頭が別の開発用語 (main) でも、live の下線 (語そのもの) と Enter・commitComposition の確定が同じ。以前は live だけ mainたいん で確定した (分割が英語の判定を飛ばしていた)。
+maintain<enter>	maintain
+maintainwo<enter>	maintainを
+<live>maintain<enter>	maintain
+<live>maintain<commit-all>	maintain
+<live>maintainers<enter>	maintainers
+<live>maintainwo<enter>	maintainを
 tokenizers<enter>	tokenizers
 readonlydesu<enter>	readonlyです
 datasource<enter>	datasource
@@ -1406,3 +1413,6 @@ APIsa-ba-hogeks<enter>	APIさーばーほげks
 gitwo-hogehogeks<enter>	gitをーほげほげks
 hogehogehoeksURL<enter>	ほげほげほえksURL
 devsa-ba-hogehogeks.<enter>	devsa-ばーほげほげks。
+# 受け入れている挙動を固定する (変更ではない): かなが 4 単位以上続いたあとの括弧の中の英字は、子音がかなのまま残る。
+kyouhaiitenki(dev)<enter>	きょうはいいてんき（でv）
+hogehoge2bar<space><enter>	ほげほげ2ばr

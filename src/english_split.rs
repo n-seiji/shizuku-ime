@@ -35,11 +35,35 @@ const SUFFIXES: [&str; 8] = ["s", "es", "d", "ed", "ing", "er", "ers", "ly"];
 /// 語尾が付くときに語末が変わる形 (generate → generating, commit → committed) の語尾。
 const STEM_CHANGING_SUFFIXES: [&str; 4] = ["ing", "ed", "er", "ers"];
 
+/// 知られた語 (表の英語・開発用語の一覧・覚えた語) の最長の長さ。表の英語は 20 字 (buckminsterfullerene)、開発用語は 14 字 (infrastructure)、
+/// 覚えた語は 24 字まで (`english_memory::is_memorable`)。データがこれを超えたらテストが落ちる。
+const WORD_MAX_LEN: usize = 24;
+
+const fn longest(list: &[&str]) -> usize {
+    let mut max = 0;
+    let mut i = 0;
+    while i < list.len() {
+        if list[i].len() > max {
+            max = list[i].len();
+        }
+        i += 1;
+    }
+    max
+}
+
+/// 知られた語の形 (`is_known_form`) の最長の長さ: 語 2 つの複合語に語尾が付いた形 (活用形は語 1 つ + 語尾 + 重ねた子音 1 字で、これより短い)。
+/// これより長い打鍵列は語の判定に問い合わせず、知られた形ではない。打鍵列全体を毎打鍵調べても、打鍵列が長くなるほど遅くならないようにする。
+pub const KNOWN_FORM_MAX_LEN: usize = 2 * WORD_MAX_LEN + longest(&SUFFIXES);
+
 /// 打鍵列 typed が、知られた語 (`is_known`) そのもの、その活用形・派生形、または知られた語 2 つの複合語か。
 /// 活用形は `SUFFIXES` を付けた形と、語末の変わる形 (queries ← query, generating ← generate, committed ← commit)。
 /// 複合語は各部分が 4 文字以上 (datasource, readonly, autocomplete) で、`SUFFIXES` が付いてもよい。
 /// `Composer::stray_consonant_is_english` と `split` が共有する (かなが長く続いても英語として扱う語の判定)。
 pub fn is_known_form(typed: &str, is_known: impl Fn(&str) -> bool) -> bool {
+    // 知られた語の形は `KNOWN_FORM_MAX_LEN` 以下。長い打鍵列 (長い日本語) は、複合語・語尾の探索 (打鍵列の長さの 2 乗) に入らず否定する。
+    if typed.len() > KNOWN_FORM_MAX_LEN {
+        return false;
+    }
     let compound = |word: &str| {
         (COMPOUND_PART_MIN..=word.len().saturating_sub(COMPOUND_PART_MIN))
             .any(|i| word.is_char_boundary(i) && is_known(&word[..i]) && is_known(&word[i..]))
@@ -58,7 +82,9 @@ pub fn is_known_form(typed: &str, is_known: impl Fn(&str) -> bool) -> bool {
 /// 続きは、かなが `TAILS` の語で始まる (split が切る形) か、`TAILS` の語の途中のかな (か は から の途中) と 2 字以下の未確定のローマ字だけ。
 /// 打ちかけの間 (commandka, commandkar) も、切れたあと (commandkara) と同じく英語の頭として扱うための判定。
 pub fn is_known_form_with_tail(typed: &str, is_known: impl Fn(&str) -> bool) -> bool {
-    (2..typed.len()).any(|i| typed.is_char_boundary(i) && is_tail_start(&typed[i..]) && is_known_form(&typed[..i], &is_known))
+    // 頭は知られた語の形なので `KNOWN_FORM_MAX_LEN` 以下: 切る位置もそこまで。頭の判定 (頭だけで決まる) を、続き全体を読むローマ字変換 (`is_tail_start`) より先にする。
+    let last = KNOWN_FORM_MAX_LEN.min(typed.len().saturating_sub(1));
+    (2..=last).any(|i| typed.is_char_boundary(i) && is_known_form(&typed[..i], &is_known) && is_tail_start(&typed[i..]))
 }
 
 /// 名詞のあとによく続くが `TAILS` に無い語。ここでは切らない (確定は今までどおり打鍵のまま) が、
@@ -641,6 +667,72 @@ mod tests {
         }
         // 複合語の部分は 4 文字以上 (git + read は 3 文字の git があるので対象外)。
         assert!(!known_form("gitread"));
+    }
+
+    /// 問い合わせの回数と、問い合わせた語のいちばん長い長さを数える語の判定。
+    struct Counting {
+        calls: std::cell::Cell<usize>,
+        longest: std::cell::Cell<usize>,
+    }
+
+    impl Counting {
+        fn new() -> Self {
+            Self { calls: std::cell::Cell::new(0), longest: std::cell::Cell::new(0) }
+        }
+        fn ask(&self, word: &str) -> bool {
+            self.calls.set(self.calls.get() + 1);
+            self.longest.set(self.longest.get().max(word.len()));
+            false
+        }
+    }
+
+    #[test]
+    fn 知られた語の形の上限より長い打鍵列は_語の判定に問い合わせずに否定する() {
+        let too_long = "a".repeat(KNOWN_FORM_MAX_LEN + 1);
+        assert!(!is_known_form(&too_long, |_| panic!("語の判定に問い合わせてはいけない")));
+        // 上限ちょうどは問い合わせる (複合語の頭の部分を引く)。
+        let counting = Counting::new();
+        assert!(!is_known_form(&"a".repeat(KNOWN_FORM_MAX_LEN), |w| counting.ask(w)));
+        assert!(counting.calls.get() > 0);
+    }
+
+    #[test]
+    fn 知られた語の形の上限は_最長の語2つの複合語に最長の語尾が付いた形まで通す() {
+        let (a, b) = ("a".repeat(WORD_MAX_LEN), "b".repeat(WORD_MAX_LEN));
+        let typed = format!("{a}{b}ers");
+        assert_eq!(typed.len(), KNOWN_FORM_MAX_LEN);
+        assert!(is_known_form(&typed, |w| w == a || w == b));
+        assert!(!is_known_form(&format!("{typed}s"), |w| w == a || w == b));
+    }
+
+    #[test]
+    fn 知られた語の形の問い合わせは_打鍵列が長くなっても増えず_上限より長い語を引かない() {
+        let phrase = "kyouhaiitenkidesune";
+        let counted = |len: usize| {
+            let counting = Counting::new();
+            let typed: String = phrase.repeat(len / phrase.len() + 1).chars().take(len).collect();
+            assert!(!is_known_form_with_tail(&typed, |w| counting.ask(w)), "len {len}");
+            assert!(!is_known_form(&typed, |w| counting.ask(w)), "len {len}");
+            assert!(counting.longest.get() <= KNOWN_FORM_MAX_LEN, "len {len}: {}", counting.longest.get());
+            counting.calls.get()
+        };
+        let at_cap = counted(KNOWN_FORM_MAX_LEN + 2);
+        assert!(at_cap > 0);
+        for len in [200, 1000, 5000] {
+            assert_eq!(counted(len), at_cap, "len {len}");
+        }
+    }
+
+    #[test]
+    fn 知られた語の形の上限は_表と開発用語の一覧と覚える語の最長以上() {
+        let table = crate::loanword::parse(include_str!("../resources/loanwords.tsv"));
+        let longest_table = crate::loanword::words(&table).into_iter().map(str::len).max().unwrap_or(0);
+        let longest_dev = crate::loanword::parse_words(include_str!("../resources/dev_words.txt")).iter().map(String::len).max().unwrap_or(0);
+        assert!(longest_table > 0 && longest_dev > 0, "データが読めていない");
+        assert!(longest_table.max(longest_dev) <= WORD_MAX_LEN, "table {longest_table} dev {longest_dev}");
+        assert!(crate::english_memory::is_memorable(&"a".repeat(WORD_MAX_LEN)));
+        assert!(!crate::english_memory::is_memorable(&"a".repeat(WORD_MAX_LEN + 1)));
+        assert_eq!(longest(&SUFFIXES), 3);
     }
 
     #[test]

@@ -71,6 +71,7 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
 - Underline and Enter share one split (`Composer::shown_split`: pending romaji or leftover consonant as pending, not a lone `n`; else the finished one): `<live>gitwok<space><esc>` stays gitをk.
 - `Composer::english_split` memoizes per finished / not finished, keyed by typed text (`split_memo`), since one key asks several times. Dropped on commit, the only time the English memory changes.
 - A whole English word typed as English shows unsplit (`gitignore`), as `settle` does.
+- Live keeps no split that cuts it either (`shows_whole_word`, shared by `preedit` and `sync_live_split`; `refresh` judges a whole word before building a live split): `<live>maintain<enter>` is maintain, not main + たいん.
 
 ## Stray consonant after Japanese text
 
@@ -83,6 +84,7 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
 - With `english_split::JAPANESE_RUN_MIN` (4)+ clean units the typo stays kana, consonants where typed. Live and Space convert the reading; punctuation follows the Japanese rule (`hogehogehoeks.` -> ほげほげほえks。).
 - Fewer than 4 units: English as before (`merges`; `hogeksdesu` -> hogeksです).
 - A known form stays English at any length (`english_split::is_known_form`): a known word, + `s es d ed ing er ers ly`, ies / ied from y, ing / ed / er after a dropped e or a doubled consonant, or a compound of two known words of 4+ letters (`maintainers`, `datasource`).
+- `is_known_form` is false above `english_split::KNOWN_FORM_MAX_LEN` (51 = two 24-letter words + a 3-letter ending; a test fails if the data outgrows it), and `is_known_form_with_tail` checks the head before converting the rest, so the per-key cost does not grow with the typed length.
 - A known form + the start of a `TAILS` or `NOUN_FOLLOWERS` word stays English while typed (`is_known_form_with_tail`: `commandg`, `commandnado`); `commandkara` splits as before.
 - A prefix of a dictionary or dev word stays English (`is_english_prefix`, `is_dev_word_prefix`: `appointm`). A learned word has no prefix check.
 - `english_split::split`, unknown-head branch (a consonant-ending head that is no known word): same count and `is_known_form`. `kyouhaiitenkidesuneksdesu` stays kana.

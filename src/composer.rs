@@ -493,7 +493,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 下線付きで見せる文字列。表示の決定はここだけ。
     pub fn preedit(&self) -> String {
         // 英語を打っていて打鍵列全体が英単語なら、確定 (`settle`) と同じに語の途中で切れる分割 (gitig + のれ) より語そのものを見せる。
-        if self.is_whole_word_pending() || (self.is_typing_english() && self.is_whole_word_typed()) {
+        if self.shows_whole_word() {
             return self.raw();
         }
         if let Some(split) = self.shown_split() {
@@ -650,10 +650,22 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if !self.live_converts(&self.hiragana) || !self.pin_matches_reading() {
             self.pin = None;
         }
-        self.sync_live_split();
+        // 打鍵列全体が英単語なら、live の分割を見せる前に英語かを判定する (分割が判定を飛ばすと、Enter の flush のあと
+        // 下線 (語そのもの) と確定 (分割) が食い違う: maintain → mainたいん)。英語でなければ、これまでどおり分割を見せる。
+        let judged_first = self.live && self.is_whole_word_typed();
+        if !judged_first {
+            self.sync_live_split();
+        }
         if self.live_split.is_empty() {
             self.reading.list = self.convert_reading();
             self.enter_english_if_word();
+            if judged_first && self.typing != Typing::English {
+                self.sync_live_split();
+                if !self.live_split.is_empty() {
+                    // 分割を見せている間は、読み全体の候補を持たない (`candidates`)。
+                    self.reading.list.clear();
+                }
+            }
         }
     }
 
@@ -893,7 +905,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// live 変換で英語分割を表示している間、英単語 + かな部分の変換を保つ。
     /// 英単語とかな部分が変わらない打鍵 (未確定のローマ字だけが動く) では変換し直さない。
     fn sync_live_split(&mut self) {
-        let shown = if self.live { self.shown_split() } else { None };
+        // 語そのものを見せている間 (`shows_whole_word`) は、語を切る分割を保たない。
+        let shown = if self.live && !self.shows_whole_word() { self.shown_split() } else { None };
         let settled = shown.as_ref().and_then(|_| self.english_split(true));
         let mut wanted: Vec<(String, String)> = Vec::new();
         for split in shown.into_iter().chain(settled) {
@@ -1136,6 +1149,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 組成全体 (raw) の判定が `verdict` か。
     fn is_verdict(&self, raw: &str, verdict: Verdict) -> bool {
         matches!(&self.word_verdict, Some((r, v)) if r == raw && *v == verdict)
+    }
+
+    /// 下線が分割ではなく打鍵列そのままの英単語になるか。未確定のローマ字が残っている英単語か、英語を打っている英単語 (`settle` が英語分割より先に語そのものにするのと同じ)。
+    /// 下線 (`preedit`) と、live の分割を保つか (`sync_live_split`) が共有する。
+    fn shows_whole_word(&self) -> bool {
+        self.is_whole_word_typed() && (self.has_romaji() || self.is_typing_english())
     }
 
     /// かなにしきれない打鍵が残っていて、打鍵列全体 (先頭の `/` は除く) が英単語か。表示も Enter も、英語分割より先にこれで語そのものにする。
