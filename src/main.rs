@@ -26,6 +26,7 @@ mod symbols;
 mod tokenizer;
 mod trace;
 mod translit;
+mod warmup;
 
 /// 開発用フラグの実行。`CheckMainQueue` 以外は終了コードで抜けるか、戻って main が終わる。
 fn run_dev(flag: cli::DevFlag, args: &[String]) {
@@ -85,6 +86,7 @@ fn main() {
     // preload の背景スレッドが panic しても payload (ユーザー文字列を含みうる) を stderr に出さないよう、先に hook を入れる。
     platform::install_panic_hook();
     config::init(config::Config::from_env());
+    warmup::start();
     judge::preload();
     imk::register_controller();
     imk::run();

@@ -10,6 +10,9 @@
 // <pick:N> 候補パネルで N 番目をクリック / <highlight:N> パネルのハイライトを N 番目へ /
 // <live> <space-mode> 変換モードをライブ変換 / スペース変換へ / <commit-all> 入力ソース切替などで組成を確定 / <click> クリックの mouseDown (組成を確定し、クリックはホストに渡す)。
 // Ctrl+文字 (<C-p> など) は組成中なら先に確定してからアプリへ素通しする。ただし <C-h> は Backspace、<C-m> は Enter として扱う。
+// <sleep:N> N ミリ秒待つ (0 以上。背景の warm-up との前後関係を試す用)。
+//
+// 環境変数 `SHIZUKU_SIM_PRELOAD=1`: 起動時と同じに warm-up と審判の読み込みを背景で始める (既定は始めない)。
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -70,6 +73,8 @@ enum Step {
     SpaceMode,
     CommitAll,
     Click,
+    /// N ミリ秒待つ。
+    Sleep(u64),
 }
 
 fn token_step(name: &str) -> Result<Step, String> {
@@ -79,6 +84,7 @@ fn token_step(name: &str) -> Result<Step, String> {
     let step = match name.split_once(':') {
         Some(("pick", arg)) => Step::Pick(number(arg)?),
         Some(("highlight", arg)) => Step::Highlight(number(arg)?),
+        Some(("sleep", arg)) => Step::Sleep(arg.parse().map_err(|_| format!("bad number in <{name}>"))?),
         _ => match name {
             "live" => Step::Live,
             "space-mode" => Step::SpaceMode,
@@ -321,6 +327,7 @@ impl Sim {
             }
             Step::CommitAll => self.controller.on_commit_composition(Some(self.client.clone())),
             Step::Click => self.controller.on_mouse_down(self.client.clone()),
+            Step::Sleep(ms) => std::thread::sleep(std::time::Duration::from_millis(*ms)),
         }
         Ok(())
     }
@@ -378,6 +385,20 @@ pub(crate) fn setup_env() {
     });
 }
 
+/// `SHIZUKU_SIM_PRELOAD=1` か。warm-up の計測用の出力 (打鍵ごとの ms、warmup 行) はこのときだけ出す。
+fn preload_requested() -> bool {
+    std::env::var("SHIZUKU_SIM_PRELOAD").is_ok_and(|v| v == "1")
+}
+
+/// `SHIZUKU_SIM_PRELOAD=1` なら、IME の起動時 (main.rs) と同じに warm-up と審判の読み込みを背景で始める。
+/// どちらも 1 プロセスに 1 度だけ動く。
+fn preload_like_launch() {
+    if preload_requested() {
+        crate::warmup::start();
+        crate::judge::preload();
+    }
+}
+
 thread_local! {
     /// 打鍵ごとの処理時間 (ms) と、審判が走ったか。`SHIZUKU_SIM_TIMING=1` の要約用。
     static TIMINGS: std::cell::RefCell<Vec<(f64, bool)>> = const { std::cell::RefCell::new(Vec::new()) };
@@ -415,6 +436,9 @@ fn print_timing_summary() {
         pct(&mut jm, 0.9),
         pct(&mut jm, 1.0)
     );
+    if preload_requested() {
+        println!("{}", crate::warmup::summary());
+    }
     if let Some((bytes, ok)) = crate::judge::locked() {
         println!("judge-locked mb={} ok={}", bytes >> 20, u8::from(ok));
     }
@@ -473,7 +497,11 @@ fn play(steps: &[(String, Step)], verbose: bool) -> Result<Run, String> {
             JUDGE_MS.with(|j| j.borrow_mut().push(ms));
         }
         if matches!(step, Step::Key(_)) {
-            TIMINGS.with(|t| t.borrow_mut().push((started.elapsed().as_secs_f64() * 1e3, judge_ms.is_some())));
+            let ms = started.elapsed().as_secs_f64() * 1e3;
+            TIMINGS.with(|t| t.borrow_mut().push((ms, judge_ms.is_some())));
+            if verbose && preload_requested() && std::env::var_os("SHIZUKU_SIM_TIMING").is_some() {
+                println!("{:>9}  key {ms:.1} ms", "");
+            }
         }
         if sim.client.marked() != sim.controller.marked_text() {
             stale.push(label.clone());
@@ -528,6 +556,7 @@ fn unmatched_enter(steps: &[(String, Step)], marked_after: &[String]) -> Vec<Str
 /// `--simulate '<keys>'`
 pub fn simulate(keys: &str, check_preedit: bool) {
     setup_env();
+    preload_like_launch();
     match run_keys(keys, true, check_preedit) {
         Ok(Run { committed, marked, stale, wysiwyg_broken, .. }) => {
             println!("final: {committed:?}");
@@ -545,6 +574,9 @@ pub fn simulate(keys: &str, check_preedit: bool) {
             eprintln!("{err}");
             std::process::exit(2);
         }
+    }
+    if preload_requested() && std::env::var_os("SHIZUKU_SIM_TIMING").is_some() {
+        print_timing_summary();
     }
 }
 
@@ -571,6 +603,7 @@ fn unescape(text: &str) -> String {
 /// 期待が無ければ結果を表示するだけ。`#` 始まりと空行は読み飛ばす。不一致があれば終了コード 1。
 pub fn simulate_file(path: &str, check_preedit: bool) {
     setup_env();
+    preload_like_launch();
     let text = std::fs::read_to_string(path).unwrap_or_else(|err| {
         eprintln!("{path}: {err}");
         std::process::exit(2);
@@ -650,6 +683,18 @@ mod tests {
                 Step::Click,
             ]
         );
+    }
+
+    #[test]
+    fn sleep_トークンはミリ秒を取り_シナリオの結果を変えない() {
+        let steps: Vec<_> = parse_keys("<sleep:0><sleep:15>").unwrap().into_iter().map(|(_, s)| s).collect();
+        assert_eq!(steps, [Step::Sleep(0), Step::Sleep(15)]);
+        assert!(parse_keys("<sleep>").is_err());
+        assert!(parse_keys("<sleep:x>").is_err());
+        assert!(parse_keys("<sleep:-1>").is_err());
+        let plain = run_keys("kyouha<space><enter>", false, false).unwrap().committed;
+        let slept = run_keys("kyou<sleep:5>ha<sleep:0><space><enter>", false, false).unwrap().committed;
+        assert_eq!(plain, slept);
     }
 
     #[test]
