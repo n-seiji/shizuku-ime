@@ -10,8 +10,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import runstore
+from imeeval.simulator import SimConfig
 from runstore import Baseline, ClauseRow
-from simulator import SimConfig
 from typing_plan import Paragraph
 
 STATUSES = ("match", "notation", "rank", "retype", "nolist")

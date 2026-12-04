@@ -12,7 +12,7 @@ kyou<space>A<enter>	強A
 kyou<space><space>a<enter>	今日あ
 hello<bs><bs><enter>	へ
 kyou<left><enter>	きょう
-kyou<C-a><enter>	きょう
+kyou<C-a><enter>	きょう\n
 kyou@<enter>	きょう@
 kyou<space>"	強"
 Tokyo<esc>	
@@ -48,6 +48,9 @@ kyou<space><live><enter>	強
 kyou<space><space><live><enter>	今日
 kyou<live><space-mode><enter>	きょう
 kyou<commit-all>	きょう
+kyou<click>	きょう
+kyou<space><click>	強
+<click>l<enter>	l
 kyou<space><space><down><commit-all>	きょう
 <commit-all>l<enter>	l
 # 英語と見なして英字で表示している間に大文字を打つと、表示どおりの英字を確定する (かなに戻さない)。

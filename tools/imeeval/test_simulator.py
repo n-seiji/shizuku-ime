@@ -5,8 +5,9 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import simulator
-from simulator import (
+
+from imeeval import simulator
+from imeeval.simulator import (
     SimulatorError,
     make_config,
     parse_candidates,

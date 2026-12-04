@@ -7,53 +7,117 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::dict::{Dictionary, CC_MISSING};
+use super::dict::{to_katakana, Dictionary, CC_MISSING};
 use super::elem::{include_mm_value_calculation, is_clause, Elem, Rcid, CID_PROPER_NOUN, MID_BOS_EOS, MID_GENERAL};
+use super::typo::{self, Typo};
 use super::wise::wise_dicdata;
 
-/// 辞書にない語 (開発用語のカタカナ語) を、辞書の語と同じようにラティスへ足すための表。語は読み (カタカナ) と表記が同じ。
+/// 辞書にない語 (開発用語のカタカナ語、読みつきの漢字語) を、辞書の語と同じようにラティスへ足すための表。キーは読み (カタカナ)。
 #[derive(Debug, Default)]
 pub struct ExtraWords {
-    map: HashMap<String, Rc<Elem>>,
-    /// 最長の語の文字数 (これより長い切り出しは引かない)
+    map: HashMap<String, Vec<Rc<Elem>>>,
+    /// 最長の読みの文字数 (これより長い切り出しは引かない)
     max_chars: usize,
 }
 
-/// 一覧の語のスコア。リファクタリング (-13.58) と同じ帯。
+/// カタカナ語の一覧の語のスコア。リファクタリング (-13.58) と同じ帯。
 const EXTRA_WORD_VALUE: f32 = -13.5;
+
+/// 読みつきの語 (`extra_words.tsv`) のスコア。月末 (-12.42)・年初 (-12.28) と同じ帯で、辞書にある同じ読みの語 (期初 -14.76 など) の上に来る。
+const READING_WORD_VALUE: f32 = -12.4;
+/// 読みつきの語の品詞 ID。一般名詞 (辞書の 月末 / 月次 / 年初 と同じ lcid = rcid = 1285)。
+const READING_WORD_CID: usize = 1285;
+/// 読みつきの語の mid。辞書の 月末 と同じ。
+const READING_WORD_MID: usize = 380;
 
 impl ExtraWords {
     /// 1 行 1 語の一覧 (`resources/dev_kana_words.txt`)。`#` 始まりと空行は読み飛ばし、カタカナと長音だけの行を語とする。
     pub fn parse(text: &str) -> Self {
         let mut out = Self::default();
         for w in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
-            let n = w.chars().count();
-            if n > MAX_LENGTH || !w.chars().all(|c| ('\u{30A1}'..='\u{30FA}').contains(&c) || c == 'ー') {
+            if !w.chars().all(|c| ('\u{30A1}'..='\u{30FA}').contains(&c) || c == 'ー') {
                 continue;
             }
-            out.max_chars = out.max_chars.max(n);
-            let elem = Elem::new(w.to_string(), w.to_string(), CID_PROPER_NOUN, CID_PROPER_NOUN, MID_GENERAL, EXTRA_WORD_VALUE);
-            out.map.insert(w.to_string(), Rc::new(elem));
+            out.insert(w.to_string(), Elem::new(w.to_string(), w.to_string(), CID_PROPER_NOUN, CID_PROPER_NOUN, MID_GENERAL, EXTRA_WORD_VALUE));
         }
         out
     }
 
+    /// `読み<TAB>語` の行 (`resources/extra_words.tsv`、読みはひらがなと長音) を足す。`#` 始まりと空行、形の合わない行は読み飛ばす。
+    pub fn add_readings(&mut self, text: &str) {
+        for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
+            let Some((reading, word)) = line.split_once('\t') else { continue };
+            let word = word.trim();
+            if word.is_empty() || word.contains('\t') || !reading.chars().all(|c| ('\u{3041}'..='\u{3096}').contains(&c) || c == 'ー') {
+                continue;
+            }
+            let ruby = to_katakana(reading);
+            self.insert(ruby.clone(), Elem::new(word.to_string(), ruby, READING_WORD_CID, READING_WORD_CID, READING_WORD_MID, READING_WORD_VALUE));
+        }
+    }
+
+    fn insert(&mut self, ruby: String, elem: Elem) {
+        let n = ruby.chars().count();
+        if n == 0 || n > MAX_LENGTH {
+            return;
+        }
+        self.max_chars = self.max_chars.max(n);
+        let slot = self.map.entry(ruby).or_default();
+        if !slot.iter().any(|e| e.word == elem.word) {
+            slot.push(Rc::new(elem));
+        }
+    }
+
     /// 一覧のファイルから。無い・読めないときは空 (ログも出さない)。
-    pub fn from_file(path: Option<&std::path::Path>) -> Self {
-        path.and_then(|p| std::fs::read_to_string(p).ok()).map(|s| Self::parse(&s)).unwrap_or_default()
+    pub fn from_files(kana_words: Option<&std::path::Path>, readings: Option<&std::path::Path>) -> Self {
+        let read = |p: Option<&std::path::Path>| p.and_then(|p| std::fs::read_to_string(p).ok());
+        let mut out = read(kana_words).map(|s| Self::parse(&s)).unwrap_or_default();
+        if let Some(s) = read(readings) {
+            out.add_readings(&s);
+        }
+        out
     }
 
     pub fn is_empty(&self) -> bool {
         self.map.is_empty()
     }
 
-    pub fn get(&self, katakana: &str) -> Option<&Rc<Elem>> {
-        self.map.get(katakana)
+    pub fn get(&self, katakana: &str) -> &[Rc<Elem>] {
+        self.map.get(katakana).map_or(&[], Vec::as_slice)
     }
 }
 
 /// 辞書のエントリの最大長さ (`DicdataStore.maxlength`)
 pub const MAX_LENGTH: usize = 20;
+
+/// `start` から始まる語のうち、打ち間違いを直した読みで辞書にある語を足す。同じ表記・同じ範囲に、打った読みのままの語がすでにあれば足さない (補正した語同士は軽い方を残す)。
+#[allow(clippy::too_many_arguments)]
+fn push_corrected(nodes: &mut Vec<Node>, from: usize, dict: &Dictionary, cache: &mut LookupCache, typo: &Typo, chars: &[char], start: usize, upper: usize) {
+    for fix in typo::fixes(dict, typo, &chars[start..upper]) {
+        let end = start + fix.typed_len;
+        let found = cache.node_found(dict, fix.first, fix.node);
+        if found.is_empty() {
+            continue;
+        }
+        let typed: String = chars[start..end].iter().collect();
+        for f in found.iter() {
+            if !Typo::allows_len(fix.kind, f.ruby_chars) {
+                continue;
+            }
+            let penalty = Typo::penalty(fix.kind, f.ruby_chars, super::elem::is_postfix(f.elem.lcid));
+            let elem = f.elem.corrected(typed.clone(), penalty);
+            if elem.removed {
+                continue;
+            }
+            // 同じ語・読み・範囲がすでにあれば、打った読みのままの語を、補正した語同士なら罰則の軽い方を残す
+            match nodes[from..].iter().position(|n| n.end == end && n.elem.word == elem.word && n.elem.ruby == elem.ruby) {
+                Some(i) if nodes[from + i].elem.typo && nodes[from + i].elem.base < elem.base => nodes[from + i] = Node::new(Rc::new(elem), end, false),
+                Some(_) => {}
+                None => nodes.push(Node::new(Rc::new(elem), end, false)),
+            }
+        }
+    }
+}
 
 /// 1 回の辞書引きの結果の 1 件。`ruby_chars` は ruby のスカラー数 (= ノードの長さ)。
 #[derive(Debug, Clone)]
@@ -67,6 +131,8 @@ pub struct Found {
 pub struct LookupCache {
     map: HashMap<(char, usize), Rc<[Found]>>,
     limit: usize,
+    /// true なら、仮名の読みで表記が記号だけの語 (`Entry::is_kana_symbol`) を引かない (IME 用)。ノードごとに 1 度だけ判定し、メモに残るのは残りだけ。
+    skip_symbols: bool,
 }
 
 const CACHE_LIMIT: usize = 20_000;
@@ -76,8 +142,13 @@ impl LookupCache {
         Self::with_limit(CACHE_LIMIT)
     }
 
+    /// IME 用。仮名の読みの記号語 (かっこ -> `()`) をラティスに入れない。
+    pub fn skipping_symbols() -> Self {
+        Self { skip_symbols: true, ..Self::new() }
+    }
+
     fn with_limit(limit: usize) -> Self {
-        Self { map: HashMap::new(), limit }
+        Self { map: HashMap::new(), limit, skip_symbols: false }
     }
 
     /// `substring` (カタカナ化済み・最大 20 文字) の先頭から始まる辞書語すべて (短い順) を、ノードごとの塊で。
@@ -91,32 +162,38 @@ impl LookupCache {
         };
         let mut out = Vec::with_capacity(nodes.len());
         for (first, node) in nodes {
-            if let Some(v) = self.map.get(&(first, node)) {
-                out.push(v.clone());
-                continue;
-            }
-            // 読めなかったノードも空で覚え、clear まで読み直さない
-            let entries = match dict.node_entries(first, node) {
-                Ok(e) => e,
-                Err(err) => {
-                    log_lookup_failure(&err);
-                    Vec::new()
-                }
-            };
-            let found: Rc<[Found]> = entries
-                .into_iter()
-                .map(|e| {
-                    let ruby_chars = e.ruby.chars().count();
-                    Found { elem: Rc::new(Elem::new(e.word, e.ruby, e.lcid as usize, e.rcid as usize, e.mid as usize, e.value)), ruby_chars }
-                })
-                .collect();
-            if self.map.len() >= self.limit {
-                self.map.clear();
-            }
-            self.map.insert((first, node), found.clone());
-            out.push(found);
+            out.push(self.node_found(dict, first, node));
         }
         out
+    }
+
+    /// トライのノード 1 つの辞書引き (メモつき)。
+    fn node_found(&mut self, dict: &Dictionary, first: char, node: usize) -> Rc<[Found]> {
+        if let Some(v) = self.map.get(&(first, node)) {
+            return v.clone();
+        }
+        // 読めなかったノードも空で覚え、clear まで読み直さない
+        let entries = match dict.node_entries(first, node) {
+            Ok(e) => e,
+            Err(err) => {
+                log_lookup_failure(&err);
+                Vec::new()
+            }
+        };
+        let skip_symbols = self.skip_symbols;
+        let found: Rc<[Found]> = entries
+            .into_iter()
+            .filter(|e| !(skip_symbols && e.is_kana_symbol()))
+            .map(|e| {
+                let ruby_chars = e.ruby.chars().count();
+                Found { elem: Rc::new(Elem::new(e.word, e.ruby, e.lcid as usize, e.rcid as usize, e.mid as usize, e.value)), ruby_chars }
+            })
+            .collect();
+        if self.map.len() >= self.limit {
+            self.map.clear();
+        }
+        self.map.insert((first, node), found.clone());
+        found
     }
 }
 
@@ -165,6 +242,8 @@ struct Reg {
     node: u32,
     prev: u32,
     total: f32,
+    /// この経路にある、打ち間違いを補正した語の数 (`typo::MAX_PER_SENTENCE` を超える経路は N-best に入れない)
+    typos: u8,
 }
 
 /// 文節ごとの情報 (`ClauseDataUnit` の使う部分)
@@ -219,8 +298,9 @@ impl Lattice {
         scratch.regs = self.regs;
     }
 
+    /// `typo` が有効なら、打ち間違いを直した読みの語も罰則つきでノードにする (`kkc::typo`)。
     /// `extra` の語も辞書の語と同じようにノードにする (辞書の語のあとに並べる。`extra` は同じ語・読みが辞書にあれば足さない)。`chars` はカタカナ化済みの読み。
-    pub fn build(dict: &Dictionary, cache: &mut LookupCache, extra: &ExtraWords, chars: &[char], scratch: &mut Scratch) -> Self {
+    pub fn build(dict: &Dictionary, cache: &mut LookupCache, extra: &ExtraWords, typo: &Typo, chars: &[char], scratch: &mut Scratch) -> Self {
         let n = chars.len();
         let mut nodes = vec![Node::new(Rc::new(Elem::bos()), 0, false)];
         let mut ranges = Vec::with_capacity(n);
@@ -240,13 +320,17 @@ impl Lattice {
                 let mut word = String::new();
                 for len in 1..=extra.max_chars.min(upper - start) {
                     word.push(chars[start + len - 1]);
-                    let Some(elem) = extra.get(&word) else { continue };
                     let end = start + len;
-                    if nodes[from..].iter().any(|n| n.end == end && n.elem.word == elem.word && n.elem.ruby == elem.ruby) {
-                        continue;
+                    for elem in extra.get(&word) {
+                        if nodes[from..].iter().any(|n| n.end == end && n.elem.word == elem.word && n.elem.ruby == elem.ruby) {
+                            continue;
+                        }
+                        nodes.push(Node::new(elem.clone(), end, false));
                     }
-                    nodes.push(Node::new(elem.clone(), end, false));
                 }
+            }
+            if typo.is_on() {
+                push_corrected(&mut nodes, from, dict, cache, typo, chars, start, upper);
             }
             // 機械的に作るエントリ
             let mut segment = String::new();
@@ -262,7 +346,7 @@ impl Lattice {
         regs.clear();
         let mut lattice = Self { nodes, ranges, regs, eos: Vec::new(), surface_count: n };
         // 始点
-        lattice.regs.push(Reg { node: 0, prev: NONE, total: 0.0 });
+        lattice.regs.push(Reg { node: 0, prev: NONE, total: 0.0, typos: 0 });
         for idx in lattice.ranges.first().cloned().unwrap_or(0..0) {
             lattice.nodes[idx].prevs.push(0);
         }
@@ -308,24 +392,29 @@ impl Lattice {
                         }
                     })
                     .collect();
+                // 補正した語の数 (prevs の各要素に対応)
+                let typos: Vec<u8> = self.nodes[idx].prevs.iter().map(|&r| self.regs[r as usize].typos.saturating_add(u8::from(elem.typo))).collect();
                 let end = self.nodes[idx].end;
                 if end == self.surface_count {
                     // updateResultNode
                     for (i, &v) in values.iter().enumerate() {
+                        if usize::from(typos[i]) > typo::MAX_PER_SENTENCE {
+                            continue;
+                        }
                         let prev = self.nodes[idx].prevs[i];
-                        let id = self.push_reg(idx, prev, v);
+                        let id = self.push_reg(idx, prev, v, typos[i]);
                         self.eos.push(id);
                     }
                 } else {
-                    self.update_next_nodes(dict, idx, &elem, &values, end, if open_from.is_some_and(|from| end >= from) { OPEN_N_BEST.max(n_best) } else { n_best });
+                    self.update_next_nodes(dict, idx, &elem, &values, &typos, end, if open_from.is_some_and(|from| end >= from) { OPEN_N_BEST.max(n_best) } else { n_best });
                 }
             }
         }
     }
 
-    fn push_reg(&mut self, node: usize, prev: u32, total: f32) -> u32 {
+    fn push_reg(&mut self, node: usize, prev: u32, total: f32, typos: u8) -> u32 {
         let id = self.regs.len() as u32;
-        self.regs.push(Reg { node: node as u32, prev, total });
+        self.regs.push(Reg { node: node as u32, prev, total, typos });
         id
     }
 
@@ -333,7 +422,7 @@ impl Lattice {
     ///
     /// `values` は降順 (prevs が降順で、同じ定数を足すだけなので)。ある値が入れられない (遷移先の N 個が
     /// すべてそれ以上) なら、それより小さい値も入れられないので、そこで打ち切る (結果は Swift と同じ)。
-    fn update_next_nodes(&mut self, dict: &Dictionary, idx: usize, elem: &Elem, values: &[f32], next_start: usize, n_best: usize) {
+    fn update_next_nodes(&mut self, dict: &Dictionary, idx: usize, elem: &Elem, values: &[f32], typos: &[u8], next_start: usize, n_best: usize) {
         let cc_row = dict.cc_row(elem.rcid);
         for next_idx in self.ranges[next_start].clone() {
             let next = &self.nodes[next_idx];
@@ -346,6 +435,9 @@ impl Lattice {
                 continue;
             }
             for (index, &value) in values.iter().enumerate() {
+                if usize::from(typos[index]) > typo::MAX_PER_SENTENCE {
+                    continue;
+                }
                 let new_value = cc_value + value;
                 // 追加すべき index: total >= new_value を満たす最後の要素の次
                 let lastindex = {
@@ -356,7 +448,7 @@ impl Lattice {
                     break;
                 }
                 let prev = self.nodes[idx].prevs[index];
-                let id = self.push_reg(idx, prev, new_value);
+                let id = self.push_reg(idx, prev, new_value, typos[index]);
                 let node = &mut self.nodes[next_idx];
                 if node.prevs.len() >= n_best {
                     node.prevs.pop();
@@ -445,7 +537,7 @@ mod tests {
             }
             ranges.push(from..nodes.len());
         }
-        let mut l = Lattice { nodes, ranges, regs: vec![Reg { node: 0, prev: NONE, total: 0.0 }], eos: Vec::new(), surface_count: n };
+        let mut l = Lattice { nodes, ranges, regs: vec![Reg { node: 0, prev: NONE, total: 0.0, typos: 0 }], eos: Vec::new(), surface_count: n };
         for idx in l.ranges[0].clone() {
             l.nodes[idx].prevs.push(0);
         }
@@ -456,12 +548,13 @@ mod tests {
         (e.word.clone(), e.ruby.clone(), e.lcid, e.rcid, e.mid, e.base.to_bits())
     }
 
-    fn check_against_uncached(limit: usize, rounds: usize) -> usize {
+    fn check_against_uncached(limit: usize, rounds: usize, skip_symbols: bool) -> usize {
         let dict = Dictionary::open_default().unwrap();
         let corpus = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tools/kkc_corpus.txt")).unwrap();
         let readings: Vec<&str> = corpus.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#') && !l.starts_with("typed-seq")).collect();
         assert!(readings.len() >= 100, "corpus too small");
         let mut cache = LookupCache::with_limit(limit);
+        cache.skip_symbols = skip_symbols;
         let mut checked = 0;
         for _ in 0..rounds {
             for r in readings.iter().step_by(readings.len() / 80 + 1) {
@@ -472,6 +565,7 @@ mod tests {
                         .prefix_entries(&sub)
                         .unwrap()
                         .into_iter()
+                        .filter(|e| !(skip_symbols && e.is_kana_symbol()))
                         .map(|e| (e.word, e.ruby, e.lcid as usize, e.rcid as usize, e.mid as usize, e.value.to_bits()))
                         .collect();
                     let got: Vec<_> = cache.lookup(&dict, &sub).iter().flat_map(|g| g.iter()).map(|f| key(&f.elem)).collect();
@@ -485,12 +579,18 @@ mod tests {
 
     #[test]
     fn node_cache_lookup_matches_uncached_lookup() {
-        assert!(check_against_uncached(CACHE_LIMIT, 2) > 500);
+        assert!(check_against_uncached(CACHE_LIMIT, 2, false) > 500);
+    }
+
+    #[test]
+    fn node_cache_lookup_matches_uncached_lookup_without_kana_symbols() {
+        assert!(check_against_uncached(CACHE_LIMIT, 2, true) > 500);
+        assert!(check_against_uncached(7, 2, true) > 500);
     }
 
     #[test]
     fn node_cache_lookup_matches_uncached_lookup_when_cleared_often() {
-        assert!(check_against_uncached(7, 2) > 500);
+        assert!(check_against_uncached(7, 2, false) > 500);
     }
 
     fn totals(l: &Lattice, idx: usize) -> Vec<f32> {

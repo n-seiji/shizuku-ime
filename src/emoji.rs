@@ -35,6 +35,11 @@ static TABLE: LazyLock<Table> = LazyLock::new(|| {
         .unwrap_or_default()
 });
 
+/// 表を今作る (起動時の warm-up 用)。作り済みなら何もしない。
+pub fn warm() {
+    LazyLock::force(&TABLE);
+}
+
 /// ひらがなの読み全体に対応する絵文字 (表の順)。記号の呼び名 (`symbols::symbols_named`) の記号が先、絵文字が後。表に無ければ空。
 pub fn emoji_for(hiragana: &str) -> Vec<String> {
     merged(crate::symbols::symbols_named(hiragana), lookup(&TABLE, hiragana))

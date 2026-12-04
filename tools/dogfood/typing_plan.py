@@ -32,7 +32,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 
-from kana import to_keys
+from imeeval.kana import to_keys
 
 CLAUSE_END = "、。？！"
 SENTENCE_SEP = "‖"

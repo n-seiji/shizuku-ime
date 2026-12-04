@@ -65,14 +65,23 @@ pub struct Elem {
     pub ruby_len: usize,
     /// `shouldBeRemoved(data:)` の結果 (value が固定なので作るときに決める)
     pub removed: bool,
+    /// 打ち間違いを補正した語か (`ruby` は打った読みで、表記は辞書の語のまま。`kkc::typo`)
+    pub typo: bool,
 }
 
 impl Elem {
     pub fn new(word: String, ruby: String, lcid: usize, rcid: usize, mid: usize, base: f32) -> Self {
         let word_len = count_graphemes(&word);
         let ruby_len = if ruby == word { word_len } else { count_graphemes(&ruby) };
-        let mut e = Self { word, ruby, lcid, rcid, mid, base, word_len, ruby_len, removed: false };
+        let mut e = Self { word, ruby, lcid, rcid, mid, base, word_len, ruby_len, removed: false, typo: false };
         e.removed = e.compute_removed();
+        e
+    }
+
+    /// 打ち間違いを補正した語。辞書の語と同じ表記・品詞で、`typed` (打った読み) を ruby にして、value から `penalty` を引く。
+    pub fn corrected(&self, typed: String, penalty: f32) -> Self {
+        let mut e = Self::new(self.word.clone(), typed, self.lcid, self.rcid, self.mid, self.value() - penalty);
+        e.typo = true;
         e
     }
 
@@ -126,6 +135,11 @@ fn word_types() -> &'static [u8; 1320] {
 fn word_type(cid: usize) -> u8 {
     // 範囲外の ID は存在しないはずだが、パニックを避けて後置扱いにする
     word_types().get(cid).copied().unwrap_or(2)
+}
+
+/// 助詞・助動詞のような後置の語か (品詞 ID から)
+pub fn is_postfix(cid: usize) -> bool {
+    word_type(cid) == 2
 }
 
 /// `DicdataStore.isClause`: 文節の境界か

@@ -110,6 +110,24 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         self.composer.candidates().iter().map(|c| c.text.clone()).collect()
     }
 
+    /// 組成の先頭の記号を半角のまま入れるか。`)` は、今の行に閉じていない開き括弧があればそれと同じ幅、なければ直前が ASCII かで決める。
+    fn half_width_at_start(&self, text: &str) -> bool {
+        if text == ")" {
+            match crate::context::unmatched_paren(&self.context) {
+                Some('(') => return true,
+                Some(_) => return false,
+                None => {}
+            }
+        }
+        self.after_ascii && HALF_WIDTH_AFTER_ASCII.contains(text)
+    }
+
+    /// 組成に入る `)` を全角にするか。今の行 (文脈 + 組成中の文字列) の、閉じていない開き括弧のうちいちばん内側が `（` のとき。
+    /// 英語の組成 (Dangling / Literal / Mixed) に入る `)` は、かなの組成の `)` (→ `）`) と同じ幅にそろえる。
+    fn closes_full_width(&self, text: &str) -> bool {
+        text == ")" && crate::context::unmatched_paren(&format!("{}{}", self.context, self.composer.commit_preview())) == Some('（')
+    }
+
     /// 変換モードを切り替える。組成中なら表示を新しいモードに合わせ直す。
     pub fn set_live(&mut self, live: bool) -> Vec<Effect> {
         self.composer.set_live(live);
@@ -175,7 +193,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
             return Outcome { handled, action: None, phase, effects: fx };
         }
         let phase = self.phase();
-        if phase == Phase::Empty && self.after_ascii && matches!(key, Key::Punct | Key::Mark) && text.len() == 1 && HALF_WIDTH_AFTER_ASCII.contains(text) {
+        if phase == Phase::Empty && matches!(key, Key::Punct | Key::Mark) && text.len() == 1 && self.half_width_at_start(text) {
             fx.push(Effect::Insert { text: text.to_string(), tail: None });
             return Outcome { handled: true, action: Some(Action::InsertDirect), phase, effects: fx };
         }
@@ -335,6 +353,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
                 self.show_typing(fx)
             }
             Action::StartLiteral | Action::TypeLiteral => {
+                let text = if self.closes_full_width(text) { "）" } else { text };
                 self.composer.push_literal(text);
                 self.show_typing(fx)
             }
@@ -375,6 +394,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
                 true
             }
             Action::CommitThenInsert => {
+                let text = if self.closes_full_width(text) { "）" } else { text };
                 self.commit_and_insert(gates, text, fx);
                 true
             }
@@ -449,6 +469,62 @@ mod tests {
         }
         shown.pop();
         (shown, out)
+    }
+
+    fn dev_session() -> Session<NullEngine, FakeLexicon, FakeMemory> {
+        let lexicon = FakeLexicon::default()
+            .with_dev_word(|w| matches!(w, "git" | "dev" | "api" | "stg" | "k8s"))
+            .with_english_word(|w| matches!(w, "merge" | "commit"));
+        let memory = lexicon.memory();
+        Session::new(Composer::new(NullEngine, lexicon), memory, ConversionMode::Space)
+    }
+
+    /// 打鍵列を流し、Enter の直前に見えている文字列 (確定済み + 下線) と、Enter のあとの確定済みの文字列を返す。
+    fn typed_dev(keys: &str) -> (String, String) {
+        let mut session = dev_session();
+        let mut out = String::new();
+        let mut seen = String::new();
+        for ch in keys.chars().chain(['\r']) {
+            if ch == '\r' {
+                seen = out.clone() + &session.marked_text();
+            }
+            for effect in session.handle(&ALLOW, classify(ch), &ch.to_string()).effects {
+                if let Effect::Insert { text, .. } = effect {
+                    out.push_str(&text);
+                }
+            }
+        }
+        (seen, out)
+    }
+
+    #[test]
+    fn 英単語とかなに分けたあとの_ハイフンは長音になり_下線と確定が同じ() {
+        // 小文字の分割と略語の組み替えは同じ規則。
+        for (keys, want) in [
+            ("gitno-to", "gitのーと"),
+            ("gitwo-", "gitをー"),
+            ("URLmo-", "URLもー"),
+        ] {
+            let (shown, out) = typed_dev(keys);
+            assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+            assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+        }
+    }
+
+    #[test]
+    fn 分けていない英単語や読みの途中や数字の範囲の_ハイフンは今まで通り() {
+        for (keys, want) in [
+            ("devsa-ba-", "devsa-ばー"),
+            ("apiyu-za-ni", "あぴゆーざーに"),
+            ("stgku-te", "stgku-て"),
+            ("pre-commit", "pre-commit"),
+            ("gitno1-3", "gitの1-3"),
+            ("URLno2-5", "URLの2-5"),
+        ] {
+            let (shown, out) = typed_dev(keys);
+            assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+            assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+        }
     }
 
     #[test]
@@ -1171,6 +1247,32 @@ mod tests {
         session.handle(&ALLOW, classify('a'), "a");
         session.handle(&ALLOW, classify('!'), "!");
         assert_eq!(session.marked_text(), "あ！");
+    }
+
+    #[test]
+    fn 対応する開き括弧が今の行にあれば閉じ括弧の幅はそれに合わせる() {
+        for (context, want_direct) in [
+            ("（dev", false),
+            ("今日は（dev", false),
+            ("foo(日本語", true),
+            ("foo(bar", true),
+            ("（a）foo(bar", true),
+            ("foo(bar)（baz", false),
+            ("(a)", true),
+            ("（a）dev", true),
+            ("前の行（\nfoo", true),
+        ] {
+            let mut session = Session::new(Composer::new(NullEngine, FakeLexicon::default()), FakeMemory::default(), ConversionMode::Space);
+            session.set_context(context, None, false);
+            let outcome = session.handle(&ALLOW, classify(')'), ")");
+            if want_direct {
+                assert_eq!(inserted(&outcome), [")"], "{context:?}");
+                assert_eq!(session.phase(), Phase::Empty, "{context:?}");
+            } else {
+                assert!(inserted(&outcome).is_empty(), "{context:?}");
+                assert_eq!(session.marked_text(), "）", "{context:?}");
+            }
+        }
     }
 
     #[test]

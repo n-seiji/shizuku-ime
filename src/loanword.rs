@@ -85,6 +85,11 @@ static WORDS: LazyLock<Vec<String>> = LazyLock::new(|| {
     all
 });
 
+/// 表と語の一覧を今作る (起動時の warm-up 用。初回の打鍵で作るのを避ける)。作り済みなら何もしない。
+pub fn warm() {
+    LazyLock::force(&WORDS);
+}
+
 /// 打鍵列が表に載っている英単語か。
 pub fn is_english_word(typed: &str) -> bool {
     WORDS.binary_search_by(|w| w.as_str().cmp(typed)).is_ok()

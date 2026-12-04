@@ -9,7 +9,7 @@ a'<enter>	あ'
 kyouhaishaniiku<space><enter>	強廃車に行く
 watashihagakuseidesu<space><enter>	私は学生です
 konnnichiha<enter>	こんにちは
-konnichiha<space><enter>	艮一は
+konnichiha<space><enter>	こんにちは
 arigatougozaimasu<space><enter>	ありがとうございます
 kitte<enter>	きって
 matcha<enter>	まっちゃ
@@ -230,6 +230,10 @@ kyou<space><space><C-k><enter>	キョウ
 <F7>	
 <C-a>	
 kyou<C-a>
+kyou<C-p>	きょう
+kyou<space><C-p>	強
+kyouha<C-p>	きょうは
+k<C-p>	k
 kyou<C-;><enter>	kyou
 kyou<C-:><enter>	ｷｮｳ
 kyonn<enter>	きょん
@@ -371,6 +375,22 @@ git<S-space><space>2	義t
 ()<enter>	（）
 (kyou)<space><enter>	（強）
 (kyou)<enter>	（きょう）
+# 確定済みの今の行に閉じていない開き括弧があれば、行末が ASCII でも閉じ括弧は同じ幅。なければ従来どおり (行末が ASCII なら半角)。
+(<enter>api<enter>)<enter>	（api）
+(<enter>api<enter>)<enter>)<enter>	（api））
+(<enter>dev)<enter>	（dev）\n
+kyouha<space><enter>(<enter>prod)desu<enter>	今日は（prod）です
+Tokyo(<enter>dev)<enter>	Tokyo(dev)\n
+(<enter>api<enter>)<enter>dev)<enter>	（api）dev)\n
+api<enter>(api<enter>)<enter>	api(api)\n
+api<enter>(kyou<space><enter>)<enter>	api(強)\n
+# 英語分割のあとに子音が残ったまま Space で変換し、取り消しても、下線は Enter で確定するものと同じ (`mise run wysiwyg`)
+<live>gitwok<space><esc><enter>	gitをk
+<live>devkankyouk<space><esc><enter>	dev環境k
+# 開発用語の頭のあとの名詞の打鍵がそれ自体英単語なら、英語分割にしない
+gitmain<enter>	gitmain
+# 英語を打っていて打鍵列全体が英単語なら、下線も語の途中で切れる分割 (gitig + のれ) でなく語そのもの
+gitignore<enter>	gitignore
 [kyou]<space><enter>	「強」
 [kyou]<enter>	「きょう」
 kyou[<space><enter>	強「
@@ -448,7 +468,7 @@ nn<space><enter>	ん
 nnn<enter>	んん
 nnnn<enter>	んん
 anna<enter>	あんあ
-anna<space><enter>	あんあ
+anna<space><enter>	あんな
 tsuki<space><enter>	月
 lltu<enter>	っっ
 xxtu<enter>	っっ
@@ -625,7 +645,7 @@ PCmode<enter>	PCmode
 XMLnode<enter>	XMLnode
 <live>URLmoD<enter>	URLもD
 <live>URLmo1<enter>	URLも1
-<live>URLmo-<enter>	URLも-
+<live>URLmo-<enter>	URLもー
 <live>URLmoURLmo<enter>	URLもURLも
 # 続きが英単語でも、続き全体が助詞 (でも とか とも から まで して) になるなら助詞として分ける。live の漢字はエンジン順 (judge なし)。
 <live>PCdemo<enter>	PCでも
@@ -652,8 +672,8 @@ githubwoAPIdetataku<enter>	githubをAPIでたたく
 <live>artifactwoAPIdesu<enter>	artifactをAPIです
 <live>PCwoA<enter>	PCをA
 <live>PCwotatakuOK<enter>	PCを叩くOK
-<live>PCwokopi-<enter>	PCをコピ-
-<live>githubwokopi-<enter>	githubをこぴ-
+<live>PCwokopi-<enter>	PCをコピー
+<live>githubwokopi-<enter>	githubをコピー
 <live>kyouhaOKdesuPRmo<enter>	今日はOKですPRも
 # 略語のあとの続きが 2 かな以下なら、live でもひらがなのまま (Space で変換できる)。
 <live>PCmade<space><enter>	PCまで
@@ -721,6 +741,96 @@ URLmo,<enter>	URLも、
 # 打ちかけのローマ字は小文字の英語分割と同じに表示のまま確定し、n だけは ん になる。
 <live>URLmok<enter>	URLもk
 <live>URLmonn<enter>	URLもん
+# 略語のあとに助詞でなく辞書の名詞 (3 かな以上の見出し) が続いても、最後までかなにしきれて名詞のあとが空か助詞か別の名詞なら、略語と日本語に分ける (開発用語の頭の名詞と同じ規則)。
+# 続きの打鍵が英単語、英単語の綴りの途中 (encode は encoder の途中、config は configure の途中)、または英単語 + 助詞 (sessionwo) に分けられるときは、名詞に読めても分けない (main と同じ)。漢字はエンジン順 (judge なし) のもの。
+<live>PRsakusei<enter>	PR作成
+<live>APIsekkei<enter>	API設計
+<live>DBsetuzoku<enter>	DB接続
+<live>URLitirann<enter>	URL一覧
+<live>CIkankyou<enter>	CI環境
+<live>USBmemori<enter>	USBmemori
+<live>USBmemoriwo<enter>	USBメモリを
+<live>OSSkomyunithi<enter>	OSSコミュニティ
+<live>APIsekkeiwo<enter>	API設計を
+<live>PRsakuseisita<enter>	PR作成した
+<live>CIkankyoude<enter>	CI環境で
+<live>APIsekkeitoDBsetuzoku<enter>	API設計とDB接続
+<live>kyouhaPRsakusei<enter>	今日はPR作成
+<live>kyouhaPRsakuseiwositai<enter>	今日はPR作成をしたい
+<live>PRsakusei.<enter>	PR作成。
+<live>PRsakusei<bs><enter>	PR作成
+<live>PRsakusei<bs><bs><enter>	PRsakus
+<live>PRsakusei<space><enter>	PR作成
+<live>PRsakusei<space><esc><enter>	PR作成
+<live>CIkank<enter>	CIkank
+<live>CIkankyouk<enter>	CI環境k
+<live>URLencode<enter>	URLencode
+<live>URLsessionwo<enter>	URLsessionwo
+<live>URLconfigwo<enter>	URLconfigwo
+<live>URLinputwo<enter>	URLinputwo
+<live>URLerrorga<enter>	URLerrorga
+<live>URLsettingwo<enter>	URLsettingwo
+<live>URLcontentwo<enter>	URLcontentwo
+<live>URLmessagewo<enter>	URLmessagewo
+<live>URLconfig<enter>	URLconfig
+<live>URLsession<enter>	URLsession
+<live>OSsettei<enter>	OS設定
+<live>DBkousinn<enter>	DB更新
+<live>GCPpurojekuto<enter>	GCPプロジェクト
+<live>URLencoded<enter>	URLencoded
+<live>APIgateway<enter>	APIgateway
+<live>JSONschema<enter>	JSONschema
+<live>GPUmemory<enter>	GPUmemory
+<live>USBmemorin<enter>	USBmemorin
+CIkankyou<space><enter>	CI環境
+CIkankyou<enter>	CIかんきょう
+# 数字を含む大文字の略語 (大文字で始まり、大文字と数字だけ、2 文字以上: G7, MP3, EC2, UTF8, H2O) も同じに扱う。数字で始まる頭 (4K) や小文字まじり (IPv6, Web3)、続きが英単語や助詞・名詞で始まらないもの、かなが数字で終わるあと (kyou7G7no) は今までどおり。
+<live>G7no<enter>	G7の
+<live>G7nokaigi<enter>	G7の会議
+<live>MP3de<enter>	MP3で
+<live>S3ni<enter>	S3に
+<live>EC2wo<enter>	EC2を
+<live>A4no<enter>	A4の
+<live>UTF8de<enter>	UTF8で
+<live>K8Sni<enter>	K8Sに
+<live>H2Owo<enter>	H2Oを
+<live>B2Bno<enter>	B2Bの
+<live>G20kaigi<enter>	G20会議
+<live>EC2kankyou<enter>	EC2環境
+<live>S3wotukau<enter>	S3を使う
+<live>kyouhaG7no<enter>	今日はG7の
+<live>G7no.<enter>	G7の。
+<live>G7no<bs><enter>	G7n
+<live>G7no<bs><bs><enter>	G7
+<live>G7no<bs>o<enter>	G7の
+<live>G7no<space><esc><enter>	G7の
+<live>I18n<enter>	I18n
+<live>L10n<enter>	L10n
+<live>A11y<enter>	A11y
+<live>E2e<enter>	E2e
+<live>K8s<enter>	K8s
+<live>K8sni<enter>	K8sni
+<live>X11forwarding<enter>	X11forwarding
+<live>V8engine<enter>	V8engine
+<live>S3bucket<enter>	S3bucket
+<live>EC2instance<enter>	EC2instance
+<live>MP3player<enter>	MP3player
+<live>H2database<enter>	H2database
+<live>ES6module<enter>	ES6module
+<live>UTF8mb4<enter>	UTF8mb4
+<live>SHA256sum<enter>	SHA256sum
+<live>MD5hash<enter>	MD5hash
+<live>R2D2<enter>	R2D2
+<live>Tokyo2020no<enter>	Tokyo2020no
+<live>IPv6ni<enter>	IPv6ni
+<live>Web3no<enter>	Web3no
+<live>4Kno<enter>	4Kno
+<live>3Dno<enter>	3Dno
+<live>kyou7G7no<enter>	今日7G7no
+<live>kyou1OSde<enter>	今日1OSde
+<live>k8sni<enter>	k8sに
+<live>s3wo<enter>	s3を
+<live>ec2de<enter>	ec2で
 # 固定したあとに大文字から始まる英字が続いても、固定は保ち、見えている固定と残りの後ろに英字を付ける (読み全体を変換し直さない)。Space は固定を外して読み全体を変換し直す (英字は残る)。
 <live>kugiwoutu<bs>A<enter>	釘を打A
 <live>kyouha<bs>OK<enter>	今日OK
@@ -797,7 +907,7 @@ kyou->asita<space><enter>	今日->明日
 daihachisedai<space><pick:12>	第8世代
 daijuusedai<space><pick:16>	第10世代
 hachisedai<space><pick:9>	8世代
-daikyuusedai<space><pick:16>	第9世代
+daikyuusedai<space><pick:20>	第9世代
 # 未確定のローマ字が n だけのとき、表示では ん として見せる (Space は読み、live は ん を含めた読みの変換)。確定は表示のまま。次の打鍵で差し替わる (mina は みな)。
 # 途中の下線付きの表示は --simulate に出る (unit test も見る)。`mise run wysiwyg` が表示と確定の一致を見る。
 min<enter>	みん
@@ -976,7 +1086,7 @@ tokenga<space><enter>	tokenが
 tokenwo<space><enter>	tokenを
 gitwo<enter>	gitを
 # 英単語のあとにカタカナ語が続く: 頭に l q v x を含む語 (null, build) のあとで、続きがカタカナ語の読み (ちぇっく, ふぁいる) で始まれば、小さいかなを含んでいても切る (nulltyekkuga → nullチェックが)。
-# 全体が英単語の綴り (nullable, buildfile) や、頭に l q v x の無い語 (testkeesu) は今までどおり。
+# 全体が英単語の綴り (nullable, buildfile) や、頭に l q v x の無い辞書の語 (water) は今までどおり。開発用語の頭 (test) は辞書の名詞のあとの規則で、名詞の読み (ふぁいる) が続けば分ける。
 <live>nulltyekkuga<enter>	nullチェックが
 <live>nulltyekku<enter>	nullチェック
 nulltyekkuga<space><enter>	nullチェックが
@@ -988,7 +1098,9 @@ nulltyekku<space><enter>	nullチェック
 <live>buildfile<enter>	buildfile
 <live>loginpage<enter>	loginパげ
 <live>fileformat<enter>	fileformat
-<live>testkeesu<enter>	testkeesu
+<live>waterfairu<enter>	waterfairu
+<live>testfairu<enter>	testファイル
+<live>testtyekku<enter>	testチェック
 <live>apikii<enter>	アピ聞い
 <live>loginjinihiraku<enter>	login時に開く
 <live>loginfa<enter>	ォ銀ふぁ
@@ -1021,6 +1133,213 @@ nulltyekku<space><enter>	nullチェック
 <live>buildfairu<enter>	buildファイル
 wildfire<space><enter>	wildfire \n
 ceilingfan<space><enter>	ceilingfan \n
+kakko<space><enter>	カッコ
+<live>kakko<enter>	カッコ
+<live>kakeru<enter>	かける
+kyouha.<enter>	きょうは。
+sou!?<enter>	そう！？
+egao<space><space><enter>	えがお
+kakeru<space><pick:4>	×
+kakeru!<space><S-space><S-space><enter>	×！
+yu-ro.<space><S-space><S-space><enter>	€。
+<live>kaomozi<enter>	顔文字
+kyou<C-h><enter>	きょ
+kyou<C-m>	きょう
+<C-h>	
+# 開発用語 (dev_words.txt) + 辞書の名詞 (3 かな以上の見出し) は、助詞が続かなくても英語の頭にする (devkankyou → dev環境)。名詞のあとは何も無いか、助詞か、別の名詞。打鍵全体のかなが見出しになる日本語 (毎日) や、辞書の英単語・語でない綴りの頭では分けない。
+devkankyou<space><enter>	dev環境
+devkankyou<enter>	devかんきょう
+<live>devkankyou<enter>	dev環境
+stgkankyoude<space><enter>	stg環境で
+<live>stgkankyoude<enter>	stg環境で
+devkankyoudesu<space><enter>	dev環境です
+devkankyoukouchiku<space><enter>	dev環境構築
+infrakankyou<space><enter>	infra環境
+mainichikankyou<space><enter>	毎日環境
+sedaikankyou<space><enter>	世代間強
+# 開発用語のあとの - は、英語 + かなに分けたあとなら、かなだけの組成と同じに長音 (gitwo- は gitをー)。分けていない英単語 (devsa-ba-, pre-commit, merge-) や読みの途中 (stgku-te) は、名詞の分割を入れる前と同じ。
+gitwo-<enter>	gitをー
+devkankyou-<enter>	devかんきょうー
+<live>FIFAkokusaisakka-<enter>	FIFA国際サッカー
+FIFAkokusaisakka-<enter>	FIFAこくさいさっかー
+devsa-ba-node-tawo<space><enter>	devsa-バーのデータを
+apiyu-za-ni<space><enter>	アピユーザーに
+wikiyu-za-no<space><enter>	wikiユーザーの
+stgku-te<enter>	stgku-て
+tokenga-do<space><enter>	tokenガード
+pre-commit<enter>	pre-commit
+merge-<enter>	merge-\n
+corsera-<enter>	corsera-\n
+gitno-to<enter>	gitのーと
+<live>k8sno-dowokesu<enter>	k8sノードを消す
+URLmo-<enter>	URLもー
+devsa-ba-<enter>	devsa-ばー
+apiyu-za-ni<enter>	あぴゆーざーに
+gitno1-3<enter>	gitの1-3
+URLno2-5<enter>	URLの2-5
+artifactwo-<enter>	artifactをー
+repo-name<enter>	れぽーなめ
+# 数字を含む開発用語の助詞と名詞。語のあとに英字が続く間 (ec2d, k8skan, es6g) は、英字の組成と同じに打鍵のまま見せて確定する。
+k8sni<enter>	k8sに
+s3wo<enter>	s3を
+base64wo<enter>	base64を
+es6g<enter>	es6g
+es2020ga<enter>	es2020が
+css3ga<enter>	css3が
+http3de<enter>	http3で
+ipv4de<enter>	ipv4で
+ec2de<enter>	ec2で
+ec2ga<enter>	ec2が
+ec2k<enter>	ec2k
+k8skankyou<enter>	k8sかんきょう
+k8snn<enter>	k8snn
+s3tesuto<enter>	s3てすと
+s3kyou<enter>	s3きょう
+ec2kyou<enter>	ec2きょう
+# インフラ・クラウドの語 (dev_words.txt)
+infrawo<enter>	infraを
+vpcni<enter>	vpcに
+terraformwo<enter>	terraformを
+grafanani<enter>	grafanaに
+kafkaga<enter>	kafkaが
+# 名詞のあとの打ちかけの n は、確定と同じに ん として分け方を決める (devてすと + n は分けない)。
+devtesuton<enter>	devtesuton
+<live>devtesutokan<enter>	devテスト間
+devtesutokankyou<enter>	devてすとかんきょう
+<live>devtesutokankyou<enter>	devテスト環境
+mergetesuton<enter>	mergetesuton
+mergetesutoapin<enter>	mergetesutoapin
+# 閉じ括弧の幅は、確定する組成の中の開き括弧も数える (組成の中で閉じた括弧は対にする)。
+(<enter>min(x)<enter>	（min(x)\n
+(<enter>foo(bar)<enter>	（foo(bar)\n
+# 開き括弧が `（` のとき、英語の組成 (Dangling / 大文字の Literal / 英語分割の Mixed) に入る `)` も `）`。`（` が無ければ半角のまま。
+kyouha(<enter>Dev)<enter>	きょうは（Dev）
+(<enter>API)<enter>	（API）
+(<enter>devwo)<enter>	（devを）
+(<enter>devkankyou)<enter>	（devかんきょう）
+(<enter>Tokyo)<enter>	（Tokyo）
+kyouha(dev)<enter>	kyouha(dev)\n
+min(x)<enter>	min(x)\n
+foo(bar)<enter>	foo(bar)\n
+Tokyo(dev)<enter>	Tokyo(dev)
+# 打ち間違いの補正 (kkc::typo): ラティスに罰則つきの別の読みを足す。打った読みが正しければ変わらない
+tuzukeru<space><enter>	続ける
+<live>tuzukeru<enter>	続ける
+gakou<space><enter>	学校
+<live>gakou<enter>	学校
+otosan<space><enter>	お父さん
+<live>otosan<enter>	お父さん
+anai<space><enter>	案内
+<live>anai<enter>	案内
+<live>minnnano<enter>	みんなの
+<live>minnna<enter>	みんな
+tizu<space><enter>	地図
+tidu<space><enter>	地図
+<live>obasan<enter>	おばさん
+obasan<space><enter>	おばさん
+gakkou<space><enter>	学校
+<live>kyouha<enter>	今日は
+<live>motteitte<enter>	持っていって
+<live>PCwomotteitte<enter>	PCを持っていって
+# resources/extra_words.tsv の語 (辞書にない 月初) は先頭の候補になる (審判なし)
+gessyo<space><enter>	月初
+gessyoni<space><enter>	月初に
+<live>gessyo<enter>	月初
+<live>gessyonimitumoriwookuru<enter>	月初に見積もりを送る
+<live>gessyonoyotei<enter>	月初の予定
+getumatu<space><enter>	月末
+# 候補の間引き: 審判なしでは engine の value が最良の全文より 15 以上低い合成候補を落とす。1 語の同音語は全部残る (kaku は 32 件のまま)。位置は間引いたあとのもの
+asita<space><pick:10>	足
+kakuninsimasu<space><pick:5>	かくにんします
+mondaiarimasen<space><pick:17>	もんだいありません
+kaku<space><pick:11>	描く
+kaku<space><pick:15>	舁く
+# 辞書の英単語の頭 (merit) も、打鍵全体のかなの先頭が頭より長い見出しになるなら頭にしない (meritto = メリット、merit + と にしない)。英単語のままなら従来どおり (meritga)。
+meritto<space><enter>	メリット
+<live>meritto<enter>	メリット
+<live>merittoga<enter>	メリットが
+<live>merit<enter>	merit
+<live>meritga<enter>	meritが
+
+# 数字のあとの単位のような英字が変換できずに残っても (kyouha5km の km)、英語になりうる文字だけの打鍵列でなければ日本語の組成のまま。下線と Enter の確定は同じ文字列 (今日は5km)。英字だけの打鍵列 (kyouhakm) は今までどおり英語。
+<live>kyouha5km<enter>	今日は5km
+<live>kyouha5kmhasiru<enter>	今日は5km走る
+<live>taijuu90kg<enter>	体重90kg
+<live>kyouha5k<enter>	今日は5k
+<live>kyouha5kai<enter>	今日は5回
+<live>5kmhasiru<enter>	5km走る
+5km<enter>	5km
+kyouha5km<enter>	きょうは5km
+kyouha5kmhasiru<enter>	きょうは5kmはしる
+kyou5km<enter>	きょう5km
+kyouha60fps<enter>	きょうは60fps
+<live>kyouhakm<enter>	kyouhakm
+kyouhakm<enter>	kyouhakm
+
+# 略語のあとの - は長音 ー として読み、続きが辞書の名詞 (ユーザー, サーバー, パラメータ。見出しが 3 かな以上) になるときだけ分ける。live は読みが 2 かな以下 (長音は数えない) ならひらがなのまま (Space で変換)。先頭の -、英語のハイフン語、範囲 (2-5) は今までどおり。
+PCyu-za-<space><enter>	PCユーザー
+<live>PCyu-za-ni<enter>	PCユーザーに
+APIsa-ba-ni<space><enter>	APIサーバーに
+<live>APIsa-ba-ni<enter>	APIサーバーに
+DBsa-ba-<space><enter>	DBサーバー
+<live>URLparame-ta<enter>	URLパラメータ
+URLde-ta<space><enter>	URLデータ
+PCyu-za-<enter>	PCゆーざー
+PCyu-za-<bs><enter>	PCゆーざ
+URL-<enter>	URL-
+URL-encoded<enter>	URL-encoded
+APIfirst-class<enter>	APIfirst-class
+PCpre-commit<enter>	PCpre-commit
+URLno2-5<enter>	URLの2-5
+URLmo-<enter>	URLもー
+devsa-ba-<enter>	devsa-ばー
+# や は略語のあとだけ助詞にする。続きが英単語 (USAyard) や小文字の英語のあと (playa) は分けない。
+URLyaAPI<enter>	URLやAPI
+<live>URLyaAPI<enter>	URLやAPI
+CMOSyaCCD<enter>	CMOSやCCD
+URLyaAPIwo<enter>	URLやAPIを
+PCyaMac<enter>	PCやMac
+USAyard<enter>	USAyard
+USAyardni<enter>	USAyardni
+playa<enter>	playa
+papaya<enter>	papaya
+# 助詞のあとに - が続く打ち方 (略語 + 助詞 + ーの語) は、Backspace でも -のない打鍵と同じに、かなのまま 1 文字ずつ消える (打鍵から判定し直さない。っ も消えない)。
+APInosa-ba-gakitte<bs><bs><enter>	APIのさーばーがき
+<live>APInosa-ba-gakitte<bs><bs><enter>	APIのさーばーがき
+APInosa-ba-wokatta<bs><bs><bs><enter>	APIのさーばーを
+<live>URLnosa-ba-wokitta<bs><bs><enter>	URLのさーばーをき
+<live>URLmo-ikkai<bs><bs><enter>	URLもーいっ
+<live>PCha-ikkai<bs><bs><enter>	PCはーいっ
+<live>PCha-ikkai<bs><enter>	PCはーいっか
+<live>PCnome-ruwokatta<bs><enter>	PCのめーるをかっ
+APIde-tawomotte<bs><enter>	APIでーたをもっ
+# ーの語を分けたあとの Backspace は、打鍵から判定し直す (サーバー + が + 多い)。
+PCyu-za-gaooi<bs><bs><enter>	PCゆーざーがお
+# 英語のハイフン語 (re-do, game-changer) は、略語のあとでも打鍵のまま (辞書にない英語 (re-run) は分ける既知の限界)。
+APIre-do<enter>	APIre-do
+<live>APIre-dowo<enter>	APIre-dowo
+PCgame-<enter>	PCgame-
+<live>PCgame-changer<enter>	PCgame-changer
+# 略語 + 名詞 + ーの語 (環境 + ユーザー) の組み替えは、-のあとの続きの打鍵でも、打鍵から判定し直す。かなのあとに打鍵が残らない (かな + 英字の混在にならない)。
+<live>DBkankyouyu-za-wotukuru<enter>	DB環境ユーザーを作る
+<live>PCkankyouyu-za-gaooi<enter>	PC環境ユーザーが多い
+<live>PCsetteipa-tu<enter>	PC設定パーツ
+<live>OSkinoupe-ji<enter>	OS機能ページ
+<live>APIkanrite-buru<enter>	API管理テーブル
+PCkankyoupa-ti-ga<enter>	PCかんきょうぱーちーが
+kyouhaAIooisa-ba-<enter>	きょうはAIおおいさーばー
+AWSkankyoupa-tisyon<enter>	AWSkankyoupa-tisyon
+# 組み替えたあとの Backspace も、打鍵から判定し直す (組み替えを作ったのが略語の規則なので)。
+<live>APIsa-ba-kitte<bs><bs>ki<enter>	APIsa-ba-kitki
+DByu-za-kara<bs>to<enter>	DByu-za-karto
+kyouhaURLsa-ba-kiwo<bs>sa-ba-<enter>	きょうはURLsa-ba-kiwsa-ba-
+# 複数かなの末尾 (しゅ / きょう / ひょ) を Backspace で消して打ち直しても、かなのあとに英字が残らない。
+DBsa-ba-wohensyu<bs>uusuru<enter>	DBさーばーをへんしゅうする
+APIyu-za-gakyo<bs>ou<enter>	APIゆーざーがきょう
+<live>DBsa-ba-hyo<bs>ouji<space><enter>	DBサーバー表示
+PCyu-za--<live><enter>	PCyu-za--
+<live>PCyu-za--<space-mode><enter>	PCyu-za--
+# かなに変換できない子音 (打ち間違い) の手前でかなが 4 単位以上続いたときは、英語にせずかなのまま、子音を打った位置に残す。知られた語・活用形・複合語・辞書や開発用語の途中は英語のまま。3 単位以内の打ち間違いは今までどおり英語。
 hogehogehoeks<enter>	ほげほげほえks
 hogehogehoeks<space><enter>	保げほげほ得ks
 hogehogehoeks<bs><bs><enter>	ほげほげほえ
@@ -1035,7 +1354,6 @@ hogeksdesu<enter>	hogeksです
 appointment<enter>	appointment
 appointm<enter>	appointm
 terraform<enter>	terraform
-terraformwo<enter>	terraformを
 parameters<enter>	parameters
 <live>parameters<enter>	parameters
 parametersdesu<enter>	parametersです
@@ -1077,3 +1395,14 @@ opensearchw<enter>	opensearchw
 commandnado<enter>	commandnado
 <live>parameterdake<enter>	parameterdake
 hogehogehoeksnado<enter>	ほげほげほえksなど
+# 打ち間違いの規則 (小文字だけのかなの組成で、4 単位以上のあとの子音をかなのまま残す) と、略語・開発用語の頭・数字付きの語・頭のあとの - との組み合わせ。頭の付く組成にはこの規則は及ばない: 未確定の子音 1 つ (k) までは頭 + かな + k のまま、2 つ目の子音が付く組み合わせ (URLmohogehogeks) は今までどおり打鍵のまま。- でかなが続いた組成 (APIsa-ba-、gitwo-) と、打ち間違いのあとの略語はかなのまま。下線と Enter の確定は、どれも同じ文字列。
+URLmohogehogek<enter>	URLもほげほげk
+<live>URLmohogehogek<enter>	URLもほげほげk
+URLmohogehogeks<bs>a<enter>	URLもほげほげか
+devkankyouhogek<enter>	devかんきょうほげk
+k8snihogehogek<enter>	k8sにほげほげk
+APIsa-ba-hogeks<enter>	APIさーばーほげks
+<live>APIsa-ba-hogeks<enter>	APIサーバーほげks
+gitwo-hogehogeks<enter>	gitをーほげほげks
+hogehogehoeksURL<enter>	ほげほげほえksURL
+devsa-ba-hogehogeks.<enter>	devsa-ばーほげほげks。

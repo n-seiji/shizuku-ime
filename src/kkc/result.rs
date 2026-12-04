@@ -61,6 +61,11 @@ impl Cand {
         Self { text, value, ruby_count, data, source }
     }
 
+    /// 打ち間違いの補正を使った候補か
+    pub(super) fn is_corrected(&self) -> bool {
+        self.data.iter().any(|e| e.typo)
+    }
+
     /// data の ruby をつなげたもの
     pub(super) fn ruby(&self) -> String {
         self.data.iter().map(|e| e.ruby.as_str()).collect()
@@ -101,7 +106,9 @@ fn get_unique(candidates: impl IntoIterator<Item = Cand>, seen: &HashSet<String>
         }
         match index.get(&key) {
             Some(&i) => {
-                if result[i].value < c.value || result[i].ruby_count < c.ruby_count {
+                // 同じ表記なら、打った読みのままの候補を補正した候補より優先する
+                let keep_typed = !result[i].is_corrected() && c.is_corrected();
+                if !keep_typed && (result[i].value < c.value || result[i].ruby_count < c.ruby_count || (result[i].is_corrected() && !c.is_corrected())) {
                     result[i] = c;
                 }
             }
@@ -257,15 +264,15 @@ fn unicode_candidates(reading: &str) -> Vec<Cand> {
 /// 3 番目までに最低でも 1 つ、(誤り訂正ではなく) 入力に完全一致する候補が入るようにする。
 /// 4 番目以降にあればそれを 3 番目に上げ、無ければ全文候補全体から探して挟む。
 fn ensure_reading_match(result: &mut Vec<Cand>, whole_sentence: &[Cand], reading_katakana: &str) {
-    if result.iter().take(3).any(|c| c.ruby() == reading_katakana) {
+    if result.iter().take(3).any(|c| !c.is_corrected() && c.ruby() == reading_katakana) {
         return;
     }
-    let found = result.iter().skip(3).position(|c| c.ruby() == reading_katakana).map(|p| p + 3);
+    let found = result.iter().skip(3).position(|c| !c.is_corrected() && c.ruby() == reading_katakana).map(|p| p + 3);
     if let Some(i) = found {
         let c = result.remove(i);
         let at = result.len().min(2);
         result.insert(at, c);
-    } else if let Some(c) = whole_sentence.iter().find(|c| c.ruby() == reading_katakana) {
+    } else if let Some(c) = whole_sentence.iter().find(|c| !c.is_corrected() && c.ruby() == reading_katakana) {
         let at = result.len().min(2);
         result.insert(at, c.clone());
     }
@@ -281,6 +288,27 @@ pub struct Converted {
 /// 文章全体を変換した候補の既定の件数 (azooKey と同じ)
 pub const DEFAULT_FULL_COUNT: usize = 5;
 
+/// 打ち間違いを補正した全文候補に残す枠 (打った読みのままの候補の `full_count` とは別枠)。
+/// 補正した候補が枠を取ると、短い読みでは本物の同音語 (来ない) が押し出されるため。
+pub const TYPO_FULL_COUNT: usize = 5;
+
+fn typo_full_count() -> usize {
+    std::env::var("TYPO_FC").ok().and_then(|v| v.parse().ok()).unwrap_or(TYPO_FULL_COUNT)
+}
+
+/// 全文候補の上位。打った読みのままの候補を `full_count` 件、補正した候補を `TYPO_FULL_COUNT` 件まで、それぞれ value 順に選び、まとめて value の降順にする。
+/// 補正した候補がなければ、全体から `full_count` 件選ぶだけ (azooKey と同じ)。
+fn full_with_corrected(whole: &[Cand], full_count: usize) -> Vec<Cand> {
+    if !whole.iter().any(Cand::is_corrected) {
+        return min_count(whole.to_vec(), full_count, by_value_desc);
+    }
+    let (corrected, typed): (Vec<Cand>, Vec<Cand>) = whole.iter().cloned().partition(Cand::is_corrected);
+    let mut out = min_count(typed, full_count, by_value_desc);
+    out.extend(min_count(corrected, typo_full_count(), by_value_desc));
+    sort_stable(&mut out, by_value_desc);
+    out
+}
+
 /// `processResult`。`full_count` は文章全体の候補の上限 (azooKey は `DEFAULT_FULL_COUNT`)。
 pub fn process(dict: &Dictionary, lattice: &Lattice, reading_katakana: &str, full_count: usize) -> Converted {
     let clause_result = lattice.candidate_data();
@@ -292,7 +320,7 @@ pub fn process(dict: &Dictionary, lattice: &Lattice, reading_katakana: &str, ful
 
     // 文章全体を変換した場合の候補上位 `full_count` 件
     let whole_sentence_unique = get_unique(clause_result.iter().map(|d| process_clause_candidate(dict, d)), &empty_seen);
-    let full_candidates = min_count(whole_sentence_unique.clone(), full_count, by_value_desc);
+    let full_candidates = full_with_corrected(&whole_sentence_unique, full_count);
 
     // 文節のみ変換するパターン
     let unique_first_clause = get_unique(clause_result.iter().map(first_clause_candidate), &empty_seen);
@@ -305,7 +333,7 @@ pub fn process(dict: &Dictionary, lattice: &Lattice, reading_katakana: &str, ful
 
     // 文字列の長さごとに並べ、その中で評価の高いものから順に並べる
     let word_candidates = {
-        let dic_candidates = lattice.nodes_at(0).iter().map(|n| {
+        let dic_candidates = lattice.nodes_at(0).iter().filter(|n| !n.elem.typo).map(|n| {
             Cand::new(
                 n.elem.word.clone(),
                 n.elem.value(),
@@ -525,7 +553,7 @@ mod tests {
         let dict = Dictionary::open_default().unwrap();
         // ノードが無い (EOS に繋がらない) ラティス
         let mut cache = super::super::lattice::LookupCache::new();
-        let mut l = Lattice::build(&dict, &mut cache, &super::super::lattice::ExtraWords::default(), &[], &mut super::super::lattice::Scratch::default());
+        let mut l = Lattice::build(&dict, &mut cache, &super::super::lattice::ExtraWords::default(), &super::super::typo::Typo::off(), &[], &mut super::super::lattice::Scratch::default());
         l.run(&dict, 9, None);
         let r = process(&dict, &l, "キョウ", DEFAULT_FULL_COUNT);
         let texts: Vec<&str> = r.main.iter().map(|c| c.text.as_str()).collect();

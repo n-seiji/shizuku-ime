@@ -1,0 +1,120 @@
+---
+paths:
+  - "src/kkc/**"
+  - "src/config.rs"
+  - "resources/dev_kana_words.txt"
+  - "resources/extra_words.tsv"
+---
+
+# Kana-kanji engine
+
+`src/kkc/`: azooKey-compatible engine: `dict` / `louds`, `lattice` (N-best Viterbi), `wise`, `result`, `compare` / `check` (dev). `RustEngine` is the IME's `CandidateEngine`.
+
+## Parity
+
+`KkcCore::open`, `convert_all`, `--kkc-compare`, `--kkc-convert` and most tests match azooKey bit for bit: no extras, `Limits::PARITY`, no kana-symbol filter, `Typo::off()`, left id `None` (`Elem::bos()` unchanged), no `suru_noun_rcid`, no open tail. IME-only behaviour below runs only under `KkcCore::open_with_config` (via `shared_core`).
+
+## Extra words
+
+`lattice::ExtraWords` adds plain lattice nodes (`src=full`, judged).
+
+- `resources/dev_kana_words.txt` (env `SHIZUKU_DEV_KANA_WORDS`): katakana terms, ruby = word, `Elem` -13.5, skipped where the dictionary has the word. `リファクタ` otherwise gives 李ふぁ区た.
+- `resources/extra_words.tsv` (`reading<TAB>word`, hiragana; env `SHIZUKU_EXTRA_WORDS`): `げっしょ<TAB>月初`. 月末's ids (lcid = rcid 1285, mid 380), value -12.4 (月末 -12.42, 年初 -12.28), above all 〜ショ words (期初 -14.76): first without a judge; a judge can overrule. A reading maps to a list.
+- Add only if the dictionary lacks it (`prefix_entries`) and it is a common business word.
+- Typo correction never reaches them (`push_corrected` walks the dictionary trie). No file: no extras, silently.
+
+## Kana never converts to a symbol
+
+- `LookupCache::lookup` (`open_with_config`) drops entries with a kana ruby and a symbol-only word (`Entry::is_kana_symbol`: no alphanumeric, or an lcid 5 kaomoji not only kana and kanji): `kakko` -> カッコ. `has_reading` and symbol rubies (`->`, `！？`) are untouched.
+- Space offers them: `CandidateEngine::symbols_for` (value order; trailing `。、？！」』` stripped as `body_before_punct` does, then re-appended) feeds `Composer::insert_symbol_word_candidates`, up to `SYMBOL_WORD_MAX` (30), after engine and emoji, before raw.
+- Only when the reading is the whole composition (`korehakakko` offers no `()`).
+- `symbols.rs` names and emoji keep slot 4, share `EMOJI_LIMIT` (5); a few words drop 1 to 3.
+
+## Limits
+
+- `Limits` (N-best / full cap): `Limits::PARITY` 9 / 5, `Limits::IME` 30 / 15.
+- Readings of at most 3 chars (`Limits.short_reading`, converted katakana) cap at 5: more are compound splits (官時) pushing homophones out.
+- `KkcCore` reuses one `lattice::Scratch` (`regs`): a multi-MB `Vec` per key grew RSS several MB per key (macOS malloc).
+- 1000 dev rows (vs 9 / judged 9 / cap 5): judged top-1 582 -> 608; judge median ~9 -> ~16ms.
+
+## Candidate list assembly
+
+- `RustEngine::convert`: `TOP_N` (15) engine candidates + variants (judge-reranked), then a tail from `main[15..]` up to `MAX_SHOWN` (30): whole-reading, deduped, no ASCII-only (the composer adds loanwords).
+- `kkc/variants.rs`: for なそう + (だ/です/な/に/だった), convert with ない and swap a verb+ない's ない for なそう. At most `NASOU_MAX` (2) outside `MAX_VARIANTS` (3), never all-hiragana.
+- Guard: none if the ない conversion has a one-word adjective (儚い), so 吐かなそう never takes はかなそう.
+- `promote_derived` lifts the first verb form (new or full: 見なそう) above the judge when the top is not one; several: judge order (no judge: ない order). Only full slots move, so `EngineRank` indices hold.
+- `Composer::claim_slot`: an emoji or loanword takes its slot, removing a later engine copy (`EngineRank` lives on each candidate, so engine indices do not shift). Tail: engine order, unjudged; `last` matches, so `words` works.
+
+## Pruning implausible composites
+
+`prune_implausible` drops composites (2+ words, a trailing `。、？！」』` run not counted: `words_before_punct`) far behind the best Full.
+
+- Always kept: first `PRUNE_KEEP` (3); one-word (`kaku` keeps 32); `Additional`; the hiragana or katakana reading (`append_tail` drops its `Additional` twin; pruning it lost みず).
+- Why not one gap: junk (賈詡にします) and rare real words (較正します) both sit 15 to 22 behind, at equal dictionary values (賈詡, 厚生 -12.1); the swapped word's reading length differs.
+- `is_short_word`: at most `SHORT_RUBY` (2) kana of reading, with a letter, kanji, digit or katakana, not hiragana-only (not ます, 、; katakana so 確認しマス is strict).
+- A swap only if the best Full lacks it at that offset (`short_words`): shared 本 (ほんをこうせいします) is no swap.
+- Judged: `Judged.totals` from `judge::rerank` (engine + log-likelihood). Swap: drop beyond `PRUNE_JUDGE_GAP` (12); no swap: beyond `PRUNE_JUDGE_GAP_LONG` (35).
+- Corrected totals carry `JUDGE_EXTRA`: gap minus 8, competing mostly among themselves (intended).
+- Unjudged (tail, head FirstClause): kept only with no swap, within `PRUNE_VALUE_GAP` (15) of the best Full value.
+- No judge result: engine values and `PRUNE_VALUE_GAP` for all. Scenarios need >= 12 (第10世代, pick 16 of `daijuusedai`).
+- `strip_digit_prefix` (`11` + がつは) subtracts the removed digit word's value so head and tail share a scale; the judge's order is unchanged because every head shifts by the same constant.
+- `本物の審判で_的外れな合成候補は落ち_稀でも実在する語は残る` (test-only `judge::rerank_test_model` / `has_test_model`: real model from `SHIZUKU_JUDGE_DIR` or `resources/judge`, else skip) asserts drops kakunisimasu, gessyo, hachisedai (八畝第, 八畝台; 八畝だ位 never appears) and keeps rare words, `kaku.`, a shared short word, a 、, an English head (`convert_after_english_head`).
+
+Measured (577 typo words, sentences, seed chunks; judge on):
+- Mean length: 21.4 unpruned, 6.8 single gap 12, 8.4 this rule (p95 18, max 30). Golden: 18.5 -> 10.1.
+- With raw: kakunisimasu 27 -> 12, gessyo 26 -> 8, hachisedai 27 -> 11. Dogfood 67, unchanged.
+- Golden top-1 dropped: 20 of 1320 (single gap 12: 26 of 1319).
+- Loose-gap sweep (before shared-word rule): 20 7.3, 25 8.2, 30 8.6, 40 9.2, none 9.8. Farthest real words 21.8 (進級連絡して), 29.6 (本を較正します); hence 35.
+- Typo eval (2118 rows): in-list 115 judged (base 113), 68 unjudged (base 68).
+- `SHIZUKU_SIM_TIMING` (1288 keys): median 7.0 -> 7.3 ms, judge keys 12.4 -> 12.3 ms (noise).
+
+**Known limits**
+- Not done: a 1-kanji 3-kana word as short (京は): average moved 0.1.
+- A FirstClause candidate in the head drops the rest of the reading on commit. Rare on long readings (15 Full slots push it to the tail filter); possible on short ones (cap 5).
+
+## Trailing punctuation
+
+- Ending in `。、？！」』` after kana or ー: nodes starting in that run use `OPEN_N_BEST` (512) instead of `Limits.n_best` (`RustEngine::convert` -> `KkcCore::convert_all_open_tail` -> `Lattice::run(.., open_from)`).
+- Why: at 30 (IME) or 9 paths per node the final mark's nodes kept mostly the same text split differently, dropping the right one; こうえんをきく: 184 whole-reading candidates; with 。: 4.
+- Raised, not removed: each mark has several elements, so `！？！？` would double paths per char.
+- Then `result::process` (`Limits.full`, clause mids). Scores are at least the capped ones; the no-judge top may differ from `convert_all`'s.
+
+## Left context (`Rcid`)
+
+- `convert_all_open_tail(reading, open_from, left)`, `left: Option<Rcid>` = `rcid` of the committed candidate's last `Elem`, kept in `ContextStore`.
+- `Lattice::start_after` replaces only the start `rcid` (lcid, mid stay BOS): head words add `cc(left, lcid)`. 受付 + とう -> 等, not 塔.
+- `RustEngine::convert` passes it to the main and ない (〜なそう) conversions; not when the context ends in ASCII digits.
+- Only for a reading starting the composition. With a head to its left (English, `Literal`, live `pin`), `Composer::convert_mixed` calls `CandidateEngine::convert_after_head` (default `convert`; `RustEngine`: BOS): the committed word is not its neighbour.
+- English head (alphabetic, no `pin`, hiragana next: `english_split` / acronym Mixed): `CandidateEngine::convert_after_english_head` (default `convert_after_head`) starts from `KkcCore::suru_noun_rcid()` (cached top 変更 under ヘンコウ; `None` = BOS): `mergesita` -> mergeした.
+- `RustEngine::committed_tail(revision, index, committed)`: id only if the joined surfaces are a suffix of the commit.
+- Guard: no id unless the commit ends in a word char (`Composer::commit_tail`, `context::ends_with_word`: kana, kanji, katakana, ー, 々). With an id after a mark, 27 to 71 of 1320 golden tops change, with regressions (岐阜 -> 義父).
+- `CommitThenRestart` advances the context first (`Session::handle`, if context may be remembered).
+
+`cargo test --release measure_left_id -- --ignored --nocapture` (golden, IME limits, no judge; reference is one-shot top-1, so self-consistency, not accuracy; boundaries after non-word text skipped):
+- Every boundary after a word char: 687 -> 811 of 871 (127 gained, 3 lost).
+- Clause boundaries only: 349 -> 354 of 384 (8 gained, 3 lost).
+
+## Digits before the reading
+
+- ASCII digits ending the context line (`context::trailing_digits`; not after a space) + kana reading: `RustEngine::convert` converts both, keeps candidates starting with the typed digits (not 十一), strips them: `11` + がつは -> 月は. None left: plain conversion. Judge unchanged.
+- Symbols-only, or text before the run ending in a symbol, kanji, digit or letter (`1。`), converts whole, so `「」` stays paired.
+- `words()` keeps punctuation. 〜なそう variants append each mark's top element (`append_punct`, approximate).
+
+## Typo tolerance (`src/kkc/typo.rs`)
+
+Penalised alternatives in the lattice (azooKey TypoCorrection / Mozc KeyCorrector); the as-typed path stays.
+
+- `Typo::new(rule::ALL)` unless `config.typo_correction` is off (env `SHIZUKU_TYPO=off`, read by `Config`).
+- `Lattice::build` calls `typo::fixes` per start: one trie walk (LOUDS `find_child`), at most one edit.
+- Edits: ジ↔ヂ / ズ↔ヅ (`Voicing`); ッ missing (`TsuIns`) / extra (`TsuDel`); ン missing before non-ア-row (`NIns`); ン + ア行 -> ナ行 (`NVowel`); ウ after オ段 / イ after エ段 (`Long`); doubled vowel (`VowelDup`); missing mid mora (`Omit`); repeated kana (`Dup`); ンン / ッッ (`Collapse`, 0). An insert is skipped if the next char is already it.
+- `Elem::corrected`: dictionary word, `ruby` = typed (so `words()`, live Backspace, `ensure_reading_match` hold), `base` = value - `Typo::penalty` (`Kind::base` + 6 / dict length, +2 for 後置). `Elem.typo` marks it. Cheaper duplicate wins; as-typed always wins.
+- `Typo::allows_len`: short words skip Omit / Dup / VowelDup.
+- `MAX_PER_SENTENCE` (2) per path, counted on each `Reg` (`typos`), so an over-limit path takes no slot.
+- `result::process`: `TYPO_FULL_COUNT` (5) corrected beside `full_count` (corrected 構内 must not push out 来ない). Same text: as-typed kept. Not used by `ensure_reading_match`, `variants::generate`, single-word or `append_tail` extras.
+- `RustEngine::convert_from` splits them off `main` before head / variants / tail and appends them as judge slots: they never displace as-typed ones.
+- Judge: `JUDGE_EXTRA` (8.0) per corrected word; log-likelihood swings more than the penalty (else correct 禁煙 -> 近年).
+- No judge: `demote_corrected` puts them last, except one above every as-typed value (がこう -> 学校); not with a 〜なそう form (`preferred`).
+- Measure: `mise run typo-eval`. Penalties and judge cost are constants.
+
+**Known limits**
+- Dropped: ー insertion (らめん): no fixes, one more changed correct input. `Omit` can supply ー (`konpyutawo` -> コンピュータを).

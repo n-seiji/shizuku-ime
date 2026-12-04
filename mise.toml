@@ -32,7 +32,7 @@ description = "現挙動の固定 (tools/characterization.txt)。リアーキ中
 run = "cargo run --release -- --simulate-file tools/characterization.txt"
 
 [tasks.dev-words]
-description = "resources/dev_words.txt の全語を 1 語ずつ打って Enter し、その語のまま確定されるか確かめる (審判なし。例外は scripts/check-dev-words.sh)"
+description = "resources/dev_words.txt の全語を 1 語ずつ打って Enter し、その語のまま確定されるか (語 + wo は 語 + を か)、打鍵の途中の下線が Enter の確定と同じかを確かめる (審判なし。例外は scripts/check-dev-words.sh)"
 run = "scripts/check-dev-words.sh"
 
 [tasks.wysiwyg]
@@ -57,6 +57,30 @@ env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
 description = "固定の入力 (tools/dogfood/seed.tsv) をライブ変換+審判で打ち、節ごとの追加打鍵数を測って前回の run との差分を出す。結果はリポジトリの外 ($SHIZUKU_DOGFOOD_DIR、既定 ~/.local/share/shizuku-dogfood/)。審判が動いた記録が無ければ何も書かず失敗する。審判のモデルが別の場所にある worktree では SHIZUKU_JUDGE_DIR を渡す (task の env に書くと外から上書きできないので run 行に書いている)"
 depends = ["build"]
 run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/dogfood/run.py tools/dogfood/seed.tsv --judge required --text"
+
+[tasks.typist]
+env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
+description = "自動タイピスト。tools/dogfood/seed.tsv の各文をライブ変換で打ち、下線が目標の続きなら Enter、違えば Space で一覧から選び、無ければ Backspace で消して 1 トークンずつ打ち直し、最後はカタカナ/ひらがな変換、という決まった手順で目標の文になるまで直し、余分な打鍵数 ÷ 最小打鍵数を出す (LLM は使わない)。結果はリポジトリの外 ($SHIZUKU_TYPIST_DIR、既定 ~/.local/share/shizuku-typist/)。ジャッジ無しは `mise run typist -- --judge off`"
+depends = ["build"]
+run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/typist/run.py tools/dogfood/seed.tsv --text"
+
+[tasks.corpus-fetch]
+description = "タイピスト用コーパスの取得。Wikipedia / Wikinews (2022-11 前) / 青空文庫 / 国会会議録 / Tatoeba から人の書いた文を集め (既定の 5 つ。`-- --sources` で fetch.py の ROUND2 も選べる)、$SHIZUKU_TYPIST_DIR/corpus (既定 ~/.local/share/shizuku-typist/corpus、リポジトリの外) に sentences.tsv と MANIFEST.md を書く。応答は全てキャッシュし 1 秒以上空けて取りに行く。次は corpus-verify"
+run = "uv run --script tools/typist/fetch.py --out ${SHIZUKU_TYPIST_DIR:-$HOME/.local/share/shizuku-typist}/corpus"
+
+[tasks.corpus-verify]
+description = "コーパスの読みを Sudachi と fugashi+IPAdic の 2 つで検証し、一致した文だけを dev.tsv / heldout.tsv (文書単位で 50/50) に書く。不一致は unverified.tsv、一致率は VERIFY.md"
+run = "uv run --script tools/typist/verify.py --corpus ${SHIZUKU_TYPIST_DIR:-$HOME/.local/share/shizuku-typist}/corpus"
+
+[tasks.typo-eval]
+description = "打ち間違い補正の評価。tools/typo の語・文から 1 キーの打ち間違いを作り (variants)、正しい入力 (correct, prefixes) と一緒にシミュレータで流す。結果は $SHIZUKU_DOGFOOD_DIR/typo (既定 ~/.local/share/shizuku-dogfood/typo)。前回との比較は TYPO_BASELINE=<dir> (その dir の variants/ correct/ prefixes/ の state.tsv)。審判を付けるには TYPO_JUDGE=--judge"
+depends = ["build"]
+run = [
+  "uv run --script tools/typo/gen.py",
+  "uv run --script tools/typo/run.py ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/variants.tsv --out ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/variants $TYPO_JUDGE ${TYPO_BASELINE:+--baseline $TYPO_BASELINE/variants/state.tsv} --timing ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/variants_sentences.tsv",
+  "uv run --script tools/typo/run.py tools/typo/correct.tsv --out ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/correct $TYPO_JUDGE ${TYPO_BASELINE:+--baseline $TYPO_BASELINE/correct/state.tsv}",
+  "uv run --script tools/typo/run.py tools/typo/prefixes.tsv --prefix --out ${SHIZUKU_DOGFOOD_DIR:-$HOME/.local/share/shizuku-dogfood}/typo/prefixes $TYPO_JUDGE ${TYPO_BASELINE:+--baseline $TYPO_BASELINE/prefixes/state.tsv}",
+]
 
 [tasks.kkc-compare]
 env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }

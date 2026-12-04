@@ -71,6 +71,28 @@ pub struct Entry {
     pub value: f32,
 }
 
+impl Entry {
+    /// 読みが仮名 (ー だけは数えない) で、表記が記号だけの語。かっこ -> `()` `（）`、かける -> `×`、かお -> 顔文字。
+    /// 記号だけとは、英数字を 1 字も含まない語か、顔文字の品詞 (`KAOMOJI_LCID`) の語で仮名・漢字だけでない語 (`(^o^)` `m(_ _)m` `(ノ_ _)ノ` `(^ー^)` `☆彡`。`ノ` のように仮名・漢字だけの語は文字なので対象外)。
+    /// 読みが記号そのもの (`->` `！？`) の語は含まない。IME が変換の語から外し、Space の候補に回す語 (`KkcCore::symbol_words`)。
+    pub fn is_kana_symbol(&self) -> bool {
+        !self.word.is_empty()
+            && self.ruby.chars().any(is_kana_letter)
+            && (!self.word.chars().any(char::is_alphanumeric) || (self.lcid == KAOMOJI_LCID && !self.word.chars().all(is_kana_or_kanji)))
+    }
+}
+
+/// 辞書で顔文字が持つ品詞 id (lcid)。英字入りの顔文字 `(^o^)` は英数字の判定だけでは記号と見分けられないので、これで絞る。
+const KAOMOJI_LCID: u16 = 5;
+
+fn is_kana_letter(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}')
+}
+
+fn is_kana_or_kanji(c: char) -> bool {
+    is_kana_letter(c) || matches!(c, '\u{30FC}' | '\u{3005}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}')
+}
+
 /// ひらがなをカタカナにする (U+3041..=U+3096 に +0x60)。`String.toKatakana()` と同じ。
 pub fn to_katakana(s: &str) -> String {
     s.chars()
@@ -572,5 +594,19 @@ mod tests {
     fn missing_dictionary_is_an_error_not_a_panic() {
         let r = Dictionary::open(Path::new("/nonexistent/shizuku"));
         assert!(matches!(r, Err(DictError::NotFound(_))));
+    }
+
+    fn entry(ruby: &str, word: &str, lcid: u16) -> Entry {
+        Entry { ruby: ruby.into(), word: word.into(), lcid, rcid: 0, mid: 0, value: 0.0 }
+    }
+
+    #[test]
+    fn kana_symbols_are_symbol_only_words_of_a_kana_reading() {
+        for (ruby, word, lcid) in [("カッコ", "()", 1), ("カケル", "×", 1), ("エガオ", "(^o^)", 5), ("カオモジ", "m(_ _)m", 5), ("カオモジ", "(ノ_ _)ノ", 5), ("カオモジ", "(^ー^)", 5), ("カオモジ", "(-人-)", 5), ("エガオ", "😍", 1285), ("カオモジ", "orz", 5)] {
+            assert!(entry(ruby, word, lcid).is_kana_symbol(), "{word}");
+        }
+        for (ruby, word, lcid) in [("カッコ", "括弧", 1), ("カオモジ", "ノ", 5), ("エガオ", "(^o^)", 1), (">", ">", 5), ("ー", "ー", 5), ("カッコ", "", 1)] {
+            assert!(!entry(ruby, word, lcid).is_kana_symbol(), "{word}");
+        }
     }
 }

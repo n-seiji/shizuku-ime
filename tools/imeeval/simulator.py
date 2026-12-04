@@ -26,8 +26,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-log = logging.getLogger("dogfood")
-
 ALLOWED_FLAGS = ("--simulate", "--simulate-file")
 CHECK_PREEDIT = "--check-preedit"
 TIMEOUT_SECONDS = 900
@@ -62,6 +60,8 @@ class SimConfig:
     dictionary: Path
     judge_dir: Path | None  # None when judge == "off"
     judge: str  # "required" | "off"
+    # the logger name and the temp-dir prefix of the tool that runs the simulator
+    name: str = "imeeval"
 
 
 @dataclass(frozen=True)
@@ -71,9 +71,7 @@ class Step:
     committed: str
     judge_ran: bool
     candidates: tuple[str, ...]  # empty unless the step opened a candidate list
-    phase: str = (
-        ""  # as printed: Empty, Composing, Converting { selected: 0, window: false }, ...
-    )
+    phase: str = ""  # as printed: Empty, Composing, Converting { selected: 0, window: false }, ...
 
     @property
     def listed(self) -> bool:
@@ -107,7 +105,9 @@ class BatchRun:
     judge_n: int | None  # the `judge: n=` summary, None when it was not printed
 
 
-def make_config(judge: str, environ: Mapping[str, str], repo_root: Path) -> SimConfig:
+def make_config(
+    judge: str, environ: Mapping[str, str], repo_root: Path, name: str = "imeeval"
+) -> SimConfig:
     """Resolve the binary, dictionary and (when required) judge directory; no fallbacks."""
     if judge not in ("required", "off"):
         raise ValueError(f"judge must be required or off, got {judge!r}")
@@ -137,7 +137,7 @@ def make_config(judge: str, environ: Mapping[str, str], repo_root: Path) -> SimC
             raise SimulatorError(
                 f"judge directory {judge_dir} lacks {', '.join(missing)} (mise run judge-model)"
             )
-    return SimConfig(binary, dictionary, judge_dir, judge)
+    return SimConfig(binary, dictionary, judge_dir, judge, name)
 
 
 def build_env(
@@ -276,8 +276,9 @@ def parse_verbose(stdout: str, keys: str) -> VerboseRun:
     for number, line in enumerate(stdout.splitlines(), 1):
         match = _STEP.match(line)
         if match:
-            marked, committed = parse_rust_string(match["marked"]), parse_rust_string(
-                match["committed"]
+            marked, committed = (
+                parse_rust_string(match["marked"]),
+                parse_rust_string(match["committed"]),
             )
             raw.append(_RawStep(match["phase"], marked, committed))
         elif line.startswith("final: "):
@@ -363,7 +364,7 @@ def simulate_batch(
         raise ValueError(
             "every scenario must be a non-empty single key line without tabs"
         )
-    with tempfile.TemporaryDirectory(prefix="dogfood-") as tmp:
+    with tempfile.TemporaryDirectory(prefix=f"{config.name}-") as tmp:
         path = Path(tmp) / "keys.sim"
         path.write_text("\n".join(key_lines) + "\n", encoding="utf-8")
         proc = _invoke(config, "--simulate-file", str(path), check_preedit, timing)
@@ -382,5 +383,7 @@ def preflight(config: SimConfig) -> int:
         )
     if config.judge == "off" and run.judge_lines > 0:
         raise SimulatorError("the judge ran although judge=off")
-    log.info("preflight: judge=%s, %d judged steps", config.judge, run.judge_lines)
+    logging.getLogger(config.name).info(
+        "preflight: judge=%s, %d judged steps", config.judge, run.judge_lines
+    )
     return run.judge_lines
