@@ -135,3 +135,17 @@ def test_a_difference_in_writing_only_is_a_notation_kind_and_another_word_is_oth
     assert kind("いただきたい", "頂きたい") == "notation"
     assert kind("顕彰", "検証") == "other"
     assert kind("検証", "検証") == "n-a"
+
+
+def test_a_digit_committed_mid_chunk_leaves_no_negative_episode_and_the_costs_still_add_up() -> None:
+    steps = [
+        act("type 0-3", "2Rdai", "Rだい", "2"),
+        act("enter", "<enter>", "", "2R大"),
+    ]
+    costs = episodes.attribute(0, steps, ("2", "R", "ダイ"), (3,), lambda a, b: a == b)
+    assert [c.fix_keys for c in costs] == [0, 0]
+    assert [c.kind for c in costs] == [episodes.NOT_APPLICABLE, episodes.NOT_APPLICABLE]
+    extra = 2  # a sentence that spent two more keys than its baseline
+    costs = episodes.attribute(extra, steps, ("2", "R", "ダイ"), (3,), lambda a, b: a == b)
+    assert sum(c.fix_keys for c in costs) == extra
+    assert all(c.fix_keys >= 0 for c in costs)

@@ -126,6 +126,10 @@ def classify(ep: Episode) -> tuple[str, str, str, str]:
     return "+".join(parts) or "enter", rank, in_list, reachable
 
 
+def _typeless(ep: Episode) -> bool:
+    return ep.last_type == (0, 0)
+
+
 def kind_of(ep: Episode, same_word: SameWord) -> str:
     if not ep.complete or not ep.target or ep.last_output == ep.target:
         return NOT_APPLICABLE
@@ -144,12 +148,21 @@ def attribute(
     """Every episode with its cost; the costs add up to `extra`. The baseline of an episode is
     the keys of its tokens, plus the Enter when it ends where the baseline plan ends a chunk."""
     costs: list[Cost] = []
-    for n, ep in enumerate(episodes_of(steps), 1):
+    eps = episodes_of(steps)
+    for n, ep in enumerate(eps, 1):
         a, b = ep.last_type
-        baseline = sum(key_count(to_keys(t)) for t in tokens[a:b]) + (b in chunk_ends)
+        if _typeless(ep):
+            # the IME committed part of the chunk on its own; this one only commits the rest,
+            # so it carries the Enter that the chunk before it was credited with
+            enter = n > 1 and eps[n - 2].last_type[1] in chunk_ends
+        else:
+            handed_on = n < len(eps) and _typeless(eps[n])
+            enter = b in chunk_ends and not handed_on
+        baseline = sum(key_count(to_keys(t)) for t in tokens[a:b]) + enter
         fix = ep.keys - baseline if ep.complete else 0
         path, rank, in_list, reachable = classify(ep)
-        costs.append(Cost(n, ep, path, rank, in_list, reachable, fix, kind_of(ep, same_word)))
+        kind = kind_of(ep, same_word) if fix else NOT_APPLICABLE
+        costs.append(Cost(n, ep, path, rank, in_list, reachable, fix, kind))
     residual = extra - sum(c.fix_keys for c in costs)
     stuck = [i for i, c in enumerate(costs) if c.path == "stuck"]
     if stuck and residual:

@@ -5,7 +5,7 @@
 # [tool.uv]
 # exclude-newer = "7 days"
 # ///
-"""Downloads human-written Japanese sentences from five registers for the typist.
+"""Downloads human-written Japanese sentences for the typist (five sources by default, more with --sources).
 
     uv run --script tools/typist/fetch.py --out CORPUS_DIR [--seed N] [--per-source 600]
         [--source-cap wikipedia=800]
@@ -120,7 +120,7 @@ SOURCES = (
     ),
     Source(
         "aozora",
-        "www.aozora.gr.jp index CSV, then the Shift_JIS text zips of the works found (about 14) by 10 authors "
+        "www.aozora.gr.jp index CSV, then the Shift_JIS text zips of the works found (16) by 10 authors "
         "(新字新仮名, essays and fiction); ruby, notes, header and footer removed",
         "none needed: works by authors who died decades ago",
         "public domain (the text files are free to use under Aozora Bunko's terms)",

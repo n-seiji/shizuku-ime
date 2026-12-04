@@ -99,3 +99,10 @@ def test_a_comparison_of_a_run_with_itself_has_no_difference_at_all(tmp_path: Pa
     s = summarize(pairs, 200)
     assert (s["score_difference"], s["ci95"], s["extra_delta_sum"]) == (0.0, [0.0, 0.0], 0)
     assert (s["better"], s["worse"]) == (0, 0)
+
+
+def test_resamples_below_one_is_an_argument_error(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exit_info:
+        compare.parse_args(["a", "b", "--resamples", "0"])
+    assert exit_info.value.code == 2
+    assert "resamples" in capsys.readouterr().err

@@ -39,8 +39,25 @@ class BudgetError(FetchError):
     """The request budget is used up: a fetcher keeps what it has and stops."""
 
 
+class SameHostHttpsRedirect(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only within the original host and only over https: the body is cached
+    under the first URL, so it must not come from somewhere else."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[no-untyped-def]
+        before = urllib.parse.urlsplit(req.full_url)
+        after = urllib.parse.urlsplit(newurl)
+        if after.scheme != "https" or after.netloc != before.netloc:
+            raise FetchError(
+                f"redirect from {before.netloc} to {after.scheme}://{after.netloc} refused: {req.full_url}"
+            )
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(SameHostHttpsRedirect)
+
+
 def _open(request: urllib.request.Request) -> bytes:
-    with urllib.request.urlopen(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310  (https only, checked in get)
+    with _OPENER.open(request, timeout=TIMEOUT_SECONDS) as response:  # noqa: S310  (https only, checked in get)
         data = response.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise FetchError(f"response over {MAX_BYTES} bytes: {request.full_url}")

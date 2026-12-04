@@ -65,7 +65,7 @@ depends = ["build"]
 run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/typist/run.py tools/dogfood/seed.tsv --text"
 
 [tasks.corpus-fetch]
-description = "タイピスト用コーパスの取得。Wikipedia / Wikinews (2022-11 前) / 青空文庫 / 国会会議録 / Tatoeba から人の書いた文を集め、$SHIZUKU_TYPIST_DIR/corpus (既定 ~/.local/share/shizuku-typist/corpus、リポジトリの外) に sentences.tsv と MANIFEST.md を書く。応答は全てキャッシュし 1 秒以上空けて取りに行く。次は corpus-verify"
+description = "タイピスト用コーパスの取得。Wikipedia / Wikinews (2022-11 前) / 青空文庫 / 国会会議録 / Tatoeba から人の書いた文を集め (既定の 5 つ。`-- --sources` で fetch.py の ROUND2 も選べる)、$SHIZUKU_TYPIST_DIR/corpus (既定 ~/.local/share/shizuku-typist/corpus、リポジトリの外) に sentences.tsv と MANIFEST.md を書く。応答は全てキャッシュし 1 秒以上空けて取りに行く。次は corpus-verify"
 run = "uv run --script tools/typist/fetch.py --out ${SHIZUKU_TYPIST_DIR:-$HOME/.local/share/shizuku-typist}/corpus"
 
 [tasks.corpus-verify]

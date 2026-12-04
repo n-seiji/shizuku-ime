@@ -11,7 +11,7 @@ extra keys, as a TSV to triage by hand.
     uv run --script tools/typist/failures.py RUN_DIR [--out FILE] [--meta dev.meta.tsv] [--input INPUT.tsv]
 
 One row per episode (the keys from the start of a chunk until its text is committed) that was not
-a plain Enter, of each sentence with extra keys > 0. The corpus text is public, so the text is
+a plain Enter, of each sentence with extra keys > 0. The file stays outside the repo and is never redistributed, so the text is
 written; the file goes to RUN_DIR/failures.tsv by default, outside the repository. Columns:
 
   id, source, sentence_extra, status         the sentence (ids as in sentences.tsv)

@@ -49,7 +49,7 @@ Rule: the underline is what Enter commits.
 `mise run typist`: an automatic typist (`tools/typist/`, no LLM) types each sentence in live conversion and corrects it the way a person would. Score = total extra keys / total minimal keys.
 
 - Details (moves, scoring, corpus tools, comparing runs): `tools/typist/README.md`.
-- Results go to `$SHIZUKU_TYPIST_DIR` (`~/.local/share/shizuku-typist/`), never the repo. Typed text only with `--text`. Corpus text is never committed.
+- Results go to `$SHIZUKU_TYPIST_DIR` (`~/.local/share/shizuku-typist/`), never the repo. Converted text only with `--text`; the typed keys (which spell the reading) are always recorded. Corpus text is never committed.
 - `tools/imeeval/` is the code shared with dogfood (kana, simulator launcher, run store, numeral notation), imported with `tools/` on the path.
 - `SHIZUKU_BIN` points every `imeeval` user at another binary. The launcher drops every other `SHIZUKU_*` variable, so a knob such as `SHIZUKU_TYPO=off` needs a wrapper script that execs the binary.
 

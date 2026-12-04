@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import urllib.error
+import urllib.request
 from pathlib import Path
 
 import pytest
 
-from typist.fetch_http import BudgetError, FetchError, Fetcher
+from typist.fetch_http import BudgetError, FetchError, Fetcher, SameHostHttpsRedirect
 
 
 class Fake:
@@ -103,3 +104,24 @@ def test_a_host_can_have_its_own_delay(tmp_path: Path) -> None:
     f.get("https://slow/a")
     f.get("https://slow/b")
     assert fake.sleeps == [5.0]
+
+
+def redirect(handler: SameHostHttpsRedirect, source: str, target: str) -> object:
+    request = urllib.request.Request(source)
+    return handler.redirect_request(request, None, 302, "Found", {}, target)  # type: ignore[arg-type]
+
+
+def test_a_redirect_to_another_host_is_refused_naming_both_hosts() -> None:
+    with pytest.raises(FetchError, match="a.example.*b.example"):
+        redirect(SameHostHttpsRedirect(), "https://a.example/x", "https://b.example/y")
+
+
+def test_a_redirect_to_plain_http_is_refused() -> None:
+    with pytest.raises(FetchError, match="a.example"):
+        redirect(SameHostHttpsRedirect(), "https://a.example/x", "http://a.example/y")
+
+
+def test_a_redirect_within_the_same_host_over_https_is_followed() -> None:
+    follow = redirect(SameHostHttpsRedirect(), "https://a.example/x", "https://a.example/y")
+    assert isinstance(follow, urllib.request.Request)
+    assert follow.full_url == "https://a.example/y"

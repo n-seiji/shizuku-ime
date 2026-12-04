@@ -63,7 +63,7 @@ def test_aozora_text_zip_is_decoded_from_shift_jis() -> None:
 
 
 def test_kokkai_speech_loses_the_speaker_prefix_and_remarks() -> None:
-    speech = "○中井委員長　これより会議を開きます。（拍手）\r\n　次に議題に入ります。"
+    speech = "○山田委員長　これより会議を開きます。（拍手）\r\n　次に議題に入ります。"
     assert src_kokkai.clean_speech(speech) == [
         "これより会議を開きます。",
         "次に議題に入ります。",
@@ -132,6 +132,14 @@ def test_aozora_genre_takes_the_class_a_few_works_per_author_and_nothing_revised
     assert {w["作品ID"] for w in got} - {"1", "2", "3"} == set()  # no child, no essay, no late revision, no round-1 author
     kids = src_aozora.Genre("aozora-children", ("K",), 10, 2)
     assert [w["作品ID"] for w in src_aozora.choose_genre_works(index, 0, kids)] == ["4"]
+
+
+def test_a_work_with_two_genre_classes_belongs_to_the_genre_of_its_first_class_only() -> None:
+    index = [genre_work("1", "甲", "NDC 913 914"), genre_work("2", "乙", "NDC 914 913")]
+    novel = src_aozora.Genre("aozora-novel", ("913",), 10, 2)
+    essay = src_aozora.Genre("aozora-essay", ("914", "915"), 10, 2)
+    assert [w["作品ID"] for w in src_aozora.choose_genre_works(index, 0, novel)] == ["1"]
+    assert [w["作品ID"] for w in src_aozora.choose_genre_works(index, 0, essay)] == ["2"]
 
 
 def test_egov_list_keeps_recent_unrepealed_acts_in_force_before_the_cutoff() -> None:

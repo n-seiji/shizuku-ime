@@ -269,12 +269,19 @@ def render(summary: Mapping[str, object], pairs: Sequence[Pair], text: bool) -> 
     return "\n".join(lines)
 
 
+def _positive_int(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError(f"must be at least 1, got {value}")
+    return value
+
+
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("base", help="baseline run directory")
     ap.add_argument("cand", help="candidate run directory")
     ap.add_argument("--meta", help="the sidecar of the input (id -> source, doc)")
-    ap.add_argument("--resamples", type=int, default=5000)
+    ap.add_argument("--resamples", type=_positive_int, default=5000)
     ap.add_argument("--json", action="store_true", help="print JSON instead of text")
     ap.add_argument("--text", action="store_true", help="show sentence text (runs made with --text)")
     return ap.parse_args(argv)

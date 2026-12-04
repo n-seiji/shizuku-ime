@@ -147,8 +147,10 @@ def ndc_classes(field: str) -> list[str]:
 
 
 def _in_genre(classes: Sequence[str], genre: Genre) -> bool:
-    """A class matches by prefix; a children's book (class K...) is never in a grown-ups' genre."""
-    if not any(c.startswith(genre.ndc) for c in classes):
+    """Only the first listed class counts, so a work with several classes belongs to one genre
+    whatever the call order. A class matches by prefix; a children's book (class K...) is never
+    in a grown-ups' genre."""
+    if not classes or not classes[0].startswith(genre.ndc):
         return False
     return genre.ndc[0].startswith("K") or not any(c.startswith("K") for c in classes)
 

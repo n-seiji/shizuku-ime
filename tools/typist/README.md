@@ -2,7 +2,7 @@
 
 An automatic typist, with no LLM, that types sentences into Shizuku in live conversion and corrects them the way a person would. It measures how many extra keys a person needs beyond typing the romaji.
 
-Everything runs through `--simulate`. Results and corpus text go to `$SHIZUKU_TYPIST_DIR` (default `~/.local/share/shizuku-typist/`), never into the repo. Typed text is written only with `--text`.
+Everything runs through `--simulate`. Results and corpus text go to `$SHIZUKU_TYPIST_DIR` (default `~/.local/share/shizuku-typist/`), never into the repo. The converted text (underline, golds, committed text, candidates) is written only with `--text`; the typed keys are always recorded, and they spell the reading.
 
 ## Run
 
@@ -60,7 +60,7 @@ Its rows carry the aspect `unverified-reading` (`inputs.UNVERIFIED_ASPECT`), and
 
 The corpus text is never committed. Each source's licence is recorded per sentence and in `MANIFEST.md`; several sources do not allow redistribution, so the fetched text stays on the machine that fetched it.
 
-`fetch.py` collects sentences people wrote before 2022-11 and writes `corpus/sentences.tsv` and `MANIFEST.md`. The sources are the `src_*.py` files, and `MANIFEST.md` names any source it could not use.
+`fetch.py` collects sentences people wrote before 2022-11 and writes `corpus/sentences.tsv` and `MANIFEST.md`. The default sources are Wikipedia, Wikinews, Aozora Bunko, Kokkai speeches and Tatoeba (`ROUND1`); `--sources` adds the others in `fetch.py` (`ROUND2`: more wiki projects, Aozora by genre, e-Gov law, the livedoor news corpus, Pro Git). `MANIFEST.md` names any source it could not use.
 
 - User-Agent `typist-eval/0.1`, no personal details.
 - At least 1 s between requests; the wait grows when a server answers 429.
