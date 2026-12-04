@@ -64,6 +64,14 @@ description = "自動タイピスト。tools/dogfood/seed.tsv の各文をライ
 depends = ["build"]
 run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/typist/run.py tools/dogfood/seed.tsv --text"
 
+[tasks.corpus-fetch]
+description = "タイピスト用コーパスの取得。Wikipedia / Wikinews (2022-11 前) / 青空文庫 / 国会会議録 / Tatoeba から人の書いた文を集め、$SHIZUKU_TYPIST_DIR/corpus (既定 ~/.local/share/shizuku-typist/corpus、リポジトリの外) に sentences.tsv と MANIFEST.md を書く。応答は全てキャッシュし 1 秒以上空けて取りに行く。次は corpus-verify"
+run = "uv run --script tools/typist/fetch.py --out ${SHIZUKU_TYPIST_DIR:-$HOME/.local/share/shizuku-typist}/corpus"
+
+[tasks.corpus-verify]
+description = "コーパスの読みを Sudachi と fugashi+IPAdic の 2 つで検証し、一致した文だけを dev.tsv / heldout.tsv (文書単位で 50/50) に書く。不一致は unverified.tsv、一致率は VERIFY.md"
+run = "uv run --script tools/typist/verify.py --corpus ${SHIZUKU_TYPIST_DIR:-$HOME/.local/share/shizuku-typist}/corpus"
+
 [tasks.typo-eval]
 description = "打ち間違い補正の評価。tools/typo の語・文から 1 キーの打ち間違いを作り (variants)、正しい入力 (correct, prefixes) と一緒にシミュレータで流す。結果は $SHIZUKU_DOGFOOD_DIR/typo (既定 ~/.local/share/shizuku-dogfood/typo)。前回との比較は TYPO_BASELINE=<dir> (その dir の variants/ correct/ prefixes/ の state.tsv)。審判を付けるには TYPO_JUDGE=--judge"
 depends = ["build"]

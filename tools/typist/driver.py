@@ -37,6 +37,7 @@ class Action:
     phase: str  # the phase after the keys, as its bare name
     marked: str
     committed: str
+    candidates: tuple[str, ...] = ()  # the list the keys opened, empty otherwise
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,7 @@ def type_sentence(task: Task, simulate: Simulate, cap: int | None = None) -> Typ
                 screen.phase,
                 screen.marked,
                 screen.committed,
+                screen.candidates,
             )
         )
 

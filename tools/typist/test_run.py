@@ -111,3 +111,27 @@ def test_unverified_readings_are_counted_apart(
         "1",
         "0.0000",
     )
+
+
+def test_the_summary_records_the_input_path_and_actions_have_a_candidates_column(
+    fake: SimpleNamespace,
+) -> None:
+    path = write_input(fake.tmp)
+    run.main([path, "--text"])
+    run_dir = only_run(fake)
+    assert runstore.read_summary(run_dir / "summary.tsv")["input_path"] == str(Path(path).resolve())
+    assert "candidates" in runstore.read_table(run_dir / "actions.tsv")[0]
+
+
+@pytest.fixture(autouse=True)
+def plain_same_word(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run, "sudachi_same_word", lambda: lambda a, b: a == b)
+
+
+def test_notation_extra_is_recorded_per_sentence_and_in_the_summary(fake: SimpleNamespace) -> None:
+    run.main([write_input(fake.tmp, "日常\t基本\tchunk\t1\tabxd\tab|cd\n")])
+    run_dir = only_run(fake)
+    (row,) = runstore.read_table(run_dir / "sentences.tsv")
+    summary = runstore.read_summary(run_dir / "summary.tsv")
+    assert row["notation_extra"] == "0"
+    assert int(summary["notation_extra"]) + int(summary["other_extra"]) == int(summary["extra_keys"])

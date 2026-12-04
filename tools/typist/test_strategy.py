@@ -211,3 +211,29 @@ def test_an_ascii_underline_that_is_not_the_target_skips_the_list() -> None:
     task = make_task(("Rustで書く",), ("Rust", "デ", "カク"), 0)
     out = decision(task, Memory(typed=2), composing("Rustde"))
     assert (out.keys, out.label) == ("<bs>", "clear")
+
+
+def test_a_candidate_that_uses_up_the_reading_but_not_the_target_is_refused() -> None:
+    # 通る typed as トオル|ル...: the candidate 通 would leave る in the target with no reading
+    task = make_task(("谷を通る時",), ("タニ", "ヲ", "トオ", "ル", "トキ"), 0)
+    assert accepts(task, "谷を通", False, 3)  # ル is still to be typed
+    assert not accepts(task, "谷を通", False, 4)  # ル was typed with it and has been used up
+    full = make_task(("思い出す",), ("オモ", "イ", "ダス"), 0)
+    assert not accepts(full, "思", False, 2)  # オモ + イ typed together, い has no reading left
+    assert accepts(full, "思い", False, 2)
+    assert accepts(full, "思", False, 1)  # イ is still to be typed
+
+
+def test_the_first_matching_candidate_must_also_fit_the_rest_of_the_reading() -> None:
+    task = make_task(("組み合わせ",), ("クミ", "アワセ"), 0)
+    memory = Memory(pos=0, typed=2, listed=True)
+    out = decide(task, memory, listed(("組", "組み合わせ")))
+    assert isinstance(out, Decision) and out.label == "pick 2"
+
+
+def test_a_digit_the_ime_commits_by_itself_takes_only_its_own_token() -> None:
+    task = make_task(("2R大",), ("2", "R", "ダイ"), 0)
+    memory = Memory(pos=0, typed=3)
+    out = decide(task, memory, Screen("Literal", "Rdai", "2"))
+    assert isinstance(out, Decision)
+    assert out.memory.pos == 1 and out.memory.typed == 2

@@ -174,3 +174,11 @@ def test_type_all_keeps_the_order_of_the_tasks() -> None:
     results = type_all(tasks, EASY, 2, lambda done, total: progress.append(done))
     assert [r.keys for r in results] == ["ame<enter>", "kyouha<enter>"]
     assert progress == [1, 2]
+
+
+def test_the_list_a_space_opened_is_kept_on_that_action() -> None:
+    ime = FakeIme({"ame": ("飴", ("飴", "雨", "天"))})
+    typing = type_sentence(task(("雨",), ("アメ",), (1,)), ime)
+    listed = [a for a in typing.actions if a.label == "list"]
+    assert [a.candidates for a in listed] == [("飴", "雨", "天")]
+    assert all(a.candidates == () for a in typing.actions if a.label != "list")

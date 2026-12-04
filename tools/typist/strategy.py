@@ -12,6 +12,9 @@ keys pressed so far, and returns the next keys (or a `Stop`). The moves, live co
     2 and 3 for each token;
  5. a single token with no candidate: F7 (katakana) or F6 (hiragana) when that is the target.
 
+A candidate is taken only if the text also leaves a rest of the target that the tokens not yet read
+can spell (`accepts(..., end)`): one that ends before the reading does is refused.
+
 "Continues the target" is a prefix test: committed + text must be the start of a gold sentence
 (the whole gold for the last chunk), numerals written either way. The simulator does not say which reading a candidate
 covers, so nothing is cut out of a candidate. Progress is the growth of `committed`: when it
@@ -103,10 +106,39 @@ def chunk_ends(tokens: tuple[str, ...], seed: int) -> tuple[int, ...]:
     return tuple(ends)
 
 
-def accepts(task: Task, text: str, final: bool) -> bool:
+def accepts(task: Task, text: str, final: bool, end: int | None = None) -> bool:
     """Whether `text` (committed + a candidate) continues a gold; a final chunk must complete it.
-    Numerals may be written either way (十時 / 10時), as in the dogfood score."""
-    return any(_continues(g, text, final) for g in task.golds)
+    Numerals may be written either way (十時 / 10時), as in the dogfood score.
+
+    With `end` (the number of tokens the text would have consumed) a non-final text must also
+    leave a rest of the gold that the unread tokens can spell: a candidate that ends before the
+    reading does (思 for オモイ, 組 for クミ, 通 for トオル) leaves kana the reading no longer
+    has, and is refused."""
+    if final or end is None:
+        return any(_continues(g, text, final) for g in task.golds)
+    rest = hira("".join(task.tokens[end:]))
+    return any(
+        _continues(g, text, False) and _rest_fits(_remainders(g, text), rest)
+        for g in task.golds
+    )
+
+
+def _remainders(gold: str, text: str) -> list[str]:
+    if gold.startswith(text):
+        return [gold[len(text) :]]
+    return [gold[n:] for n in range(1, len(gold)) if is_equivalent(text, gold[:n])]
+
+
+def _kana_lead(text: str) -> str:
+    """The run of kana at the start of `text`, as hiragana."""
+    n = 0
+    while n < len(text) and ("ぁ" <= text[n] <= "ヿ"):
+        n += 1
+    return hira(text[:n])
+
+
+def _rest_fits(remainders: list[str], rest: str) -> bool:
+    return any(rest.startswith(_kana_lead(r)) for r in remainders)
 
 
 def _continues(gold: str, text: str, final: bool) -> bool:
@@ -130,10 +162,26 @@ def _baseline_end(task: Task, pos: int) -> int:
     return min(e for e in task.chunk_ends if e > pos)
 
 
-def _settle(memory: Memory, screen: Screen) -> Memory:
-    """Committed text that grew means the open chunk is done."""
+def _settle(task: Task, memory: Memory, screen: Screen) -> Memory:
+    """Committed text that grew means the open chunk is done, unless the composition is still
+    open: then a digit the IME committed by itself (`2` of `2R`) took its token with it and the
+    rest of the chunk is still being typed."""
     if len(screen.committed) == memory.seen:
         return memory
+    delta = screen.committed[memory.seen :]
+    if screen.phase != "Empty":
+        done = 0
+        for token in task.tokens[memory.pos : memory.pos + memory.typed]:
+            if not (token.isdigit() and delta.startswith(token)):
+                break
+            delta, done = delta[len(token) :], done + 1
+        if done and not delta:
+            return replace(
+                memory,
+                pos=memory.pos + done,
+                typed=memory.typed - done,
+                seen=len(screen.committed),
+            )
     return replace(
         memory,
         pos=memory.pos + memory.typed,
@@ -169,19 +217,19 @@ def _begin(task: Task, memory: Memory) -> Decision:
 
 
 def _fallback(
-    task: Task, memory: Memory, screen: Screen, final: bool
+    task: Task, memory: Memory, screen: Screen, final: bool, end: int
 ) -> Decision | Stop:
     if memory.typed > 1:
         return Decision("<bs>", "clear", replace(memory, clearing=True, listed=False))
     token = task.tokens[memory.pos]
     for key, text in (("<F7>", token), ("<F6>", hira(token))):
-        if accepts(task, screen.committed + text, final):
+        if accepts(task, screen.committed + text, final, end):
             return Decision(key + "<enter>", "kana " + key[1:-1], memory)
     return Stop("unreachable:no candidate or kana form", memory)
 
 
 def decide(task: Task, memory: Memory, screen: Screen) -> Decision | Stop:
-    memory = _settle(memory, screen)
+    memory = _settle(task, memory, screen)
     if not _compatible(task, screen.committed):
         return Stop("unreachable:committed text left the target", memory)
     if memory.pos == len(task.tokens):
@@ -199,16 +247,17 @@ def decide(task: Task, memory: Memory, screen: Screen) -> Decision | Stop:
         return _begin(task, retry)
     if screen.phase == "Empty":
         return Stop("unreachable:composition vanished", memory)
-    final = memory.pos + memory.typed == len(task.tokens)
+    end = memory.pos + memory.typed
+    final = end == len(task.tokens)
     if not memory.listed:
-        if accepts(task, screen.committed + screen.marked, final):
+        if accepts(task, screen.committed + screen.marked, final, end):
             return Decision("<enter>", "enter", memory)
         if (
             screen.marked and screen.marked.isascii()
         ):  # Space would commit English as typed, with no list
-            return _fallback(task, memory, screen, final)
+            return _fallback(task, memory, screen, final, end)
         return Decision("<space>", "list", replace(memory, listed=True))
     for rank, candidate in enumerate(screen.candidates, 1):
-        if accepts(task, screen.committed + candidate, final):
+        if accepts(task, screen.committed + candidate, final, end):
             return Decision(pick_keys(rank), f"pick {rank}", memory)
-    return _fallback(task, memory, screen, final)
+    return _fallback(task, memory, screen, final, end)

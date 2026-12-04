@@ -1,7 +1,9 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.11"
-# dependencies = []
+# dependencies = ["SudachiPy", "sudachidict_core"]
+# [tool.uv]
+# exclude-newer = "7 days"
 # ///
 """An automatic typist: types each target sentence through Shizuku's real key path (the headless
 simulator, live conversion), corrects with fixed human-like moves until the committed text is the
@@ -17,7 +19,8 @@ The moves are in strategy.py, the score in scoring.py. Environment: SHIZUKU_DICT
 SHIZUKU_TYPIST_DIR (default ~/.local/share/shizuku-typist) receives runs/<commit>-<NNN>/:
 
   summary.tsv    totals and what was run
-  actions.tsv    one row per decision: sentence, step, move, keys pressed, phase after it
+  actions.tsv    one row per decision: sentence, step, move, keys pressed, phase after it (with
+                 --text also the underline, the committed text and the candidate list it opened)
   sentences.tsv  one row per sentence: status, keys, score (written last: a run is complete once
                  it exists)
 
@@ -52,13 +55,14 @@ from imeeval.simulator import (
 from typist.driver import Typing, type_all
 from typist.inputs import UNVERIFIED_ASPECT, InputError, SentenceInput, parse_input
 from typist.scoring import Score, Totals, score_sentence, totals
-from typist.strategy import Task, make_task
+from typist.episodes import Step, attribute, kind_totals
+from typist.kinds import sudachi_same_word
+from typist.strategy import Task
+from typist.tasks import task_for
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_INPUT = REPO_ROOT / "tools" / "dogfood" / "seed.tsv"
 SOURCE_PATHS = ("src", "resources", "dictionary", "Cargo.toml", "Cargo.lock")
-SEED_STRIDE = 1000
-SEED_OFFSET_STRIDE = 1_000_003
 log = logging.getLogger("typist")
 
 
@@ -71,13 +75,24 @@ def ensure_outside_repo(path: Path) -> None:
         raise OSError(f"SHIZUKU_TYPIST_DIR must be outside the repository, got {path}")
 
 
-def task_for(sentence: SentenceInput, seed_offset: int) -> Task:
-    seed = (
-        sentence.seed * SEED_STRIDE
-        + sentence.sentence
-        + seed_offset * SEED_OFFSET_STRIDE
-    )
-    return make_task(sentence.golds, sentence.tokens, seed)
+def notation_extras(
+    tasks: list[Task], typings: list[Typing], scores: list[Score]
+) -> list[int]:
+    """Per sentence, the extra keys spent on a chunk whose first output was the right word written
+    differently (episodes.py); the rest of its extra keys is `other`."""
+    same_word = sudachi_same_word() if any(sc.extra for sc in scores) else None
+    out = []
+    for task, typing, score in zip(tasks, typings, scores):
+        if not score.extra or same_word is None:
+            out.append(0)
+            continue
+        steps = [
+            Step(a.label, a.keys, a.marked, a.committed, a.candidates)
+            for a in typing.actions
+        ]
+        costs = attribute(score.extra, steps, task.tokens, task.chunk_ends, same_word)
+        out.append(kind_totals(costs)[0])
+    return out
 
 
 def split_by_reading(
@@ -136,6 +151,7 @@ def write_run(
     sentences: list[SentenceInput],
     typings: list[Typing],
     scores: list[Score],
+    notation: list[int],
     show_text: bool,
 ) -> None:
     runstore.write_summary(run_dir / "summary.tsv", items)
@@ -148,13 +164,14 @@ def write_run(
             a.phase,
             a.marked if show_text else "",
             a.committed if show_text else "",
+            "|".join(a.candidates) if show_text else "",
         )
         for s, t in zip(sentences, typings)
         for a in t.actions
     ]
     runstore.write_table(
         run_dir / "actions.tsv",
-        ("id", "n", "move", "keys", "phase", "marked", "committed"),
+        ("id", "n", "move", "keys", "phase", "marked", "committed", "candidates"),
         actions,
     )
     rows = [
@@ -170,8 +187,9 @@ def write_run(
             t.keys,
             "|".join(s.golds) if show_text else "",
             t.committed if show_text else "",
+            nx,
         )
-        for s, t, sc in zip(sentences, typings, scores)
+        for s, t, sc, nx in zip(sentences, typings, scores, notation)
     ]
     runstore.write_table(
         run_dir / "sentences.tsv",
@@ -187,6 +205,7 @@ def write_run(
             "keys",
             "want",
             "got",
+            "notation_extra",
         ),
         rows,
     )
@@ -200,6 +219,7 @@ def summary_items(
     commit: str,
     dirty: bool,
     seconds: float,
+    notation: int,
 ) -> list[tuple[str, str]]:
     unverified, rest = split
     built = datetime.fromtimestamp(config.binary.stat().st_mtime, UTC)
@@ -209,6 +229,7 @@ def summary_items(
         ("binary", str(config.binary)),
         ("binary_built", built.isoformat(timespec="seconds")),
         ("input", Path(args.input).name),
+        ("input_path", str(Path(args.input).resolve())),
         ("judge", config.judge),
         ("seed", str(args.seed)),
         ("sentences", str(total.sentences)),
@@ -221,6 +242,8 @@ def summary_items(
         ("verified_score", f"{rest.ratio:.4f}"),
         ("minimal_keys", str(total.minimal)),
         ("extra_keys", str(total.extra)),
+        ("notation_extra", str(notation)),
+        ("other_extra", str(total.extra - notation)),
         ("score", f"{total.ratio:.4f}"),
         ("seconds", f"{seconds:.1f}"),
         ("finished_at", datetime.now(UTC).isoformat(timespec="seconds")),
@@ -235,6 +258,7 @@ def report_lines(
     sentences: list[SentenceInput],
     typings: list[Typing],
     scores: list[Score],
+    notation: int,
     show: int,
     show_text: bool,
 ) -> list[str]:
@@ -242,6 +266,7 @@ def report_lines(
         f"run: {run_dir}",
         f"sentences {total.sentences}  done {total.done}  gave_up {total.gave_up}  unreachable {total.unreachable}",
         f"extra keys {total.extra} / minimal keys {total.minimal} = {total.ratio:.4f}",
+        f"extra keys on notation (the right word written differently) {notation}, on the rest {total.extra - notation}",
         f"time {seconds:.1f}s",
     ]
     unverified, rest = split
@@ -280,12 +305,15 @@ def execute(args: argparse.Namespace, sentences: list[SentenceInput]) -> None:
     )
     seconds = time.monotonic() - started
     scores = [score_sentence(task, typing) for task, typing in zip(tasks, typings)]
+    notation = notation_extras(tasks, typings, scores)
     total = totals(scores)
     split = split_by_reading(sentences, scores)
     commit, dirty = git_state(REPO_ROOT)
     run_dir = runstore.create_run_dir(runs_dir, commit)
-    items = summary_items(config, args, total, split, commit, dirty, seconds)
-    write_run(run_dir, items, sentences, typings, scores, args.text)
+    items = summary_items(
+        config, args, total, split, commit, dirty, seconds, sum(notation)
+    )
+    write_run(run_dir, items, sentences, typings, scores, notation, args.text)
     print(
         "\n".join(
             report_lines(
@@ -296,6 +324,7 @@ def execute(args: argparse.Namespace, sentences: list[SentenceInput]) -> None:
                 sentences,
                 typings,
                 scores,
+                sum(notation),
                 args.show,
                 args.text,
             )
