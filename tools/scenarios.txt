@@ -1275,3 +1275,65 @@ kyou5km<enter>	きょう5km
 kyouha60fps<enter>	きょうは60fps
 <live>kyouhakm<enter>	kyouhakm
 kyouhakm<enter>	kyouhakm
+
+# 略語のあとの - は長音 ー として読み、続きが辞書の名詞 (ユーザー, サーバー, パラメータ。見出しが 3 かな以上) になるときだけ分ける。live は読みが 2 かな以下 (長音は数えない) ならひらがなのまま (Space で変換)。先頭の -、英語のハイフン語、範囲 (2-5) は今までどおり。
+PCyu-za-<space><enter>	PCユーザー
+<live>PCyu-za-ni<enter>	PCユーザーに
+APIsa-ba-ni<space><enter>	APIサーバーに
+<live>APIsa-ba-ni<enter>	APIサーバーに
+DBsa-ba-<space><enter>	DBサーバー
+<live>URLparame-ta<enter>	URLパラメータ
+URLde-ta<space><enter>	URLデータ
+PCyu-za-<enter>	PCゆーざー
+PCyu-za-<bs><enter>	PCゆーざ
+URL-<enter>	URL-
+URL-encoded<enter>	URL-encoded
+APIfirst-class<enter>	APIfirst-class
+PCpre-commit<enter>	PCpre-commit
+URLno2-5<enter>	URLの2-5
+URLmo-<enter>	URLもー
+devsa-ba-<enter>	devsa-ばー
+# や は略語のあとだけ助詞にする。続きが英単語 (USAyard) や小文字の英語のあと (playa) は分けない。
+URLyaAPI<enter>	URLやAPI
+<live>URLyaAPI<enter>	URLやAPI
+CMOSyaCCD<enter>	CMOSやCCD
+URLyaAPIwo<enter>	URLやAPIを
+PCyaMac<enter>	PCやMac
+USAyard<enter>	USAyard
+USAyardni<enter>	USAyardni
+playa<enter>	playa
+papaya<enter>	papaya
+# 助詞のあとに - が続く打ち方 (略語 + 助詞 + ーの語) は、Backspace でも -のない打鍵と同じに、かなのまま 1 文字ずつ消える (打鍵から判定し直さない。っ も消えない)。
+APInosa-ba-gakitte<bs><bs><enter>	APIのさーばーがき
+<live>APInosa-ba-gakitte<bs><bs><enter>	APIのさーばーがき
+APInosa-ba-wokatta<bs><bs><bs><enter>	APIのさーばーを
+<live>URLnosa-ba-wokitta<bs><bs><enter>	URLのさーばーをき
+<live>URLmo-ikkai<bs><bs><enter>	URLもーいっ
+<live>PCha-ikkai<bs><bs><enter>	PCはーいっ
+<live>PCha-ikkai<bs><enter>	PCはーいっか
+<live>PCnome-ruwokatta<bs><enter>	PCのめーるをかっ
+APIde-tawomotte<bs><enter>	APIでーたをもっ
+# ーの語を分けたあとの Backspace は、打鍵から判定し直す (サーバー + が + 多い)。
+PCyu-za-gaooi<bs><bs><enter>	PCゆーざーがお
+# 英語のハイフン語 (re-do, game-changer) は、略語のあとでも打鍵のまま (辞書にない英語 (re-run) は分ける既知の限界)。
+APIre-do<enter>	APIre-do
+<live>APIre-dowo<enter>	APIre-dowo
+PCgame-<enter>	PCgame-
+<live>PCgame-changer<enter>	PCgame-changer
+# 略語 + 名詞 + ーの語 (環境 + ユーザー) の組み替えは、-のあとの続きの打鍵でも、打鍵から判定し直す。かなのあとに打鍵が残らない (かな + 英字の混在にならない)。
+<live>DBkankyouyu-za-wotukuru<enter>	DB環境ユーザーを作る
+<live>PCkankyouyu-za-gaooi<enter>	PC環境ユーザーが多い
+<live>PCsetteipa-tu<enter>	PC設定パーツ
+<live>OSkinoupe-ji<enter>	OS機能ページ
+<live>APIkanrite-buru<enter>	API管理テーブル
+PCkankyoupa-ti-ga<enter>	PCかんきょうぱーちーが
+kyouhaAIooisa-ba-<enter>	きょうはAIおおいさーばー
+AWSkankyoupa-tisyon<enter>	AWSkankyoupa-tisyon
+# 組み替えたあとの Backspace も、打鍵から判定し直す (組み替えを作ったのが略語の規則なので)。
+<live>APIsa-ba-kitte<bs><bs>ki<enter>	APIsa-ba-kitki
+DByu-za-kara<bs>to<enter>	DByu-za-karto
+kyouhaURLsa-ba-kiwo<bs>sa-ba-<enter>	きょうはURLsa-ba-kiwsa-ba-
+# 複数かなの末尾 (しゅ / きょう / ひょ) を Backspace で消して打ち直しても、かなのあとに英字が残らない。
+DBsa-ba-wohensyu<bs>uusuru<enter>	DBさーばーをへんしゅうする
+APIyu-za-gakyo<bs>ou<enter>	APIゆーざーがきょう
+<live>DBsa-ba-hyo<bs>ouji<space><enter>	DBサーバー表示

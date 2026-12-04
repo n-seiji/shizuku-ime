@@ -76,6 +76,24 @@ fn convert(raw: &str, finished: bool) -> (Vec<(String, String)>, String) {
     (units, conv.buffer().to_string())
 }
 
+/// `convert` に `-` (長音 ー) を足したもの。`-` の手前の未確定のローマ字は、かなにしきれなければ (k-) ascii のまま残る。
+fn convert_with_hyphen(raw: &str, finished: bool) -> (Vec<(String, String)>, String) {
+    let mut units = Vec::new();
+    let mut parts = raw.split('-').peekable();
+    let mut pending = String::new();
+    while let Some(part) = parts.next() {
+        let last = parts.peek().is_none();
+        let (mut chunk, rest) = convert(part, finished || !last);
+        units.append(&mut chunk);
+        if last {
+            pending = rest;
+        } else {
+            units.push(("-".to_string(), "ー".to_string()));
+        }
+    }
+    (units, pending)
+}
+
 fn has_ascii(units: &[(String, String)]) -> bool {
     units.iter().any(|(_, kana)| kana.chars().any(|c| c.is_ascii_alphabetic()))
 }
@@ -379,32 +397,47 @@ pub fn split_acronym(
     is_english_prefix: impl Fn(&str) -> bool,
     is_english_with_particle: impl Fn(&str) -> bool,
 ) -> Option<Split> {
-    if !is_acronym(head) || tail_raw.is_empty() || !tail_raw.bytes().all(|b| b.is_ascii_lowercase()) {
+    if !is_acronym(head) || tail_raw.is_empty() || !tail_raw.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
         return None;
     }
-    let (mut tail, mut pending) = convert(tail_raw, false);
+    // `-` は長音として読み、続きが辞書の名詞のときだけ分ける (PCyu-za- → PCユーザー)。続きの先頭の `-` (URL-encoded)、`-` の連続 (--) は分けない。
+    let hyphen = tail_raw.contains('-');
+    if hyphen && (tail_raw.starts_with('-') || tail_raw.contains("--")) {
+        return None;
+    }
+    let (mut tail, mut pending) = convert_with_hyphen(tail_raw, false);
     if pending == "n" {
         // 末尾の n だけは、確定で ん になる (小文字の英語分割と同じ)。
-        (tail, pending) = convert(tail_raw, true);
+        (tail, pending) = convert_with_hyphen(tail_raw, true);
     }
     if has_ascii(&tail) {
         return None;
     }
-    let mut prefix = String::new();
-    let starts_with_tail = tail.iter().any(|(_, kana)| {
-        prefix.push_str(kana);
-        TAILS.contains(&prefix.as_str())
-    });
+    // や は略語のあとの助詞だけに足す (小文字の英単語のあとでは playa, papaya のような語と紛れる)。
+    let starts_with_tail = starts_with_particle(&tail) || tail.first().is_some_and(|(_, kana)| kana == "や");
     // 助詞で始まらなくても、続きが辞書の名詞 (3 かな以上の見出し) で始まるなら分ける (PRsakusei → PR作成)。開発用語の頭の名詞 (devkankyou) と同じ規則。
     // 末尾の未確定の n は ん として判定する (`split` と同じ)。
-    if !starts_with_tail {
-        let settled = if pending == "n" { convert(tail_raw, true).0 } else { tail.clone() };
+    // `-` を含む続きは、助詞で始まっていても名詞として読めるときだけ分ける (de-ta は データ、でー ではない)。
+    if !starts_with_tail || hyphen {
+        let settled = if pending == "n" { convert_with_hyphen(tail_raw, true).0 } else { tail.clone() };
         if !starts_with_noun(&settled, NOUN_MIN_KANA, &is_japanese_reading, &is_english_keys) {
             return None;
         }
         // 続きが英単語の綴りの途中 (URLencode の encode は encoder の途中、config は configure の途中) なら、名詞と助詞に読めても切らない。
         // 続きが「英単語 + 助詞」に分けられるとき (URLsessionwo) も切らない: 略語のあとの英単語は、打鍵のままにする。
         if looks_english(tail_raw, &is_english_prefix) || is_english_with_particle(tail_raw) {
+            return None;
+        }
+    }
+    // `-` を打った続きが英語のハイフン語 (re-do, re-run, game-changer) なら、読みが名詞になっても切らない。
+    // `-` を除いた打鍵が英単語 (または英単語 + 助詞)、または最初の `-` までが 4 文字以上の英単語のとき。短い語 (me, no, so) は、me-ru (メール) のような読みと紛れるので見ない。
+    if hyphen {
+        let joined: String = tail_raw.split('-').collect();
+        let first = tail_raw.split('-').next().unwrap_or_default();
+        let english = |w: &str| is_english(w) || is_english_keys(w);
+        // 英単語 (4 文字以上) + 助詞 (redowo, rerunwo)。
+        let word_then_particle = (4..joined.len()).filter(|&i| joined.is_char_boundary(i) && english(&joined[..i])).any(|i| starts_with_particle(&convert(&joined[i..], true).0));
+        if english(&joined) || is_english_with_particle(&joined) || word_then_particle || (first.len() >= 4 && english(first)) {
             return None;
         }
     }
@@ -852,6 +885,58 @@ mod tests {
         assert_eq!(acronym_noun("PR", "sakuseisita", &readings, &[], &[]).as_deref(), Some("PRさくせいした"));
         assert_eq!(acronym_noun("CI", "kankyoukouchiku", &readings, &[], &[]).as_deref(), Some("CIかんきょうこうちく"));
         assert_eq!(acronym_noun("USB", "memori", &readings, &[], &[]).as_deref(), Some("USBめもり"));
+    }
+
+    #[test]
+    fn 略語のあとの長音を含む名詞はーとして読んで分ける() {
+        let readings = ["ゆーざー", "さーばー", "ぱらめーた", "のーと", "でーた"];
+        assert_eq!(acronym_noun("PC", "yu-za-", &readings, &[], &[]).as_deref(), Some("PCゆーざー"));
+        assert_eq!(acronym_noun("API", "sa-ba-ni", &readings, &[], &[]).as_deref(), Some("APIさーばーに"));
+        assert_eq!(acronym_noun("URL", "parame-ta", &readings, &[], &[]).as_deref(), Some("URLぱらめーた"));
+        assert_eq!(acronym_noun("G7", "no-to", &readings, &[], &[]).as_deref(), Some("G7のーと"));
+        // 助詞で始まる続きも、名詞として読めるときだけ (de-ta は でーた。で + ー ではない)。
+        assert_eq!(acronym_noun("DB", "de-ta", &readings, &[], &[]).as_deref(), Some("DBでーた"));
+        assert_eq!(acronym_noun("DB", "de-", &readings, &[], &[]), None);
+        assert_eq!(acronym_noun("URL", "mo-", &readings, &[], &[]), None);
+    }
+
+    #[test]
+    fn 略語のあとの長音は先頭と連続と見出しの途中と数字まじりでは分けない() {
+        let readings = ["ゆーざー", "さーばー"];
+        for tail in ["-yu-za-", "yu--za-", "yu-za", "yu-z", "yu-", "yu-za2-", "yu-ZA-"] {
+            assert_eq!(acronym_noun("PC", tail, &readings, &[], &[]), None, "{tail}");
+        }
+        // 英語のハイフン語 (名詞の読みにならない) は分けない。
+        for tail in ["first-class", "pre-commit", "e-mail", "x-ray"] {
+            assert_eq!(acronym_noun("API", tail, &readings, &["first", "pre", "x"], &["first", "pre"]), None, "{tail}");
+        }
+    }
+
+    #[test]
+    fn 略語のあとの英語のハイフン語は分けない() {
+        let readings = ["れーど", "がめー", "めーる", "ゆーざー"];
+        let words = ["redo", "game", "me", "e"];
+        // `-` を除いた打鍵が英単語 (redo)、英単語 + 助詞 (redowo)、最初の `-` までが 4 文字以上の英単語 (game-)。
+        for tail in ["re-do", "re-dowo", "game-", "game-changer"] {
+            assert_eq!(acronym_noun("API", tail, &readings, &words, &[]), None, "{tail}");
+        }
+        // 短い英単語 (me) で始まる ー の語 (me-ru) は、名詞の読みなので分ける。
+        assert_eq!(acronym_noun("API", "me-ru", &readings, &words, &[]).as_deref(), Some("APIめーる"));
+        assert_eq!(acronym_noun("API", "yu-za-", &readings, &words, &[]).as_deref(), Some("APIゆーざー"));
+    }
+
+    #[test]
+    fn 略語のあとだけやを助詞にする() {
+        assert_eq!(acronym("URL", "ya").as_deref(), Some("URLや"));
+        assert_eq!(acronym("CMOS", "ya").as_deref(), Some("CMOSや"));
+        // や のあとに助詞が続く打ち方 (URLやを…) も、や + 続きのかなになる。
+        assert_eq!(acronym("PC", "yawo").as_deref(), Some("PCやを"));
+        // 英単語は切らない (USAyard, URLyahoo)。
+        assert_eq!(acronym_noun("USA", "yard", &[], &["yard"], &[]), None);
+        assert_eq!(acronym_noun("URL", "yahoo", &[], &["yahoo"], &[]), None);
+        // 小文字の英語のあとでは や は助詞にしない。
+        assert_eq!(shown("playa"), None);
+        assert_eq!(shown("gitya"), None);
     }
 
     #[test]
