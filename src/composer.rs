@@ -328,6 +328,11 @@ const EMOJI_AFTER_ENGINE: usize = 3;
 const LIVE_MIN_KANA: usize = 2;
 /// 未確定のローマ字がこれだけのとき、読みには `PENDING_N_KANA` を足して見せる (`Composer::pending_kana`)。
 const PENDING_N: &str = "n";
+
+/// 打鍵列の先頭の `/` (英語の語の前に打つ) を除いたもの。
+fn strip_slash(raw: &str) -> &str {
+    raw.strip_prefix('/').unwrap_or(raw)
+}
 const PENDING_N_KANA: &str = "ん";
 
 /// 候補列の各候補の末尾 `old` を `new` に置き換えた候補列。末尾が `old` でない候補があれば None (使い回せない)。
@@ -369,6 +374,10 @@ pub struct Composer<E: CandidateEngine, L: Lexicon> {
     split_origin: Option<(Vec<Segment>, String)>,
     /// `fold_acronym` が作った、略語の手前 (固定のあとの残り) の見え方の候補。手前の読みと固定の長さが同じ間は変換し直さずに使い回し、固定中に組み替えを戻すときの候補列も作り直す。
     acronym_prefix: Option<(String, Vec<Candidate>)>,
+    /// 略語の規則 (`fold_acronym`) が、`-` を長音として読んで組み替えた略語の (区切りの位置, 略語)。
+    /// 打鍵に `-` を含む組み替えのうち、略語の規則が作ったものだけを持つ (助詞の組み替えのあとに `-` をかな入力した組成は持たない)。
+    /// 設定は `fold_acronym` の成功時だけ (その略語以降の記録は作り直す)、消すのは `clear` (確定・取り消し)。
+    hyphen_folds: Vec<(usize, String)>,
     /// `english_split` の最後の (打鍵列, 結果)。打ちかけ・打ち終えの順。1 打鍵の中で下線・確定・live 変換が同じ分割を何度も引くので、打鍵列が変わるまで使い回す。
     /// 英語の記憶は確定のあとにしか変わらず、確定で消す (`clear`)。
     split_memo: RefCell<[Option<(String, Option<english_split::Split>)>; 2]>,
@@ -398,6 +407,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             english_shown: false,
             split_origin: None,
             acronym_prefix: None,
+            hyphen_folds: Vec::new(),
             split_memo: RefCell::new([None, None]),
             live_split: Vec::new(),
             reading: ReadingCands { generation: 0, list: Vec::new() },
@@ -514,7 +524,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// Enter で確定される文字列 (状態は変えない)。表示 (`preedit`) と同じ判定で、未確定ローマ字は表示のまま足す。
     /// かな入力中は、確定の前に行う flush が局面を英語に変える分 (merge, artifactni) も見込む。
     pub fn commit_preview(&self) -> String {
-        match self.settle(self.is_typing_english()) {
+        match self.settle(self.is_typing_english(), true) {
             Settle::Mixed(split) => match self.live_split_text(&split) {
                 Some(text) => text.to_string() + &split.pending,
                 None => format!("{}{}{}", split.head, split.tail_kana(), split.pending),
@@ -561,13 +571,15 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 読みに足して見せる、未確定のローマ字のかな。n だけなら ん (次の打鍵で `mina` の な や `ny` に差し替わる)、それ以外は空。
     /// かなを入力中 (Typing::Kana の Editing) で、Enter の flush が組成を英語として扱い直さない (raw で確定しない) ときだけ。
     /// 扱い直す組成 (ASCII のまま残ったかながある) は、n も打鍵のまま見せる。英語分割は読みに ん を足す側で、`preedit` が分割ごと作り直す。この条件を決めるのはここだけ。
+    /// 判定は `settle(.., enter = true)`、つまり Enter の確定と同じ判定 (Space や記号のキーの flush ではなく)。下線と Enter の確定が同じ文字列になるように、Enter が flush して英語 (raw) に直さない組成だけ ん を足す。
+    /// `kyouha5kmn` は Enter の判定ではかなのままなので、下線も確定も 今日は5kmん。
     fn pending_kana(&self) -> &'static str {
         let folded = matches!(self.stage, Stage::Editing)
             && self.typing == Typing::Kana
             && !self.segments.is_empty()
             && self.romaji.buffer() == PENDING_N
             && !self.segments.iter().all(Segment::is_bare_consonant)
-            && matches!(self.settle(self.is_typing_english()), Settle::Unchanged);
+            && matches!(self.settle(self.is_typing_english(), true), Settle::Unchanged);
         if folded { PENDING_N_KANA } else { "" }
     }
 
@@ -763,10 +775,15 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 未確定のローマ字を確定かなとして取り込む。変換しきれない子音が残れば (`enter` の `r`) 局面を Dangling にする。
     pub fn flush_romaji(&mut self) {
+        self.flush_romaji_as(false);
+    }
+
+    /// enter は、Enter で確定するための flush か (`settle`)。
+    fn flush_romaji_as(&mut self, enter: bool) {
         let english = self.is_typing_english();
         let keys = self.romaji.buffer().to_string();
         let flush = self.romaji.flush();
-        self.absorb_flush(english, keys, flush);
+        self.absorb_flush(english, keys, flush, enter);
     }
 
     /// 確定のための flush。表示がかな + 未確定のローマ字のままなら (kyout)、flush しない:
@@ -778,24 +795,24 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             let english = self.is_typing_english();
             let keys = self.romaji.buffer().to_string();
             self.romaji.clear();
-            self.absorb_flush(english, keys.clone(), Some(keys));
+            self.absorb_flush(english, keys.clone(), Some(keys), true);
             return;
         }
         let shown_as_kana = self.has_romaji()
             && matches!(self.stage, Stage::Editing)
             && self.typing == Typing::Kana
-            && matches!(self.settle(self.is_typing_english()), Settle::Unchanged);
+            && matches!(self.settle(self.is_typing_english(), true), Settle::Unchanged);
         if !shown_as_kana {
-            self.flush_romaji();
+            self.flush_romaji_as(true);
         }
     }
 
     /// english は、未確定のローマ字を残した状態で英語と見なせていたか。
-    fn absorb_flush(&mut self, english: bool, keys: String, flush: Option<String>) {
+    fn absorb_flush(&mut self, english: bool, keys: String, flush: Option<String>, enter: bool) {
         if let Some(kana) = flush {
             self.push_kana(keys, &kana);
         }
-        match self.settle(english) {
+        match self.settle(english, enter) {
             Settle::Mixed(split) => self.fix_english_split(split),
             Settle::Dangling => {
                 self.pin = None;
@@ -809,7 +826,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     /// ローマ字を確定し終えた組成が、英語として扱い直されるか。
-    fn settle(&self, english: bool) -> Settle {
+    /// enter は、Enter で確定するときの判定か (`commit_preview` と Enter の flush)。それ以外の flush (Space、数字、記号のキー) の判定は enter が false。
+    fn settle(&self, english: bool, enter: bool) -> Settle {
         // 打鍵列全体が英単語なら、語の途中で切れる分割 (refactor の refac + と + r) より語そのものを優先する。
         if english && self.is_whole_word_typed() {
             return Settle::Dangling;
@@ -823,10 +841,18 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if let Some(split) = self.english_split(true) {
             return Settle::Mixed(split);
         }
-        if self.is_kana_editing() && (english || self.has_ascii_kana()) {
+        // かなにしきれない打鍵 (ASCII のかな) が残っていれば英語。ただし Enter の確定 (enter) は、下線 (`is_typing_english`) が英語にする組成 (英語になりうる文字だけの打鍵列) のときだけ英語にする (kyouha5km や ?.vucm は下線と同じかなで確定)。
+        // Enter 以外の flush (Space・数字・記号のキー) は、ASCII のかなが残っていれば今までどおり英語 (min(x の次の `)`、a11y)。
+        let ascii_kana_english = self.has_ascii_kana() && (!enter || self.is_english_charset(&self.typed_text()));
+        if self.is_kana_editing() && (english || ascii_kana_english) {
             return Settle::Dangling;
         }
         Settle::Unchanged
+    }
+
+    /// 打鍵列 (先頭の `/` は除く)。
+    fn typed_text(&self) -> String {
+        strip_slash(&self.raw()).to_string()
     }
 
     fn is_kana_editing(&self) -> bool {
@@ -999,7 +1025,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 語でない打鍵列に子音が残っただけ (kyout) は英語とせず、かな表示のまま確定する (`kana_view`)。
     pub fn is_typing_english(&self) -> bool {
         let raw = self.raw();
-        let typed = raw.strip_prefix('/').unwrap_or(&raw);
+        let typed = strip_slash(&raw);
         let word = || self.is_whole_word_pending();
         self.is_kana_editing()
             && self.is_english_charset(typed)
@@ -1053,7 +1079,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// Dangling の英単語の直後の `-` を、英単語の区切りではなく長音として読みに続けるか。
     /// 英語と判定された語のかな読み + ー で始まる見出しがあるときだけ (api-ru → アピール)。なければ英語のまま確定して `-` を入れる (repo-name, test-case)。
     /// 組成の途中の日本語に続く英単語 (kyouhaapi-) は対象外 (全体が 1 つの英単語のときだけ)。
+    /// 英単語 + かな (Mixed。英語分割 gitwo、略語のあとのかな URLmo, FIFAkokusaisakka) の末尾がかなで、未確定の打鍵が無いときの `-` も、かなだけの組成と同じに長音として読みに続ける (`punct_continues_kana` の句読点と同じ条件)。
+    /// 読みの途中の英語の語 (Dangling) は、上の条件のときだけ。
     pub fn hyphen_continues_kana(&self) -> bool {
+        if self.punct_continues_kana() {
+            return true;
+        }
         let raw = self.raw();
         self.phase() == Phase::Dangling
             && self.pin.is_none()
@@ -1087,7 +1118,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 打鍵列全体 (先頭の `/` は除く) が英単語か。ローマ字が確定済みでもよい。
     fn is_whole_word_typed(&self) -> bool {
         let raw = self.raw();
-        let typed = raw.strip_prefix('/').unwrap_or(&raw);
+        let typed = strip_slash(&raw);
         self.is_kana_editing() && self.is_english_charset(typed) && self.is_english_word_raw(typed)
     }
 
@@ -1217,7 +1248,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         let english = self.is_typing_english();
         let keys = self.romaji.buffer().to_string();
         self.romaji.clear();
-        self.absorb_flush(english, keys, flush);
+        self.absorb_flush(english, keys, flush, false);
     }
 
     pub fn push_literal(&mut self, text: &str) {
@@ -1269,10 +1300,10 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 組成の末尾が「大文字だけの略語 (2 文字以上) + 小文字」なら、その位置と打鍵。手前に英字の区切りがあるとき (Tokyo + URL) は対象外。
     /// 略語のあとの区切りは、打った小文字 (Literal) か、`fold_acronym` が打鍵のまま (keys) かなにしたもの (Kana) だけ。
     fn acronym_run(&self) -> Option<AcronymRun> {
-        let upper = |s: &Segment| matches!(s, Segment::Literal(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_uppercase()));
+        let upper = |s: &Segment| matches!(s, Segment::Literal(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()));
         let lower = |s: &Segment| match s {
-            Segment::Literal(t) => t.bytes().all(|b| b.is_ascii_lowercase()),
-            Segment::Kana { keys, .. } => !keys.is_empty() && keys.bytes().all(|b| b.is_ascii_lowercase()),
+            Segment::Literal(t) => t.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
+            Segment::Kana { keys, .. } => !keys.is_empty() && keys.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
         };
         let last_upper = self.segments.iter().rposition(upper)?;
         let tail = &self.segments[last_upper + 1..];
@@ -1290,19 +1321,23 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             _ => {}
         }
         let head: String = self.segments[start..=last_upper].iter().map(Segment::keys).collect();
-        english_split::is_acronym(&head).then(|| AcronymRun {
-            start,
-            head,
-            tail_start: last_upper + 1,
-            tail_raw: tail.iter().map(Segment::keys).collect(),
-            folded: tail.iter().any(|s| !s.is_literal()),
-        })
+        if !english_split::is_acronym(&head) {
+            return None;
+        }
+        let tail_raw: String = tail.iter().map(Segment::keys).collect();
+        let folded = tail.iter().any(|s| !s.is_literal());
+        // `-` を含む組み替え済みのかなは、略語の規則が作ったもの (`hyphen_folds`) だけを、略語の続きとして打鍵から判定し直す。
+        // 助詞の組み替え (APIno) のあとに `-` をかな入力した組成 (APInosa-ba-、APIha-ikkai) は、`-` なしの規則 (main) の組み替えなので、判定し直さず、かなを 1 文字ずつ消す。
+        if folded && tail_raw.contains('-') && !self.hyphen_folds.iter().any(|(s, h)| *s == start && *h == head) {
+            return None;
+        }
+        Some(AcronymRun { start, head, tail_start: last_upper + 1, tail_raw, folded })
     }
 
     /// `fold_acronym` で組み替えた略語のあとのかなを、打った小文字の英字に戻す。打鍵の列は変わらない。戻したら true。
     /// 固定中、または手前に組み替え済みの略語があるときは、固定と手前の見え方を保つので、控えた手前の候補 (`fold_acronym` が控えたもの) に打った英字を付けた候補列に戻す。
     fn unfold_acronym(&mut self) -> bool {
-        if !self.in_literal_composition() {
+        if !self.in_literal_composition() && !self.in_hyphen_fold_kana() {
             return false;
         }
         let Some(run) = self.acronym_run().filter(|run| run.folded) else {
@@ -1324,11 +1359,41 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         matches!(self.stage, Stage::Editing) && matches!(self.typing, Typing::Literal | Typing::Mixed) && self.romaji.buffer().is_empty()
     }
 
+    /// 略語の規則が `-` を長音として読んで組み替えたあと、続きをかな入力している間 (`-` を打つと Typing::Kana になる)。
+    /// この間も打鍵から判定し直せるようにして、Backspace の単位を組み替えた直後 (Mixed) と同じ 1 打鍵にする。
+    fn in_hyphen_fold_kana(&self) -> bool {
+        matches!(self.stage, Stage::Editing) && self.typing == Typing::Kana && self.romaji.buffer().is_empty() && !self.hyphen_folds.is_empty()
+    }
+
     /// `fold_acronym` で組み替えた略語 (Literal の略語の直後にかな) を含むか。句読点を足した (`Typing::Kana` に戻った) あとも含む。
     fn has_folded_acronym(&self) -> bool {
         self.segments.windows(2).any(|w| {
             matches!(&w[0], Segment::Literal(t) if english_split::is_acronym(t)) && matches!(&w[1], Segment::Kana { .. })
         })
+    }
+
+    /// 略語 head のあとの小文字の打鍵 tail_raw を、略語 + かな に分けられるなら分け方 (`english_split::split_acronym` に辞書を渡す)。
+    fn split_acronym_run(&self, head: &str, tail_raw: &str) -> Option<english_split::Split> {
+        english_split::split_acronym(
+            head,
+            tail_raw,
+            |w| self.is_english_word_raw(w),
+            |kana| self.engine.has_reading(kana),
+            |w| self.lexicon.knows_english(w) || self.lexicon.is_dev_word(w) || self.lexicon.is_english_word(w),
+            |w| self.lexicon.is_english_prefix(w),
+            |w| {
+                english_split::split(
+                    w,
+                    false,
+                    |w| self.lexicon.knows_english(w),
+                    |w| self.lexicon.is_english_word(w),
+                    |w| self.lexicon.is_english_prefix(w),
+                    |kana| self.engine.has_reading(kana),
+                    |w| self.lexicon.is_dev_word(w),
+                )
+                .is_some()
+            },
+        )
     }
 
     /// 略語 + 助詞などで始まるかな の組成なら、略語を英語の頭 (Literal)、続きをかなの区切りに組み替え、変換の候補を作る。組み替えたら true。
@@ -1338,11 +1403,15 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         let Some(run) = self.acronym_run() else {
             return false;
         };
-        let split = english_split::split_acronym(&run.head, &run.tail_raw, |w| self.is_english_word_raw(w));
+        let split = self.split_acronym_run(&run.head, &run.tail_raw);
         let Some(split) = split else {
             return false;
         };
         let before: Vec<Segment> = self.segments[..run.start].to_vec();
+        self.hyphen_folds.retain(|(start, _)| *start < run.start);
+        if run.tail_raw.contains('-') {
+            self.hyphen_folds.push((run.start, run.head.clone()));
+        }
         let pinned = self.pin.as_ref().map_or(0, Pin::reading_len);
         let before_rest: String = before.iter().map(Segment::reading).collect::<String>().chars().skip(pinned).collect();
         let reused = self.reusable_before(&run, &before, &before_rest, pinned);
@@ -1453,9 +1522,9 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     fn resync_live_mixed(&mut self) {
         if matches!(self.stage, Stage::Editing) && self.unfold_acronym() {
-            // 戻した打鍵は、組み替えたときと同じなので、もう一度組み替えられる (変わるのは live の設定だけ)。
-            let refolded = self.fold_acronym();
-            debug_assert!(refolded, "unfolded acronym must fold again");
+            // 戻した打鍵は組み替えたときと同じなので、ふつうはもう一度組み替えられる。
+            // `-` を重ねた打鍵 (PCyu-za--) は組み替えられず、打ったままの英字になる (切り替えずに Enter したときと同じ)。
+            self.fold_acronym();
             self.sync_hiragana();
             self.typing = self.literal_typing();
             return;
@@ -1685,6 +1754,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.segments.clear();
         self.split_origin = None;
         self.acronym_prefix = None;
+        self.hyphen_folds.clear();
         self.split_memo.take();
         self.romaji.clear();
         self.hiragana.clear();

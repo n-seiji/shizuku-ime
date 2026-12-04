@@ -471,6 +471,62 @@ mod tests {
         (shown, out)
     }
 
+    fn dev_session() -> Session<NullEngine, FakeLexicon, FakeMemory> {
+        let lexicon = FakeLexicon::default()
+            .with_dev_word(|w| matches!(w, "git" | "dev" | "api" | "stg" | "k8s"))
+            .with_english_word(|w| matches!(w, "merge" | "commit"));
+        let memory = lexicon.memory();
+        Session::new(Composer::new(NullEngine, lexicon), memory, ConversionMode::Space)
+    }
+
+    /// 打鍵列を流し、Enter の直前に見えている文字列 (確定済み + 下線) と、Enter のあとの確定済みの文字列を返す。
+    fn typed_dev(keys: &str) -> (String, String) {
+        let mut session = dev_session();
+        let mut out = String::new();
+        let mut seen = String::new();
+        for ch in keys.chars().chain(['\r']) {
+            if ch == '\r' {
+                seen = out.clone() + &session.marked_text();
+            }
+            for effect in session.handle(&ALLOW, classify(ch), &ch.to_string()).effects {
+                if let Effect::Insert { text, .. } = effect {
+                    out.push_str(&text);
+                }
+            }
+        }
+        (seen, out)
+    }
+
+    #[test]
+    fn 英単語とかなに分けたあとの_ハイフンは長音になり_下線と確定が同じ() {
+        // 小文字の分割と略語の組み替えは同じ規則。
+        for (keys, want) in [
+            ("gitno-to", "gitのーと"),
+            ("gitwo-", "gitをー"),
+            ("URLmo-", "URLもー"),
+        ] {
+            let (shown, out) = typed_dev(keys);
+            assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+            assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+        }
+    }
+
+    #[test]
+    fn 分けていない英単語や読みの途中や数字の範囲の_ハイフンは今まで通り() {
+        for (keys, want) in [
+            ("devsa-ba-", "devsa-ばー"),
+            ("apiyu-za-ni", "あぴゆーざーに"),
+            ("stgku-te", "stgku-て"),
+            ("pre-commit", "pre-commit"),
+            ("gitno1-3", "gitの1-3"),
+            ("URLno2-5", "URLの2-5"),
+        ] {
+            let (shown, out) = typed_dev(keys);
+            assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+            assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+        }
+    }
+
     #[test]
     fn 数字を含む開発用語は数字で組成を区切らずenterで改行にならない() {
         let lexicon = FakeLexicon::default().with_dev_word(|w| w == "md5").with_dev_word_prefix(|w| "md5".starts_with(w));
