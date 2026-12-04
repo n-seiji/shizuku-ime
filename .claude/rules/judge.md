@@ -3,6 +3,7 @@ paths:
   - "src/judge.rs"
   - "src/gguf.rs"
   - "src/tokenizer.rs"
+  - "src/warmup.rs"
   - "tools/gen_judge_model.py"
 ---
 
@@ -32,3 +33,10 @@ Measured (M-series, release):
 ## Tokenizer
 
 `src/tokenizer.rs`: `tokenizer.json` (Unigram, Precompiled charsmap, Metaspace); same ids as `tokenizers` 0.21 `encode(text, false)`. Other pipelines: no judge. `tools/tokenizer_ids.jsonl` pairs; test skips without `resources/judge/tokenizer.json`.
+
+## Launch warm-up
+
+`src/warmup.rs` (`#![forbid(unsafe_code)]`), `warmup::start()` in `main.rs` after `config::init`, before `judge::preload`. Idempotent (one `AtomicBool`), the thread is never awaited or cancelled, typing does not stop it.
+- `warmup-tables`: QOS_USER_INTERACTIVE (the main thread may wait on the LazyLock; a lower class would invert priority). Forces the loanword (`loanword::warm`) and emoji (`emoji::warm`) tables. Separate from `judge-preload` so the model load is not delayed.
+- Trace lines (numbers only): `warmup step=tables phase=start|end ms=N`.
+- Not done: dictionary page-cache prefetch (a UTILITY thread reading the dictionary files). It was tried and left out: no gain with a warm cache, and its cold-cache case (IME start at login) needs a `sudo purge` before/after that was not run.
