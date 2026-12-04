@@ -3468,3 +3468,93 @@ fn 数字を含まない英字だけの組成は今までどおり英語とし�
     }
     assert_eq!(typed_keys("kyouhakm").commit_preview(), "kyouhakm");
 }
+
+// 略語のあとの `-` を長音として読む組み替え (略語の規則が作ったもの) は、続きの打鍵・Backspace でも打鍵から判定し直す。
+// 助詞や名詞の組み替えのあとに `-` をかな入力した組成 (`-` なしの規則が作ったもの) は、判定し直さずにかなを 1 文字ずつ消す。
+
+/// Session と同じ振り分けで打つ。`-` はかなの続きなら長音のかな入力、そうでなければ英字の続き。
+fn type_cased_hyphen(c: &mut AcronymComposer, keys: &str) {
+    for ch in keys.chars() {
+        if ch == '-' && (c.hyphen_continues_kana() || matches!(c.phase(), Phase::Composing | Phase::Reverted)) {
+            c.flush_romaji();
+            c.type_text("-");
+        } else {
+            type_cased(c, &ch.to_string());
+        }
+    }
+}
+
+fn hyphen_noun_composer(live: bool) -> AcronymComposer {
+    let (c, log) = acronym_composer(live);
+    log.headwords.borrow_mut().extend(["かんきょう", "ゆーざー", "ぱー", "ぱーちー", "おおい", "さーばー"].map(String::from));
+    c
+}
+
+/// かなのあとに、母音か `-` を含む英字の打鍵が残っていないか (かな + 打鍵のまま、という組成)。未確定の子音 1 字 (kyout の t) は除く。
+fn kana_then_raw_keys(shown: &str) -> bool {
+    let chars: Vec<char> = shown.chars().collect();
+    (0..chars.len()).filter(|&i| !chars[i].is_ascii()).any(|i| {
+        let run: String = chars[i + 1..].iter().take_while(|c| c.is_ascii_lowercase() || **c == '-').collect();
+        run.chars().any(|c| "aiueo-".contains(c))
+    })
+}
+
+#[test]
+fn 略語の規則が作った長音の組み替えは_続きの打鍵でも打鍵から判定し直す() {
+    for (keys, shown) in [
+        ("DBkankyouyu-za-wotukuru", "DBかんきょうゆーざーをつくる"),
+        ("PCkankyoupa-ti-ga", "PCかんきょうぱーちーが"),
+        ("kyouhaAIooisa-ba-", "きょうはAIおおいさーばー"),
+    ] {
+        for live in [false, true] {
+            let mut c = hyphen_noun_composer(live);
+            for ch in keys.chars() {
+                type_cased_hyphen(&mut c, &ch.to_string());
+                assert_acronym_wysiwyg(&c);
+                assert!(!kana_then_raw_keys(&c.preedit()), "{keys} live={live}: {}", c.preedit());
+            }
+            if !live {
+                assert_eq!(c.preedit(), shown, "{keys}");
+            }
+        }
+    }
+}
+
+#[test]
+fn 略語の規則が作った長音の組み替えは_backspaceのあとの打鍵でも判定し直す() {
+    let mut c = hyphen_noun_composer(false);
+    type_cased_hyphen(&mut c, "DByu-za-wota");
+    assert_eq!(c.preedit(), "DBゆーざーをた");
+    assert!(c.backspace());
+    assert_eq!(c.preedit(), "DBゆーざーをt");
+    type_cased_hyphen(&mut c, "e");
+    assert_eq!(c.preedit(), "DBゆーざーをて");
+    assert_acronym_wysiwyg(&c);
+}
+
+#[test]
+fn 助詞の組み替えのあとに長音をかな入力した組成は_backspaceでかなを1文字ずつ消す() {
+    let mut c = hyphen_noun_composer(false);
+    type_cased_hyphen(&mut c, "APInosa-ba-gakitte");
+    assert_eq!(c.preedit(), "APIのさーばーがきって");
+    assert!(c.backspace());
+    assert_eq!(c.preedit(), "APIのさーばーがきっ");
+    assert!(c.backspace());
+    assert_eq!(c.preedit(), "APIのさーばーがき", "っ は消えず、打鍵に戻らない");
+    assert_acronym_wysiwyg(&c);
+}
+
+#[test]
+fn 長音の組み替えのあと複数かなの末尾を_backspaceで消して打ち直しても_かなと英字を混ぜない() {
+    for live in [false, true] {
+        let mut c = hyphen_noun_composer(live);
+        type_cased_hyphen(&mut c, "APIyu-za-gakyo");
+        assert!(c.backspace());
+        type_cased_hyphen(&mut c, "ou");
+        assert_acronym_wysiwyg(&c);
+        assert!(!kana_then_raw_keys(&c.preedit()), "live={live}: {}", c.preedit());
+        if !live {
+            assert_eq!(c.preedit(), "APIゆーざーがきょう");
+        }
+    }
+}
