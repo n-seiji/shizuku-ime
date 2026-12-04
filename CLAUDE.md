@@ -19,7 +19,7 @@ This file is loaded into every session, so it holds only what every task needs. 
 
 These run headless, start no IME, and leave the installed Shizuku and its memory alone. Run them, fix what the change broke and run them again without asking.
 
-- `cargo test --release` - unit tests
+- `cargo test` and `cargo test --release` - unit tests; debug assertions run only in the first
 - `mise run scenarios` - replays `tools/scenarios.txt`; a line whose expectation does not hold fails
 - `mise run scenarios-learning` - `tools/learning_scenarios.txt` with the English memory on (in a temp dir)
 - `mise run characterization` - `tools/characterization.txt`, the current behaviour pinned; a changed output fails
