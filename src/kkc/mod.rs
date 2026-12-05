@@ -15,6 +15,7 @@ pub mod result;
 pub mod typo;
 pub mod variants;
 pub mod wise;
+mod prune;
 
 use std::cell::RefCell;
 use std::collections::HashSet;
@@ -22,6 +23,7 @@ use std::rc::Rc;
 
 use crate::composer::CandidateEngine;
 use crate::judge::Judged;
+use prune::{prune_implausible, Entry};
 
 pub use dict::{DictError, Dictionary};
 pub use result::Converted;
@@ -579,86 +581,6 @@ impl RustEngine {
         let mut top: Vec<Option<result::Cand>> = top.into_iter().map(Some).collect();
         order.into_iter().filter_map(|i| Some(Entry { cand: top[i].take()?, judge_total: totals[i] })).collect()
     }
-}
-
-/// 表示順の engine 候補 1 件。`judge_total` は審判にかけた全文候補の合計 (engine のスコア + 審判の対数尤度。打ち間違いを補正した語は `JUDGE_EXTRA` 分だけ低い)。
-#[derive(Debug, Clone)]
-struct Entry {
-    cand: result::Cand,
-    judge_total: Option<f64>,
-}
-
-/// 候補が読みそのまま (ひらがな、カタカナ) か。
-fn is_reading_text(text: &str, hiragana: &str, katakana: &str) -> bool {
-    let text = text.replace('\u{1F}', "");
-    text == hiragana || text == katakana
-}
-
-/// 表示順の先頭からこの件数は落とさない (審判が最上位に置いたものと、その次点)
-const PRUNE_KEEP: usize = 3;
-/// 審判の合計が最良の全文候補よりこれ以上低い、短い漢字語を含む合成候補は落とす (対数尤度の差 12 は、確からしさが 16 万分の 1)
-const PRUNE_JUDGE_GAP: f64 = 12.0;
-/// 短い漢字語を含まない合成候補 (内容語がどれも 3 音以上) は、稀な語でも実在することが多い (較正します、鍼灸連絡して) ので、もっと離れるまで残す
-const PRUNE_JUDGE_GAP_LONG: f64 = 35.0;
-/// 審判が動かなかったとき、または審判にかけていない合成候補は、engine の value が最良の全文候補よりこれ以上低いものを落とす
-const PRUNE_VALUE_GAP: f64 = 15.0;
-/// 読みがこの音数以下の漢字・数字の語は「短い語」。同音の語を差し替えただけの候補 (賈詡にします、偈っしょ、八畝第) はこれを含む
-const SHORT_RUBY: usize = 2;
-
-/// 末尾の `。、？！」』` (`append_punct` が足した語) を除いた語。
-fn words_before_punct(data: &[Rc<elem::Elem>]) -> &[Rc<elem::Elem>] {
-    let n = data.iter().rposition(|e| !e.ruby.chars().all(|c| TRAILING_PUNCT.contains(c))).map_or(0, |p| p + 1);
-    &data[..n]
-}
-
-/// 読みが 2 音以下で、表記が漢字・数字・英字・カタカナを含む語 (ひらがなだけの語と記号は含まない。し・ます・を・にします のような機能語や 、 は短い語ではない)。
-fn is_short_word(e: &elem::Elem) -> bool {
-    e.ruby_len <= SHORT_RUBY && e.word.chars().any(char::is_alphanumeric) && !e.word.chars().all(|c| matches!(c, '\u{3041}'..='\u{309F}'))
-}
-
-/// 短い語の (読みの先頭からの音数, 表記)。同じ位置に同じ語があるかで、最良の候補と見比べる。
-fn short_words(words: &[Rc<elem::Elem>]) -> Vec<(usize, &str)> {
-    let mut at = 0;
-    let mut found = Vec::new();
-    for w in words {
-        if is_short_word(w) {
-            found.push((at, w.word.as_str()));
-        }
-        at += w.ruby_len;
-    }
-    found
-}
-
-/// 明らかに違う候補を表示から外す。外すのは句読点を除いて 2 語以上でできた合成候補だけで、次は残す。
-/// 先頭の `PRUNE_KEEP` 件、1 語で読み全体を覆う候補 (同音語の一覧は読みが 1 語のときの正解そのもの。`kaku.` の 各。 も同じ)、`Additional`、読みそのままのひらがな・カタカナ (出どころが全文でも `Additional` でも。`append_tail` は同じ表示の複製を捨てるので、ひらがなが全文候補として残っていることがある)。
-/// 審判の合計が使える候補は最良の全文候補と比べる。差の上限は、最良の候補にない短い語 (同じ位置に同じ語がない。`ほんをこうせいします` の 本 は最良にもあるので数えない) を含めば `PRUNE_JUDGE_GAP`、含まなければ `PRUNE_JUDGE_GAP_LONG`。
-/// 審判が動いたのに合計を持たない合成候補 (tail の語句候補、先頭の FirstClause) は、そういう短い語を含まず engine の value が `PRUNE_VALUE_GAP` 以内のものだけ残す。
-/// 審判が動かなかったとき (読み込み中・失敗) は、すべて engine の value を `PRUNE_VALUE_GAP` で比べる。
-fn prune_implausible(entries: Vec<Entry>, hiragana: &str, katakana: &str) -> Vec<Entry> {
-    let full = || entries.iter().filter(|e| e.cand.source == result::Source::Full);
-    let best_total = full().filter_map(|e| e.judge_total).fold(f64::NEG_INFINITY, f64::max);
-    let judged = best_total.is_finite();
-    let best_value = full().map(|e| f64::from(e.cand.value)).fold(f64::NEG_INFINITY, f64::max);
-    let best = full().filter(|e| e.judge_total.is_some()).max_by(|a, b| a.judge_total.partial_cmp(&b.judge_total).unwrap_or(std::cmp::Ordering::Equal)).or_else(|| full().next());
-    let best_short = best.map(|e| short_words(words_before_punct(&e.cand.data))).unwrap_or_default();
-    let keep: Vec<bool> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            let words = words_before_punct(&e.cand.data);
-            if i < PRUNE_KEEP || words.len() <= 1 || e.cand.source == result::Source::Additional || is_reading_text(&e.cand.text, hiragana, katakana) {
-                return true;
-            }
-            let swapped = short_words(words).iter().any(|w| !best_short.contains(w));
-            let near_value = f64::from(e.cand.value) >= best_value - PRUNE_VALUE_GAP;
-            match e.judge_total {
-                Some(total) => total >= best_total - if swapped { PRUNE_JUDGE_GAP } else { PRUNE_JUDGE_GAP_LONG },
-                None if judged => !swapped && near_value,
-                None => near_value,
-            }
-        })
-        .collect();
-    entries.into_iter().zip(keep).filter_map(|(e, k)| k.then_some(e)).collect()
 }
 
 impl CandidateEngine for RustEngine {
