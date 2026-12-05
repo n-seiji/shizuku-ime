@@ -151,12 +151,6 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         self.composer.preedit()
     }
 
-    /// いま確定したら挿入される文字列 (状態は変えない)。表示 (`marked_text`) と一致する。
-    #[cfg(test)]
-    pub fn commit_preview(&self) -> String {
-        self.composer.commit_preview()
-    }
-
     /// キー処理の入口。キーを動作表で解決して実行する。
     pub fn handle(&mut self, gates: &Gates, key: Key, text: &str) -> Outcome {
         let after_lt = self.after_lt && self.last_key_was_lt;

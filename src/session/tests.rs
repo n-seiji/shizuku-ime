@@ -862,7 +862,7 @@ fn ハイフンの直後の_gt_は長音をやめて矢印にする() {
     assert_eq!(session.marked_text(), "ー");
     session.handle(&ALLOW, classify('>'), ">");
     assert_eq!(session.marked_text(), "->");
-    assert_eq!(session.commit_preview(), "->");
+    assert_eq!(session.composer.commit_preview(), "->");
 }
 
 #[test]

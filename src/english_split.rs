@@ -245,7 +245,7 @@ pub fn split(
     let split_at = |i: usize, noun_ok: bool| {
         let (head, rest) = raw.split_at(i);
         let (tail, pending) = convert(rest, finished);
-        if has_ascii(&tail) || (finished && !pending.is_empty()) {
+        if has_ascii(&tail) {
             return None;
         }
         let starts_with_tail = starts_with_particle(&tail);
@@ -297,9 +297,9 @@ pub fn split(
     // 打ちかけの未確定ローマ字 (loginj の j) は、かなにしきれない印にしない。
     // 全体の変換で かな 1 つ分の途中 (leann の lean|n は ん=nn の内側) になる位置では切らない。
     // 全体がかなにしきれない (null の l が ASCII のまま残る) ときは foreign で、続きがカタカナ語で始まる場合 (nulltyekku → null + チェック) に限る。
-    let relaxed_at = |boundaries: &[usize], i: usize| {
+    let relaxed_at = |i: usize| {
         let (head, rest) = raw.split_at(i);
-        if !boundaries.contains(&i) || !head.contains(FOREIGN_LETTERS) || rest.contains(FOREIGN_TAIL_LETTERS) {
+        if !unit_ends.contains(&i) || !head.contains(FOREIGN_LETTERS) || rest.contains(FOREIGN_TAIL_LETTERS) {
             return None;
         }
         let word = (knows(head) && head.len() >= DICTIONARY_MIN_LEN && not_japanese(head, &is_japanese_reading))
@@ -309,7 +309,7 @@ pub fn split(
         }
         let (tail, pending) = convert(rest, finished);
         let has_unit = !tail.is_empty() || !pending.is_empty();
-        if has_ascii(&tail) || (finished && !pending.is_empty()) || !has_unit {
+        if has_ascii(&tail) || !has_unit {
             return None;
         }
         // 続きの打鍵そのものが英単語 (fire, fan) やその前方一致なら、カタカナ語として切らない。末尾の未確定の n は、Enter と同じに ん として判定する。
@@ -326,14 +326,7 @@ pub fn split(
         if !raw.contains(FOREIGN_LETTERS) || is_word_prefix(raw) || knows(raw) {
             return None;
         }
-        let boundaries: Vec<usize> = whole
-            .iter()
-            .scan(0, |end, (typed, _)| {
-                *end += typed.len();
-                Some(*end)
-            })
-            .collect();
-        (2..raw.len()).rev().find_map(|i| relaxed_at(&boundaries, i))
+        (2..raw.len()).rev().find_map(relaxed_at)
     };
     // 語と分かる頭を先に、長い順で試す。語でない頭 (子音で終わる外来の綴り) は短い順で試す。長い順だと
     // artifactwokousinnsite を artifactwokousinn + して と切ってしまうため。

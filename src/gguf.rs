@@ -29,6 +29,11 @@ const MAX_TENSORS: usize = 1024;
 /// メタデータの項目数の上限 (審判のモデルは 0 個)。
 const MAX_KV: usize = 1024;
 
+/// メタデータの値の型の番号。テンソルの型 (`GGML_*`) とは別の表で、8 は Q8_0 でも文字列でもある。
+const GGUF_U32: u32 = 4;
+const GGUF_STRING: u32 = 8;
+const GGUF_ARRAY: u32 = 9;
+
 const GGML_F32: u32 = 0;
 const GGML_Q8_0: u32 = 8;
 /// q8_0 の 1 ブロック: f16 の尺度 + 32 個の i8。
@@ -154,11 +159,11 @@ impl<S: Read> Header<S> {
     /// 型 `t` の値を 1 つ読み飛ばす。
     fn skip_value(&mut self, t: u32, depth: u32) -> R<()> {
         match t {
-            8 => {
+            GGUF_STRING => {
                 let n = self.len()?;
                 self.skip(n)
             }
-            9 => {
+            GGUF_ARRAY => {
                 if depth >= MAX_NESTING {
                     return Err("gguf metadata nested too deep");
                 }
@@ -167,7 +172,7 @@ impl<S: Read> Header<S> {
                 match fixed_size(et) {
                     Some(sz) => self.skip(n.checked_mul(sz).ok_or("gguf truncated")?),
                     // 要素ごとに最低 8 バイト読むので、壊れた個数でもファイルの長さで止まる。
-                    None if et == 8 || et == 9 => (0..n).try_for_each(|_| self.skip_value(et, depth + 1)),
+                    None if et == GGUF_STRING || et == GGUF_ARRAY => (0..n).try_for_each(|_| self.skip_value(et, depth + 1)),
                     None => Err("unknown gguf metadata type"),
                 }
             }
@@ -177,6 +182,88 @@ impl<S: Read> Header<S> {
             },
         }
     }
+
+    /// メタデータ `n_kv` 項目を読み飛ばし、`general.alignment` の値 (無ければ `DEFAULT_ALIGNMENT`) を返す。
+    fn read_metadata(&mut self, n_kv: usize) -> R<u64> {
+        let mut alignment = DEFAULT_ALIGNMENT;
+        for _ in 0..n_kv {
+            let key_len = self.len()?;
+            let is_alignment = if key_len == b"general.alignment".len() {
+                let mut k = [0u8; 17];
+                self.fill(&mut k)?;
+                &k == b"general.alignment"
+            } else {
+                self.skip(key_len)?;
+                false
+            };
+            let t = self.u32()?;
+            if is_alignment {
+                if t != GGUF_U32 {
+                    return Err("gguf alignment is not a u32");
+                }
+                let a = u64::from(self.u32()?);
+                if a == 0 || !a.is_power_of_two() {
+                    return Err("bad gguf alignment");
+                }
+                alignment = a;
+            } else {
+                self.skip_value(t, 0)?;
+            }
+        }
+        Ok(alignment)
+    }
+
+    /// テンソル情報 `n_tensors` 個。`start` はまだ決まっていない (`place_tensors`)。
+    fn read_tensor_infos(&mut self, n_tensors: usize, alignment: u64) -> R<Vec<RawTensor>> {
+        let mut raw = Vec::new();
+        for _ in 0..n_tensors {
+            let name = String::from_utf8(self.string(MAX_NAME)?).map_err(|_| "gguf tensor name not utf-8")?;
+            let nd = usize::try_from(self.u32()?).map_err(|_| "too many gguf dims")?;
+            if nd == 0 || nd > MAX_DIMS {
+                return Err("unsupported gguf tensor rank");
+            }
+            let mut dims = Vec::with_capacity(nd);
+            for _ in 0..nd {
+                dims.push(self.len()?);
+            }
+            let ne0 = dims[0];
+            dims.reverse();
+            let dtype = Dtype::from_ggml(self.u32()?)?;
+            let mut ob = [0u8; 8];
+            self.fill(&mut ob)?;
+            let off = u64::from_le_bytes(ob);
+            if off % alignment != 0 {
+                return Err("misaligned gguf tensor");
+            }
+            let n = dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d)).ok_or("gguf tensor too large")?;
+            let len = dtype.byte_len(n, ne0)?;
+            raw.push((name, Tensor { dims, dtype, len, start: 0 }, off));
+        }
+        Ok(raw)
+    }
+}
+
+/// (名前, テンソル, データ部の中のオフセット)
+type RawTensor = (String, Tensor, u64);
+
+/// 名前の重複を弾き、データ部の始まり `data_start` からのオフセットをファイル中の位置にして、ファイルの長さ `end` に収まるか確かめる。
+fn place_tensors(raw: Vec<RawTensor>, data_start: u64, end: u64) -> R<Vec<(String, Tensor)>> {
+    let mut seen = HashSet::with_capacity(raw.len());
+    if !raw.iter().all(|(name, _, _)| seen.insert(name.as_str())) {
+        return Err("duplicate gguf tensor name");
+    }
+    drop(seen);
+    let mut infos: Vec<(String, Tensor)> = Vec::with_capacity(raw.len());
+    for (name, mut t, off) in raw {
+        let start = data_start.checked_add(off).ok_or("gguf truncated")?;
+        let len = u64::try_from(t.len).map_err(|_| "gguf truncated")?;
+        if start.checked_add(len).ok_or("gguf truncated")? > end {
+            return Err("gguf truncated");
+        }
+        t.start = start;
+        infos.push((name, t));
+    }
+    Ok(infos)
 }
 
 /// 固定長のメタデータ型の大きさ (文字列・配列・未知の型は None)。
@@ -221,75 +308,11 @@ impl<S: Read + Seek> Gguf<S> {
             return Err("too many gguf metadata entries");
         }
 
-        let mut alignment = DEFAULT_ALIGNMENT;
-        for _ in 0..n_kv {
-            let key_len = h.len()?;
-            let is_alignment = if key_len == b"general.alignment".len() {
-                let mut k = [0u8; 17];
-                h.fill(&mut k)?;
-                &k == b"general.alignment"
-            } else {
-                h.skip(key_len)?;
-                false
-            };
-            let t = h.u32()?;
-            if is_alignment {
-                if t != 4 {
-                    return Err("gguf alignment is not a u32");
-                }
-                let a = u64::from(h.u32()?);
-                if a == 0 || !a.is_power_of_two() {
-                    return Err("bad gguf alignment");
-                }
-                alignment = a;
-            } else {
-                h.skip_value(t, 0)?;
-            }
-        }
-
-        // (名前, テンソル, データ部の中のオフセット)
-        let mut raw = Vec::new();
-        for _ in 0..n_tensors {
-            let name = String::from_utf8(h.string(MAX_NAME)?).map_err(|_| "gguf tensor name not utf-8")?;
-            let nd = usize::try_from(h.u32()?).map_err(|_| "too many gguf dims")?;
-            if nd == 0 || nd > MAX_DIMS {
-                return Err("unsupported gguf tensor rank");
-            }
-            let mut dims = Vec::with_capacity(nd);
-            for _ in 0..nd {
-                dims.push(h.len()?);
-            }
-            let ne0 = dims[0];
-            dims.reverse();
-            let dtype = Dtype::from_ggml(h.u32()?)?;
-            let mut ob = [0u8; 8];
-            h.fill(&mut ob)?;
-            let off = u64::from_le_bytes(ob);
-            if off % alignment != 0 {
-                return Err("misaligned gguf tensor");
-            }
-            let n = dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d)).ok_or("gguf tensor too large")?;
-            let len = dtype.byte_len(n, ne0)?;
-            raw.push((name, Tensor { dims, dtype, len, start: 0 }, off));
-        }
-
+        let alignment = h.read_metadata(n_kv)?;
+        let raw = h.read_tensor_infos(n_tensors, alignment)?;
         let data_start = h.pos.checked_next_multiple_of(alignment).ok_or("gguf truncated")?;
         drop(h);
-        let mut seen = HashSet::with_capacity(raw.len());
-        if !raw.iter().all(|(name, _, _)| seen.insert(name.as_str())) {
-            return Err("duplicate gguf tensor name");
-        }
-        drop(seen);
-        let mut infos: Vec<(String, Tensor)> = Vec::with_capacity(raw.len());
-        for (name, mut t, off) in raw {
-            let start = data_start.checked_add(off).ok_or("gguf truncated")?;
-            let len = u64::try_from(t.len).map_err(|_| "gguf truncated")?;
-            if start.checked_add(len).ok_or("gguf truncated")? > end {
-                return Err("gguf truncated");
-            }
-            t.start = start;
-            infos.push((name, t));
-        }
+        let infos = place_tensors(raw, data_start, end)?;
         Ok(Self { src, infos })
     }
 
