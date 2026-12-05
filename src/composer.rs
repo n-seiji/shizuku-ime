@@ -562,7 +562,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 読みに足して見せる、未確定のローマ字のかな。n だけなら ん (次の打鍵で `mina` の な や `ny` に差し替わる)、それ以外は空。
     /// かなを入力中 (Typing::Kana の Editing) で、Enter の flush が組成を英語として扱い直さない (raw で確定しない) ときだけ。
-    /// 扱い直す組成 (ASCII のまま残ったかながある) は、n も打鍵のまま見せる。英語分割は読みに ん を足す側で、`preedit` が分割ごと作り直す。この条件を決めるのはここだけ。
+    /// 扱い直す組成 (ASCII のまま残ったかながある) は、n も打鍵のまま見せる。英語分割は読みに ん を足す側で、`shown_split` が打ち終えた形の分割に切り替える。この条件を決めるのはここだけ。
     /// 判定は `settle(.., enter = true)`、つまり Enter の確定と同じ判定 (Space や記号のキーの flush ではなく)。下線と Enter の確定が同じ文字列になるように、Enter が flush して英語 (raw) に直さない組成だけ ん を足す。
     /// `kyouha5kmn` は Enter の判定ではかなのままなので、下線も確定も 今日は5kmん。
     fn pending_kana(&self) -> &'static str {
@@ -824,9 +824,6 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if english && self.is_whole_word_typed() {
             return Settle::Dangling;
         }
-        // 見えている分割に未確定のローマ字が付いている間 (artifactwok の artifactをk) は、その表示のまま確定する。
-        // 変換するのは読み (pending を含めない) だけで、pending は変換結果のあとにそのまま付く (`fix_english_split`、下線 (`preedit`) と同じ)。
-        // n だけは対象外: 確定で ん になり、分割の読みに入る (kousin の n)。
         if let Some(split) = self.shown_split() {
             return Settle::Mixed(split);
         }
@@ -911,7 +908,10 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
     }
 
-    /// 下線付きで見せ、Enter で確定する英語分割 (`settle` と同じ分割)。
+    /// 下線付きで見せ、Enter で確定する英語分割。
+    /// 見えている分割に未確定のローマ字が付いている間 (artifactwok の artifactをk) は、その表示のまま確定する。
+    /// 変換するのは読み (pending を含めない) だけで、pending は変換結果のあとにそのまま付く (`fix_english_split`、下線 (`preedit`) と同じ)。
+    /// n だけは対象外: 確定で ん になり、分割の読みに入る (kousin の n)。
     /// 子音が未確定のローマ字か区切りかで分割を変えない (Space の flush で取り込んだあとに取り消しても同じ表示)。
     fn shown_split(&self) -> Option<english_split::Split> {
         self.english_split(false).filter(|s| !s.pending.is_empty() && s.pending != PENDING_N).or_else(|| self.english_split(true))
@@ -968,7 +968,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     /// `english_split::split` に辞書を渡したもの。控え (`split_memo`) を通らない。
-    fn split_raw(&self, raw: &str, finished: bool) -> Option<english_split::Split> {
+    fn split_uncached(&self, raw: &str, finished: bool) -> Option<english_split::Split> {
         english_split::split(
             raw,
             finished,
@@ -989,7 +989,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if let Some((_, split)) = self.split_memo.borrow()[usize::from(finished)].as_ref().filter(|(held, _)| *held == raw) {
             return split.clone();
         }
-        let split = self.split_raw(&raw, finished);
+        let split = self.split_uncached(&raw, finished);
         self.split_memo.borrow_mut()[usize::from(finished)] = Some((raw, split.clone()));
         split
     }
@@ -1378,7 +1378,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             |kana| self.engine.has_reading(kana),
             |w| self.lexicon.knows_english(w) || self.lexicon.is_dev_word(w) || self.lexicon.is_english_word(w),
             |w| self.lexicon.is_english_prefix(w),
-            |w| self.split_raw(w, false).is_some(),
+            |w| self.split_uncached(w, false).is_some(),
         )
     }
 
@@ -1400,8 +1400,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
         let pinned = self.pin.as_ref().map_or(0, Pin::reading_len);
         let before_rest: String = before.iter().map(Segment::reading).collect::<String>().chars().skip(pinned).collect();
-        let kana_only = !before.is_empty() && before.iter().all(|s| matches!(s, Segment::Kana { .. }) && !s.has_ascii_kana());
-        let reused = self.reusable_before(&run, &before, kana_only, &before_rest, pinned);
+        let reused = self.reusable_before(&run, &before, &before_rest, pinned);
         let head = split.head.clone();
         let pending = split.pending.clone();
         let tail_kana = split.tail_kana();
@@ -1410,7 +1409,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.reset_candidates();
         let prefixes = match reused {
             Some(list) => list,
-            None if self.converts_before(kana_only, &before_rest) => self.convert_mixed("", &before_rest),
+            None if self.converts_before(&before, &before_rest) => self.convert_mixed("", &before_rest),
             None => Vec::new(),
         };
         let tails = self.convert_mixed(&head, &tail_kana);
@@ -1422,15 +1421,17 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     /// 略語の手前のかなを engine で変換するか (かなだけで、固定中か live で十分な長さがあるとき)。
-    fn converts_before(&self, kana_only: bool, before_rest: &str) -> bool {
+    fn converts_before(&self, before: &[Segment], before_rest: &str) -> bool {
+        let kana_only = !before.is_empty() && before.iter().all(|s| matches!(s, Segment::Kana { .. }) && !s.has_ascii_kana());
         kana_only && !before_rest.is_empty() && (self.pin.is_some() || self.live_converts(before_rest))
     }
 
     /// 略語の手前の見え方の候補を、変換し直さずに使えるなら返す。
     /// 控えた結果 (`acronym_prefix`) は、手前の読みと固定の長さが同じ間だけ使い回す。手前が組み替え済みの略語を含むときは、見えている候補列から今回の略語の打鍵を除いたものを使う。
     /// 手前を変換しない条件 (非 live) でも、手前がかなだけなら控えの変換結果は使わない。
-    fn reusable_before(&self, run: &AcronymRun, before: &[Segment], kana_only: bool, before_rest: &str, pinned: usize) -> Option<Vec<Candidate>> {
-        let convert = self.converts_before(kana_only, before_rest);
+    fn reusable_before(&self, run: &AcronymRun, before: &[Segment], before_rest: &str, pinned: usize) -> Option<Vec<Candidate>> {
+        let convert = self.converts_before(before, before_rest);
+        let kana_only = !before.is_empty() && before.iter().all(|s| matches!(s, Segment::Kana { .. }) && !s.has_ascii_kana());
         let key = format!("{pinned}:{before_rest}");
         let cached = self.acronym_prefix.as_ref().filter(|(k, list)| *k == key && !(convert && list.is_empty()));
         if let Some((_, list)) = cached {
