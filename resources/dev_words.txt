@@ -410,6 +410,13 @@ ipv4
 ipv6
 mp4
 neovim
+maintain
+tokenizer
+tokenization
+readonly
+dependency
+generate
+manage
 # インフラ・クラウド・DevOps・Web の語を足したもの。日本語の語として普通に打つ読み (deno = での, bun = ぶん, ci = し, uri = うり, jotai, nat, yum, qa = くぁ) と、日本語の打ちかけの途中で語になる綴り (dom = ども, nomad = のまど, nodemon = のでもない) は入れない。monorepo はモノレポへの変換を残すため入れない。
 infra
 infrastructure

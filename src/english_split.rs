@@ -22,6 +22,95 @@ const NOUN_MIN_KANA: usize = 3;
 /// 名詞と見なす見出しの最大のかな数。長い読みで辞書の問い合わせを増やさないための上限 (辞書の見出しはほぼこれより短い)。
 const NOUN_MAX_KANA: usize = 10;
 
+/// 変換できない子音の手前でかなが何単位続いたら、きれいな日本語の打ち間違いと見なして英語にしないか。
+/// 辞書に無い頭を子音で終わる外来の綴りとして切るのも、これ未満のときだけ。`Composer::stray_consonant_is_english` と共有する。
+pub const JAPANESE_RUN_MIN: usize = 4;
+
+/// 複合語 (datasource) の各部分の最小の長さ。
+const COMPOUND_PART_MIN: usize = 4;
+
+/// 語のあとにそのまま付く活用・派生の語尾。
+const SUFFIXES: [&str; 8] = ["s", "es", "d", "ed", "ing", "er", "ers", "ly"];
+
+/// 語尾が付くときに語末が変わる形 (generate → generating, commit → committed) の語尾。
+const STEM_CHANGING_SUFFIXES: [&str; 4] = ["ing", "ed", "er", "ers"];
+
+/// 知られた語 (表の英語・開発用語の一覧・覚えた語) の最長の長さ。表の英語は 20 字 (buckminsterfullerene)、開発用語は 14 字 (infrastructure)、
+/// 覚えた語は 24 字まで (`english_memory::is_memorable`)。データがこれを超えたらテストが落ちる。
+const WORD_MAX_LEN: usize = 24;
+
+const fn longest(list: &[&str]) -> usize {
+    let mut max = 0;
+    let mut i = 0;
+    while i < list.len() {
+        if list[i].len() > max {
+            max = list[i].len();
+        }
+        i += 1;
+    }
+    max
+}
+
+/// 知られた語の形 (`is_known_form`) の最長の長さ: 語 2 つの複合語に語尾が付いた形 (活用形は語 1 つ + 語尾 + 重ねた子音 1 字で、これより短い)。
+/// これより長い打鍵列は語の判定に問い合わせず、知られた形ではない。打鍵列全体を毎打鍵調べても、打鍵列が長くなるほど遅くならないようにする。
+pub const KNOWN_FORM_MAX_LEN: usize = 2 * WORD_MAX_LEN + longest(&SUFFIXES);
+
+/// 打鍵列 typed が、知られた語 (`is_known`) そのもの、その活用形・派生形、または知られた語 2 つの複合語か。
+/// 活用形は `SUFFIXES` を付けた形と、語末の変わる形 (queries ← query, generating ← generate, committed ← commit)。
+/// 複合語は各部分が 4 文字以上 (datasource, readonly, autocomplete) で、`SUFFIXES` が付いてもよい。
+/// `Composer::stray_consonant_is_english` と `split` が共有する (かなが長く続いても英語として扱う語の判定)。
+pub fn is_known_form(typed: &str, is_known: impl Fn(&str) -> bool) -> bool {
+    // 知られた語の形は `KNOWN_FORM_MAX_LEN` 以下。長い打鍵列 (長い日本語) は、複合語・語尾の探索 (打鍵列の長さの 2 乗) に入らず否定する。
+    if typed.len() > KNOWN_FORM_MAX_LEN {
+        return false;
+    }
+    let compound = |word: &str| {
+        (COMPOUND_PART_MIN..=word.len().saturating_sub(COMPOUND_PART_MIN))
+            .any(|i| word.is_char_boundary(i) && is_known(&word[..i]) && is_known(&word[i..]))
+    };
+    let base = |word: &str| is_known(word) || compound(word);
+    let doubled = |stem: &str| matches!(stem.as_bytes(), [.., x, y] if x == y && x.is_ascii_alphabetic()) && is_known(&stem[..stem.len() - 1]);
+    base(typed)
+        || SUFFIXES.iter().any(|end| typed.strip_suffix(end).is_some_and(base))
+        || ["ies", "ied"].iter().any(|end| typed.strip_suffix(end).is_some_and(|stem| is_known(&format!("{stem}y"))))
+        || STEM_CHANGING_SUFFIXES.iter().any(|end| {
+            typed.strip_suffix(end).is_some_and(|stem| is_known(&format!("{stem}e")) || doubled(stem))
+        })
+}
+
+/// 打鍵列 typed が、知られた語の形 (`is_known_form`) の頭に、`TAILS` の語の始まり (かな 1 つ分を含む途中まで) を打ちかけた形か。
+/// 続きは、かなが `TAILS` の語で始まる (split が切る形) か、`TAILS` の語の途中のかな (か は から の途中) と 2 字以下の未確定のローマ字だけ。
+/// 打ちかけの間 (commandka, commandkar) も、切れたあと (commandkara) と同じく英語の頭として扱うための判定。
+pub fn is_known_form_with_tail(typed: &str, is_known: impl Fn(&str) -> bool) -> bool {
+    // 頭は知られた語の形なので `KNOWN_FORM_MAX_LEN` 以下: 切る位置もそこまで。頭の判定 (頭だけで決まる) を、続き全体を読むローマ字変換 (`is_tail_start`) より先にする。
+    let last = KNOWN_FORM_MAX_LEN.min(typed.len().saturating_sub(1));
+    (2..=last).any(|i| typed.is_char_boundary(i) && is_known_form(&typed[..i], &is_known) && is_tail_start(&typed[i..]))
+}
+
+/// 名詞のあとによく続くが `TAILS` に無い語。ここでは切らない (確定は今までどおり打鍵のまま) が、
+/// 知られた語のあとに続いても かな に戻さず英語の表示を保つ (commandnado を こっまんdなど にしない)。
+const NOUN_FOLLOWERS: [&str; 12] = ["だ", "など", "なら", "なの", "なん", "みたい", "じゃ", "かも", "しか", "ばかり", "たち", "や"];
+
+/// 続き rest が、`TAILS` か `NOUN_FOLLOWERS` の語で始まるかな、またはその語の途中までのかなと短い未確定のローマ字か。
+fn is_tail_start(rest: &str) -> bool {
+    let followers = || TAILS.iter().chain(NOUN_FOLLOWERS.iter());
+    if !rest.bytes().all(|b| b.is_ascii_lowercase()) {
+        return false;
+    }
+    let (units, pending) = convert(rest, false);
+    if has_ascii(&units) {
+        return false;
+    }
+    let mut prefix = String::new();
+    if units.iter().any(|(_, kana)| {
+        prefix.push_str(kana);
+        followers().any(|tail| *tail == prefix)
+    }) {
+        return true;
+    }
+    pending.len() <= 2 && (prefix.is_empty() || followers().any(|tail| tail.len() > prefix.len() && tail.starts_with(&prefix)))
+}
+
 /// 助詞で始まらない続き (loginjinihiraku の じに…) を許すとき、頭に含まれているべき字。
 /// 日本語のローマ字ではほぼ使わない (l, x は小文字かなだけ)。time + い (timei) のような日本語の打ち間違いを切らないための歯止め。
 const FOREIGN_LETTERS: [char; 4] = ['l', 'q', 'v', 'x'];
@@ -110,18 +199,38 @@ fn not_japanese(head: &str, is_japanese: &impl Fn(&str) -> bool) -> bool {
     has_ascii(&units) || !pending.is_empty() || !is_japanese(&kana)
 }
 
+/// かな c が前のかな prev のあとに来て、外来語の綴りの切れ端 (ぁぃぅぇぉゎ、i 段でないあとのゃゅょ) か。
+fn foreign_kana(prev: Option<char>, c: char) -> bool {
+    matches!(c, 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゎ') || (YOUON.contains(&c) && !prev.is_some_and(|p| I_ROW.contains(&p)))
+}
+
 /// 続きのかなが、外来語の綴りの切れ端ではなく日本語として自然か。ぁぃぅぇぉゎは含まず、ゃゅょは i 段のあとだけ。
 fn natural_kana(tail: &[(String, String)]) -> bool {
     let mut prev = None;
     for c in tail.iter().flat_map(|(_, kana)| kana.chars()) {
-        let small = matches!(c, 'ぁ' | 'ぃ' | 'ぅ' | 'ぇ' | 'ぉ' | 'ゎ');
-        let bad_youon = YOUON.contains(&c) && !prev.is_some_and(|p| I_ROW.contains(&p));
-        if small || bad_youon {
+        if foreign_kana(prev, c) {
             return false;
         }
         prev = Some(c);
     }
     true
+}
+
+/// 単位ごとのかな (kanas) の先頭から、ASCII のまま残った子音も外来語の切れ端 (ceiling の せいぃ) も含まない単位がいくつ続くか。
+/// 打鍵がローマ字でない区切り (数字・記号) は呼ぶ側が渡さない。
+pub fn clean_run<'a>(kanas: impl IntoIterator<Item = &'a str>) -> usize {
+    let mut prev = None;
+    let mut run = 0;
+    for kana in kanas {
+        for c in kana.chars() {
+            if c.is_ascii_alphabetic() || foreign_kana(prev, c) {
+                return run;
+            }
+            prev = Some(c);
+        }
+        run += 1;
+    }
+    run
 }
 
 /// 続きのかなの先頭が、辞書にあるカタカナ語の読み (ちぇっく → チェック, ふぁいる, ぺーじ) で、その読みに小さいかな (ぇ ぁ) が含まれ、残りが自然なかなか。
@@ -259,10 +368,12 @@ pub fn split(
     // 見出しの前方一致 (とどが は とどがわ の先頭) までは見ない: todoga まで英語でなくなるため。打鍵の途中 (todono〜todonotumar) は todoの… で、見出しになった時点 (todonotumari) で日本語に戻る。
     // 全体のかなは 1 回だけ作り (打ちかけでも Enter でも同じ判定になるよう、未確定の n は ん として)、見出しになる長さを覚える。
     let whole_reading = std::cell::OnceCell::new();
+    // 全体を確定まで変換した単位 (crosses_headword と clean_units が共有する)。
+    let finished_units = std::cell::OnceCell::new();
     let crosses_headword = |head: &str| {
         // (単位の打鍵の始まる位置, その単位までのかなの数) の並びと、見出しになるかなの数。かなにならない単位 (未確定の子音) の手前まで。
         let (starts, headword_lens): &(Vec<(usize, usize)>, Vec<usize>) = whole_reading.get_or_init(|| {
-            let (units, _) = convert(raw, true);
+            let units = finished_units.get_or_init(|| convert(raw, true).0);
             let (mut at, mut count, mut kana) = (0, 0, String::new());
             let mut starts = Vec::new();
             for (typed, k) in units.iter().take_while(|(_, k)| !k.chars().any(|c| c.is_ascii_alphabetic())) {
@@ -335,6 +446,21 @@ pub fn split(
             .collect();
         (2..raw.len()).rev().find_map(|i| relaxed_at(&boundaries, i))
     };
+    // 知られた語の形 (parameters, deployed, datasource)。かなが長く続く頭でも、打ち間違いでなく英語の頭として切る。
+    let known_form = |head: &str| is_known_form(head, |w| knows(w) || is_dev_word(w) || (w.len() >= DICTIONARY_MIN_LEN && is_dictionary_word(w)));
+    // 先頭から数えた、ローマ字からかなになった単位の終わりの位置 (clean_run まで)。頭の手前のかなが何単位続くかの数え直しをしない。
+    let clean_ends = std::cell::OnceCell::new();
+    let clean_units = |i: usize| {
+        let ends: &Vec<usize> = clean_ends.get_or_init(|| {
+            let units = finished_units.get_or_init(|| convert(raw, true).0);
+            let run = clean_run(units.iter().map(|(_, kana)| kana.as_str()));
+            units.iter().take(run).scan(0, |end, (typed, _)| {
+                *end += typed.len();
+                Some(*end)
+            }).collect()
+        });
+        ends.iter().take_while(|&&end| end <= i).count()
+    };
     // 語と分かる頭を先に、長い順で試す。語でない頭 (子音で終わる外来の綴り) は短い順で試す。長い順だと
     // artifactwokousinnsite を artifactwokousinn + して と切ってしまうため。
     (2..raw.len())
@@ -343,7 +469,7 @@ pub fn split(
         .or_else(|| {
             (2..raw.len()).find_map(|i| {
                 let consonant_end = !raw[..i].ends_with(['a', 'i', 'u', 'e', 'o']);
-                (letters_only && consonant_end && foreign).then(|| split_at(i, false)).flatten()
+                (letters_only && consonant_end && foreign && (clean_units(i) < JAPANESE_RUN_MIN || known_form(&raw[..i]))).then(|| split_at(i, false)).flatten()
             })
         })
         .or_else(|| letters_only.then(relaxed).flatten())
@@ -504,6 +630,119 @@ mod tests {
         assert_eq!(shown("saikinnhaz"), None);
         assert_eq!(shown("sakihodohanasitakenndesug"), None);
         assert_eq!(shown("kittok"), None);
+    }
+
+    #[test]
+    fn かなが_4_単位以上続いたあとの子音で終わる語は辞書に無くても英単語の頭にしない() {
+        assert_eq!(shown("kyouhaiitenkidesuneksdesu"), None);
+        assert_eq!(shown("hogehogehoeksdesu"), None);
+        // 4 単位に満たなければ今までどおり分ける。
+        assert_eq!(shown("hogeksdesu").as_deref(), Some("hogeksです"));
+    }
+
+    const KNOWN: [&str; 14] = [
+        "maintain", "repository", "query", "generate", "rebase", "commit", "run", "data", "source", "read", "only", "auto", "complete", "git",
+    ];
+
+    fn known_form(typed: &str) -> bool {
+        is_known_form(typed, |w| KNOWN.contains(&w))
+    }
+
+    #[test]
+    fn 知られた語とその活用形と複合語は知られた形と見なす() {
+        for typed in [
+            "gits", "maintainers", "maintaining", "maintained", "maintainer", "repositories", "queries", "queried",
+            "generating", "generated", "rebasing", "rebaser",
+            "committed", "committing", "committer", "running",
+            "datasource", "readonly", "autocomplete", "datasources", "autocompleted",
+        ] {
+            assert!(known_form(typed), "{typed}");
+        }
+    }
+
+    #[test]
+    fn 知られた語に見えない打鍵列は知られた形と見なさない() {
+        for typed in ["", "s", "hogehogehoeks", "kyouhaiitenkidesuneks", "gitx", "gitsx", "datax", "dataso", "queryies", "ing", "ies"] {
+            assert!(!known_form(typed), "{typed}");
+        }
+        // 複合語の部分は 4 文字以上 (git + read は 3 文字の git があるので対象外)。
+        assert!(!known_form("gitread"));
+    }
+
+    /// 問い合わせの回数と、問い合わせた語のいちばん長い長さを数える語の判定。
+    struct Counting {
+        calls: std::cell::Cell<usize>,
+        longest: std::cell::Cell<usize>,
+    }
+
+    impl Counting {
+        fn new() -> Self {
+            Self { calls: std::cell::Cell::new(0), longest: std::cell::Cell::new(0) }
+        }
+        fn ask(&self, word: &str) -> bool {
+            self.calls.set(self.calls.get() + 1);
+            self.longest.set(self.longest.get().max(word.len()));
+            false
+        }
+    }
+
+    #[test]
+    fn 知られた語の形の上限より長い打鍵列は_語の判定に問い合わせずに否定する() {
+        let too_long = "a".repeat(KNOWN_FORM_MAX_LEN + 1);
+        assert!(!is_known_form(&too_long, |_| panic!("語の判定に問い合わせてはいけない")));
+        // 上限ちょうどは問い合わせる (複合語の頭の部分を引く)。
+        let counting = Counting::new();
+        assert!(!is_known_form(&"a".repeat(KNOWN_FORM_MAX_LEN), |w| counting.ask(w)));
+        assert!(counting.calls.get() > 0);
+    }
+
+    #[test]
+    fn 知られた語の形の上限は_最長の語2つの複合語に最長の語尾が付いた形まで通す() {
+        let (a, b) = ("a".repeat(WORD_MAX_LEN), "b".repeat(WORD_MAX_LEN));
+        let typed = format!("{a}{b}ers");
+        assert_eq!(typed.len(), KNOWN_FORM_MAX_LEN);
+        assert!(is_known_form(&typed, |w| w == a || w == b));
+        assert!(!is_known_form(&format!("{typed}s"), |w| w == a || w == b));
+    }
+
+    #[test]
+    fn 知られた語の形の問い合わせは_打鍵列が長くなっても増えず_上限より長い語を引かない() {
+        let phrase = "kyouhaiitenkidesune";
+        let counted = |len: usize| {
+            let counting = Counting::new();
+            let typed: String = phrase.repeat(len / phrase.len() + 1).chars().take(len).collect();
+            assert!(!is_known_form_with_tail(&typed, |w| counting.ask(w)), "len {len}");
+            assert!(!is_known_form(&typed, |w| counting.ask(w)), "len {len}");
+            assert!(counting.longest.get() <= KNOWN_FORM_MAX_LEN, "len {len}: {}", counting.longest.get());
+            counting.calls.get()
+        };
+        let at_cap = counted(KNOWN_FORM_MAX_LEN + 2);
+        assert!(at_cap > 0);
+        for len in [200, 1000, 5000] {
+            assert_eq!(counted(len), at_cap, "len {len}");
+        }
+    }
+
+    #[test]
+    fn 知られた語の形の上限は_表と開発用語の一覧と覚える語の最長以上() {
+        let table = crate::loanword::parse(include_str!("../resources/loanwords.tsv"));
+        let longest_table = crate::loanword::words(&table).into_iter().map(str::len).max().unwrap_or(0);
+        let longest_dev = crate::loanword::parse_words(include_str!("../resources/dev_words.txt")).iter().map(String::len).max().unwrap_or(0);
+        assert!(longest_table > 0 && longest_dev > 0, "データが読めていない");
+        assert!(longest_table.max(longest_dev) <= WORD_MAX_LEN, "table {longest_table} dev {longest_dev}");
+        assert!(crate::english_memory::is_memorable(&"a".repeat(WORD_MAX_LEN)));
+        assert!(!crate::english_memory::is_memorable(&"a".repeat(WORD_MAX_LEN + 1)));
+        assert_eq!(longest(&SUFFIXES), 3);
+    }
+
+    #[test]
+    fn かなの単位は_ascii_のまま残ったかなと外来語の切れ端の手前まで数える() {
+        let clean_units = |raw: &str| clean_run(convert(raw, true).0.iter().map(|(_, kana)| kana.as_str()));
+        assert_eq!(clean_units("hogehogehoeks"), 6);
+        assert_eq!(clean_units("kyouhaiitenki"), 8);
+        assert_eq!(clean_units("hogeks"), 2);
+        assert_eq!(clean_units("ceilingfan"), 2, "せい の次の ぃ で止まる");
+        assert_eq!(clean_units("katta"), 3, "kat の っ も 1 単位");
     }
 
     #[test]

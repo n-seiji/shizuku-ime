@@ -25,8 +25,9 @@ Rule: the underline is what Enter commits.
 - Dev word with digits after the first letter (`base64`, `utf8`): English only on a whole match (`base6` -> ばせ6).
 - A digit continuing it joins the English composition (`Composer::digit_continues_dev_word`). Without that the digit would commit the word and Enter would pass through as a newline. `git1`: `git` + `1`.
 - Otherwise a trailing consonant follows the kana (`kyout` -> きょうt); no kana (`k`, `kk`): raw.
+- A stray consonant in the middle stays kana too once 4+ clean units precede it (`hogehogehoeks` -> ほげほげほえks); with fewer, or a known form (`merges`), it is English. See composer.md "Stray consonant after Japanese text".
 - Enter: leftover ASCII kana (`km`) makes it English only if the underline is (`Composer::settle`, `enter`; `is_english_charset`, as `is_typing_english`): `kyouha5km` -> 今日は5km, `min(x`; `kyouhakm` raw.
-- Space, digit, symbol flushes: any leftover ASCII kana -> English (`min(x` + `)`, `a11y<space>`).
+- Space, digit, symbol flushes: leftover ASCII kana -> English (`min(x` + `)`, `a11y<space>`), unless 4+ clean units precede it (`hogehoge(x)` -> ほげほげ（x）).
 - Space flushes a pending consonant, commits lowercase-only raw (`kyout<space>` -> `kyout `); not in the oracle.
 
 ## Judge bench

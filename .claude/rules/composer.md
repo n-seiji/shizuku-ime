@@ -71,6 +71,41 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
 - Underline and Enter share one split (`Composer::shown_split`: pending romaji or leftover consonant as pending, not a lone `n`; else the finished one): `<live>gitwok<space><esc>` stays gitをk.
 - `Composer::english_split` memoizes per finished / not finished, keyed by typed text (`split_memo`), since one key asks several times. Dropped on commit, the only time the English memory changes.
 - A whole English word typed as English shows unsplit (`gitignore`), as `settle` does.
+- Live keeps no split that cuts it either (`shows_whole_word`, shared by `preedit` and `sync_live_split`; `refresh` judges a whole word before building a live split): `<live>maintain<enter>` is maintain, not main + たいん.
+
+## Stray consonant after Japanese text
+
+`hogehogehoeks` -> ほげほげほえks: one typo no longer turns a long Japanese composition into raw English.
+
+- A consonant that cannot become kana (`Segment::has_ascii_kana`) signals English only through `Composer::stray_consonant_is_english`. `is_typing_english` (underline) and `settle` (Enter and the other flushes) share it, so underline and Enter agree.
+- Clean units are counted from the start (`Composer::clean_japanese_units` -> `english_split::clean_run`): one `Segment::Kana` each (`kyo`, ん; a sokuon っ is its own unit, so `katta` is 3).
+- A `-` that became ー is a unit: `ra-mennwotabetaiks` -> らーめんをたべたいks.
+- The count stops at the first ASCII kana, a non-letter segment (digit, symbol), or a foreign small kana (ぁぃぅぇぉゎ; ゃゅょ not after an i-row kana: `ceilingfan` = せいぃん).
+- With `english_split::JAPANESE_RUN_MIN` (4)+ clean units the typo stays kana, consonants where typed. Live and Space convert the reading; punctuation follows the Japanese rule (`hogehogehoeks.` -> ほげほげほえks。).
+- Fewer than 4 units: English as before (`merges`; `hogeksdesu` -> hogeksです).
+- A known form stays English at any length (`english_split::is_known_form`): a known word, + `s es d ed ing er ers ly`, ies / ied from y, ing / ed / er after a dropped e or a doubled consonant, or a compound of two known words of 4+ letters (`maintainers`, `datasource`).
+- `is_known_form` is false above `english_split::KNOWN_FORM_MAX_LEN` (51 = two 24-letter words + a 3-letter ending; a test fails if the data outgrows it), and `is_known_form_with_tail` checks the head before converting the rest, so the per-key cost does not grow with the typed length.
+- A known form + the start of a `TAILS` or `NOUN_FOLLOWERS` word stays English while typed (`is_known_form_with_tail`: `commandg`, `commandnado`); `commandkara` splits as before.
+- A prefix of a dictionary or dev word stays English (`is_english_prefix`, `is_dev_word_prefix`: `appointm`). A learned word has no prefix check.
+- `english_split::split`, unknown-head branch (a consonant-ending head that is no known word): same count and `is_known_form`. `kyouhaiitenkidesuneksdesu` stays kana.
+- Backspace that empties the pending romaji puts the last failed consonant back into it (`Composer::thaw_failed_consonant`, Kana / English typing without a `Literal` segment): `hogehogehoeks<bs>a` -> ほげほげほえか.
+- `fold_acronym` still refuses a composition holding an ASCII kana: an acronym typed after the typo stays typed letters (`hogehogehoeksURL` -> ほげほげほえksURL).
+- A digit or symbol after 4+ units does not make a later stray consonant English on any flush (`hogehoge(x)` -> ほげほげ（x）). Main's flush rule (any leftover ASCII kana is English: `min(x` + `)`, `a11y<space>`) now holds only with fewer than 4 units before it.
+- Compositions with a head (acronym fold, English split, digit dev word) are not covered: `clean_japanese_units` stops at the first segment that is not kana. Not decided, unchanged from main:
+  - One pending consonant stays as typed after the head (`URLmohogehogek` -> URLもほげほげk).
+  - A second one gives the typed keys, because the fold is given up or the composition is English (`URLmohogehogeks`, `devkankyouhogeks`).
+  - The `-` path keeps kana (`APIsa-ba-hogeks` -> APIさーばーほげks, `gitwo-hogehogeks`).
+
+**Known limits**
+- A typo within the first 3 units is still raw (`sorehaks`).
+- A text whose first 4 units hold a loanword small kana is still raw (`kyouhafairuwohirakuks`: ふぁ ends the count at 3).
+- An unlisted English word with 4+ clean units becomes kana (`incorrect` -> いんこっれct). Add it to `dev_words.txt`; F10 still commits the typed text.
+- Measured on every 8th 6-12 letter word of /usr/share/dict/words (20,183): 567 turn to kana (`apparently`, `succinct`), 3 go the other way (`householder`).
+- A typo string already in the English memory stays known, so it stays English.
+- Japanese whose romaji is a known form is still raw with a typo (`jirasitest`).
+- The Backspace rule does not cover letters still pending after the Backspace (`opensearchw<bs>a` -> おぺんせあrcは).
+- It does not cover a key that followed ん either (`appointment<bs>a` -> あっぽいんtめんあ), nor a Backspace out of a Space conversion (`hogehogehoeks<space><bs>a`).
+- The second stray consonant after a head gives the typed keys, not kana (see above).
 
 ## Uppercase acronym + particle
 
