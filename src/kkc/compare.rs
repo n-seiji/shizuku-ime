@@ -1,6 +1,6 @@
 //! Swift 版の golden (tools/golden/*.jsonl.gz) と Rust 版の変換結果を比べる差分ツール (`--kkc-compare`)。
 //!
-//! golden の読み込みは `gzip -dc` を外部コマンドで呼び、JSON は下の小さなパーサで読む (依存を増やさない)。
+//! golden の読み込みは `gzip -dc` を外部コマンドで呼ぶ (gzip を読む依存は足さない)。
 //! 同点 (value の f32 bit が等しい連続区間) の入れ替わりは差としない。
 #![forbid(unsafe_code)]
 
@@ -10,211 +10,10 @@ use std::process::Command;
 use std::time::Instant;
 
 use regex::Regex;
+use serde_json::Value;
 
 use super::result::{Cand, Converted};
 use super::KkcCore;
-
-// ---------------------------------------------------------------- JSON
-
-#[derive(Debug, Clone)]
-pub enum Json {
-    Null,
-    /// golden に真偽値は出てこないので値は持たない
-    Bool,
-    Num(f64),
-    Str(String),
-    Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
-}
-
-impl Json {
-    fn get(&self, key: &str) -> Option<&Json> {
-        match self {
-            Json::Obj(kv) => kv.iter().find(|(k, _)| k == key).map(|(_, v)| v),
-            _ => None,
-        }
-    }
-    fn str(&self) -> &str {
-        match self {
-            Json::Str(s) => s,
-            _ => "",
-        }
-    }
-    fn num(&self) -> f64 {
-        match self {
-            Json::Num(n) => *n,
-            _ => 0.0,
-        }
-    }
-    fn arr(&self) -> &[Json] {
-        match self {
-            Json::Arr(a) => a,
-            _ => &[],
-        }
-    }
-}
-
-struct Parser<'a> {
-    b: &'a [u8],
-    i: usize,
-}
-
-impl<'a> Parser<'a> {
-    fn ws(&mut self) {
-        while self.i < self.b.len() && matches!(self.b[self.i], b' ' | b'\n' | b'\r' | b'\t') {
-            self.i += 1;
-        }
-    }
-
-    fn expect(&mut self, c: u8) -> Result<(), String> {
-        if self.b.get(self.i) == Some(&c) {
-            self.i += 1;
-            Ok(())
-        } else {
-            Err(format!("'{}' が必要です (位置 {})", c as char, self.i))
-        }
-    }
-
-    fn value(&mut self) -> Result<Json, String> {
-        self.ws();
-        match self.b.get(self.i).copied() {
-            Some(b'{') => {
-                self.i += 1;
-                let mut kv = Vec::new();
-                self.ws();
-                if self.b.get(self.i) == Some(&b'}') {
-                    self.i += 1;
-                    return Ok(Json::Obj(kv));
-                }
-                loop {
-                    self.ws();
-                    let k = self.string()?;
-                    self.ws();
-                    self.expect(b':')?;
-                    let v = self.value()?;
-                    kv.push((k, v));
-                    self.ws();
-                    match self.b.get(self.i) {
-                        Some(b',') => self.i += 1,
-                        Some(b'}') => {
-                            self.i += 1;
-                            return Ok(Json::Obj(kv));
-                        }
-                        _ => return Err(format!("オブジェクトが閉じていません (位置 {})", self.i)),
-                    }
-                }
-            }
-            Some(b'[') => {
-                self.i += 1;
-                let mut a = Vec::new();
-                self.ws();
-                if self.b.get(self.i) == Some(&b']') {
-                    self.i += 1;
-                    return Ok(Json::Arr(a));
-                }
-                loop {
-                    a.push(self.value()?);
-                    self.ws();
-                    match self.b.get(self.i) {
-                        Some(b',') => self.i += 1,
-                        Some(b']') => {
-                            self.i += 1;
-                            return Ok(Json::Arr(a));
-                        }
-                        _ => return Err(format!("配列が閉じていません (位置 {})", self.i)),
-                    }
-                }
-            }
-            Some(b'"') => Ok(Json::Str(self.string()?)),
-            Some(b't') if self.b[self.i..].starts_with(b"true") => {
-                self.i += 4;
-                Ok(Json::Bool)
-            }
-            Some(b'f') if self.b[self.i..].starts_with(b"false") => {
-                self.i += 5;
-                Ok(Json::Bool)
-            }
-            Some(b'n') if self.b[self.i..].starts_with(b"null") => {
-                self.i += 4;
-                Ok(Json::Null)
-            }
-            Some(_) => {
-                let start = self.i;
-                while self.i < self.b.len() && matches!(self.b[self.i], b'-' | b'+' | b'.' | b'e' | b'E' | b'0'..=b'9') {
-                    self.i += 1;
-                }
-                std::str::from_utf8(&self.b[start..self.i])
-                    .ok()
-                    .and_then(|s| s.parse::<f64>().ok())
-                    .map(Json::Num)
-                    .ok_or_else(|| format!("数値が不正です (位置 {start})"))
-            }
-            None => Err("入力が途中で終わっています".into()),
-        }
-    }
-
-    fn hex4(&mut self) -> Result<u32, String> {
-        let s = self.b.get(self.i..self.i + 4).ok_or("\\u が途中で終わっています")?;
-        self.i += 4;
-        u32::from_str_radix(std::str::from_utf8(s).map_err(|e| e.to_string())?, 16).map_err(|e| e.to_string())
-    }
-
-    fn string(&mut self) -> Result<String, String> {
-        self.expect(b'"')?;
-        let mut out: Vec<u8> = Vec::new();
-        loop {
-            let c = *self.b.get(self.i).ok_or("文字列が閉じていません")?;
-            self.i += 1;
-            match c {
-                b'"' => break,
-                b'\\' => {
-                    let e = *self.b.get(self.i).ok_or("エスケープが途中で終わっています")?;
-                    self.i += 1;
-                    let ch = match e {
-                        b'"' => '"',
-                        b'\\' => '\\',
-                        b'/' => '/',
-                        b'b' => '\u{8}',
-                        b'f' => '\u{c}',
-                        b'n' => '\n',
-                        b'r' => '\r',
-                        b't' => '\t',
-                        b'u' => {
-                            let hi = self.hex4()?;
-                            let cp = if (0xD800..0xDC00).contains(&hi) {
-                                if self.b.get(self.i) == Some(&b'\\') && self.b.get(self.i + 1) == Some(&b'u') {
-                                    self.i += 2;
-                                    let lo = self.hex4()?;
-                                    0x10000 + ((hi - 0xD800) << 10) + (lo.wrapping_sub(0xDC00) & 0x3FF)
-                                } else {
-                                    0xFFFD
-                                }
-                            } else {
-                                hi
-                            };
-                            char::from_u32(cp).unwrap_or('\u{FFFD}')
-                        }
-                        other => return Err(format!("未知のエスケープ \\{}", other as char)),
-                    };
-                    let mut buf = [0u8; 4];
-                    out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                }
-                _ => out.push(c),
-            }
-        }
-        String::from_utf8(out).map_err(|e| e.to_string())
-    }
-}
-
-pub fn parse_json(s: &str) -> Result<Json, String> {
-    let mut p = Parser { b: s.as_bytes(), i: 0 };
-    let v = p.value()?;
-    p.ws();
-    if p.i != p.b.len() {
-        return Err(format!("末尾に余分な文字があります (位置 {})", p.i));
-    }
-    Ok(v)
-}
 
 // ---------------------------------------------------------------- golden
 
@@ -247,21 +46,30 @@ fn hex(s: &str) -> u32 {
     u32::from_str_radix(s, 16).unwrap_or(0)
 }
 
-fn parse_cand(j: &Json) -> GCand {
+fn text_of<'a>(j: &'a Value, key: &str) -> &'a str {
+    j[key].as_str().unwrap_or("")
+}
+
+fn items_of<'a>(j: &'a Value, key: &str) -> impl Iterator<Item = &'a Value> {
+    j[key].as_array().into_iter().flatten()
+}
+
+fn id_of(j: &Value, key: &str) -> u32 {
+    j[key].as_f64().unwrap_or(0.0) as u32
+}
+
+fn parse_cand(j: &Value) -> GCand {
     GCand {
-        text: j.get("text").map_or("", Json::str).to_string(),
-        value: hex(j.get("value").map_or("", Json::str)),
-        data: j
-            .get("data")
-            .map_or(&[][..], Json::arr)
-            .iter()
+        text: text_of(j, "text").to_string(),
+        value: hex(text_of(j, "value")),
+        data: items_of(j, "data")
             .map(|d| GData {
-                word: d.get("word").map_or("", Json::str).to_string(),
-                ruby: d.get("ruby").map_or("", Json::str).to_string(),
-                lcid: d.get("lcid").map_or(0.0, Json::num) as u32,
-                rcid: d.get("rcid").map_or(0.0, Json::num) as u32,
-                mid: d.get("mid").map_or(0.0, Json::num) as u32,
-                value: hex(d.get("value").map_or("", Json::str)),
+                word: text_of(d, "word").to_string(),
+                ruby: text_of(d, "ruby").to_string(),
+                lcid: id_of(d, "lcid"),
+                rcid: id_of(d, "rcid"),
+                mid: id_of(d, "mid"),
+                value: hex(text_of(d, "value")),
             })
             .collect(),
     }
@@ -278,12 +86,12 @@ fn load_golden(path: &Path) -> Result<Vec<GRow>, String> {
         if line.trim().is_empty() {
             continue;
         }
-        let j = parse_json(line).map_err(|e| format!("{}:{}: {e}", path.display(), n + 1))?;
+        let j: Value = serde_json::from_str(line).map_err(|e| format!("{}:{}: {e}", path.display(), n + 1))?;
         rows.push(GRow {
-            reading: j.get("reading").map_or("", Json::str).to_string(),
-            seq: j.get("seq").map_or(&[][..], Json::arr).iter().map(|s| s.str().to_string()).collect(),
-            main: j.get("main").map_or(&[][..], Json::arr).iter().map(parse_cand).collect(),
-            first_clause: j.get("first_clause").map_or(&[][..], Json::arr).iter().map(parse_cand).collect(),
+            reading: text_of(&j, "reading").to_string(),
+            seq: items_of(&j, "seq").map(|s| s.as_str().unwrap_or("").to_string()).collect(),
+            main: items_of(&j, "main").map(parse_cand).collect(),
+            first_clause: items_of(&j, "first_clause").map(parse_cand).collect(),
         });
     }
     Ok(rows)
@@ -706,18 +514,6 @@ mod tests {
 
     fn v(items: &[(&str, u32)]) -> Vec<View> {
         items.iter().map(|(t, b)| (t.to_string(), *b)).collect()
-    }
-
-    #[test]
-    fn json_parser_reads_objects_arrays_and_escapes() {
-        let j = parse_json(r#"{"a":[1,-2.5,"x\nあ😀"],"b":{"c":true,"d":null}}"#).unwrap();
-        let a = j.get("a").unwrap().arr();
-        assert_eq!(a[0].num(), 1.0);
-        assert_eq!(a[1].num(), -2.5);
-        assert_eq!(a[2].str(), "x\nあ😀");
-        assert!(matches!(j.get("b").unwrap().get("c"), Some(Json::Bool)));
-        assert!(parse_json("{").is_err());
-        assert!(parse_json("[1] x").is_err());
     }
 
     #[derive(Default)]
