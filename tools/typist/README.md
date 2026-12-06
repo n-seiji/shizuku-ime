@@ -25,6 +25,7 @@ mise run typist -- --judge off --seed 1 --limit 50 --jobs 8
 4. Otherwise Backspace the chunk away and retype it one token at a time.
 5. Last resort: F7 / F6.
 
+- A candidate (or an underline) is taken only if it can be a rendering of the whole reading of the chunk being converted (`strategy.covers_reading`): the IME commits a first-part candidate (`を` for をきて) and drops the rest of the reading. Each kana of the candidate must be in the reading as itself (hiragana = katakana, ー as typed); each run of other characters (kanji, digits, letters, marks) stands for one or more reading characters. Limit: the length of a kanji run is unknown, so `を着` for ヲキテ still passes.
 - A candidate is picked only when the rest of the target can still be spelled by the reading not yet typed (`strategy.accepts(..., end)`: 思 for オモイ would leave い with no reading, so it is refused).
 - A digit the IME commits by itself in the middle of a chunk (`2` of `2R`) takes only its own token.
 - Past 4x the minimal keys + 20 the sentence is `gave_up`. A token no move can produce is `unreachable`.
