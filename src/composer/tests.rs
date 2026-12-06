@@ -2622,7 +2622,7 @@ fn 記号のある組成は_ascii_のかなが残っても_enter_は下線と同
     // Enter 以外のキー (数字、記号、Space) の flush は、記号を含む組成を今までどおり英語として扱う (min(x の次の `)`)。
     let (mut c, _) = composer();
     c.type_text(".");
-    type_keys(&mut c, "ymn");
+    type_keys(&mut c, "ym");
     c.flush_romaji();
     assert_eq!(c.phase(), Phase::Dangling);
 }

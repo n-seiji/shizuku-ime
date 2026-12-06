@@ -27,7 +27,7 @@ Rule: the underline is what Enter commits.
 - Otherwise a trailing consonant follows the kana (`kyout` -> きょうt); no kana (`k`, `kk`): raw.
 - A stray consonant in the middle stays kana too once 4+ clean units precede it (`hogehogehoeks` -> ほげほげほえks); with fewer, or a known form (`merges`), it is English. See composer.md "Stray consonant after Japanese text".
 - Enter: leftover ASCII kana (`km`) makes it English only if the underline is (`Composer::settle`, `enter`; `is_english_charset`, as `is_typing_english`): `kyouha5km` -> 今日は5km, `min(x`; `kyouhakm` raw.
-- Space, digit, symbol flushes: leftover ASCII kana -> English (`min(x` + `)`, `a11y<space>`), unless 4+ clean units precede it (`hogehoge(x)` -> ほげほげ（x）).
+- Space, digit, symbol flushes: leftover ASCII kana -> English (`min(x` + `)`, `a11y<space>`), unless 4+ clean units precede it (`hogehoge(x)` -> ほげほげ（x）) or, for typing with a digit or symbol, kana follows the leftover letters (`kyouha5kmhasitta.` -> 今日は5km走った。; only a trailing ASCII kana counts, `Composer::ends_with_ascii_kana`).
 - Space flushes a pending consonant, commits lowercase-only raw (`kyout<space>` -> `kyout `); not in the oracle.
 
 ## Judge bench
