@@ -12,7 +12,7 @@ use crate::deps::Lexicon;
 use crate::english_split;
 use crate::kkc::elem::Rcid;
 use crate::kkc::live_backspace;
-use crate::romaji_converter::RomajiConverter;
+use crate::romaji_converter::{self, RomajiConverter};
 use crate::symbols;
 use crate::translit::{self, Form};
 
@@ -79,6 +79,10 @@ pub trait CandidateEngine {
     fn set_context(&mut self, _context: &str, _tail: Option<Rcid>, _english_app: bool) {}
     /// 数字を読みの前に付けて変換した直近の変換 (`revision`) で、並べ替えと間引きのあとに返した第 1 候補が、数字 + 助数詞 1 語 (10 + にち = 日。後ろの句読点は数えない) か。名詞 (あさ = 朝) や数字が直前にないときは false。
     fn counter_follows_digits(&self, _revision: u64) -> bool {
+        false
+    }
+    /// 直前に確定した文字列の今の行が数字で終わっているか。その続きに打つ小文字の英字は、単位 (10cm の cm) かもしれない。
+    fn digits_precede(&self) -> bool {
         false
     }
     /// ひらがなの読みがそのまま辞書の見出しにあるか (made → まで)。英単語として切り分ける前の衝突確認に使う。
@@ -1020,7 +1024,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             |w| self.lexicon.is_english_prefix(w),
             |kana| self.engine.has_reading(kana),
             |w| self.lexicon.is_dev_word(w),
-        );
+        )
+        .filter(|s| !self.cuts_unit(s.head.len()));
         self.split_memo.borrow_mut()[usize::from(finished)] = Some((raw, split.clone()));
         split
     }
@@ -1074,11 +1079,27 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     fn stray_consonant_is_english(&self, typed: &str) -> bool {
         let known = |text: &str| english_split::is_known_form(text, |w| self.is_english_word_raw(w));
         self.has_ascii_kana()
-            && (self.clean_japanese_units() < english_split::JAPANESE_RUN_MIN
+            && ((self.clean_japanese_units() < english_split::JAPANESE_RUN_MIN && !self.unit_then_kana())
                 || known(typed)
                 || english_split::is_known_form_with_tail(typed, |w| self.is_english_word_raw(w))
                 || self.lexicon.is_english_prefix(typed)
                 || self.lexicon.is_dev_word_prefix(typed))
+    }
+
+    /// 数字を確定した直後の組成が、単位表の単位 (`end_unit_after_digits` が終えた cm) で始まり、そのあとにきれいなかな (`clean_run` が最後まで数える。外来語の切れ端 ぃ ぇ を含まない) だけが続くか。
+    /// 続くかな (kitta) があれば、単位の英字は英語の合図ではない。表にない先頭の子音 (5g, 3stage) は当てはまらない。
+    /// 単位のあとに子音が残る組成 (5msec の c) は当てはまらず、未確定の子音の間も英字のまま (n だけは ん になるので除く)。
+    fn unit_then_kana(&self) -> bool {
+        if !self.engine.digits_precede() || !(self.romaji.buffer().is_empty() || self.romaji.buffer() == PENDING_N) {
+            return false;
+        }
+        let run = self.segments.iter().take_while(|s| s.has_ascii_kana()).count();
+        let unit: String = self.segments[..run].iter().map(Segment::keys).collect();
+        let rest = &self.segments[run..];
+        romaji_converter::UNITS.contains(&unit.as_str())
+            && !rest.is_empty()
+            && rest.iter().all(|s| matches!(s, Segment::Kana { .. }))
+            && english_split::clean_run(rest.iter().map(Segment::reading)) == rest.len()
     }
 
     /// かなの先頭から、ローマ字からかなになった単位 (kyo, ha, ん, tte の っ, 長音 ー) がいくつ続くか (`english_split::clean_run`)。
@@ -1224,6 +1245,57 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 小文字 1 文字ぶんの打鍵をローマ字として受ける。
     pub fn type_romaji(&mut self, text: &str) {
+        self.type_romaji_key(text);
+        self.end_unit_after_digits();
+    }
+
+    /// 数字 (確定済みの数字、または組成の中の数字) の直後から始まる英字の、区切りの位置。直後が数字でなければ None。
+    fn letters_after_digits(&self) -> Option<usize> {
+        let digits_end = self.segments.iter().rposition(|s| matches!(s, Segment::Kana { keys, .. } if keys.bytes().all(|b| b.is_ascii_digit())));
+        (digits_end.is_some() || self.engine.digits_precede()).then(|| digits_end.map_or(0, |i| i + 1))
+    }
+
+    /// 数字の直後の打鍵が、ちょうど単位 (cm) になったら、そこでローマ字を終える: 打鍵を 1 字ずつの ASCII の区切りにして、
+    /// 未確定のローマ字を残さない。続く英字は新しいローマ字になる (10cmaru は cm + ある。c + ま + る にしない)。Backspace も 1 字ずつ戻る。
+    fn end_unit_after_digits(&mut self) {
+        let Some(start) = self.letters_after_digits().filter(|_| self.is_kana_editing()) else {
+            return;
+        };
+        let typed: String = self.segments[start..].iter().map(Segment::keys).chain(std::iter::once(self.romaji.buffer())).collect();
+        if !romaji_converter::UNITS.contains(&typed.as_str()) {
+            return;
+        }
+        self.romaji.clear();
+        self.segments.truncate(start);
+        self.segments.extend(typed.chars().map(|ch| Segment::Kana { keys: ch.to_string(), kana: ch.to_string() }));
+        self.refresh();
+    }
+
+    /// 数字の直後の英字が、ちょうど終えた単位 (cm) か。Backspace が最後の子音をローマ字に戻す (`thaw_failed_consonant`) と、続く母音と組になって単位が割れる (cm + a が c + ま) ので、戻さない。
+    fn ends_with_unit_after_digits(&self) -> bool {
+        self.letters_after_digits().is_some_and(|start| {
+            let typed: String = self.segments[start..].iter().map(Segment::keys).collect();
+            romaji_converter::UNITS.contains(&typed.as_str())
+        })
+    }
+
+    /// 打鍵列の長さ head_len の頭が、終えた単位 (`end_unit_after_digits`) の途中で切れるか。英語分割 (rp + も) が単位を割らないために見る。
+    fn cuts_unit(&self, head_len: usize) -> bool {
+        let Some(start) = self.letters_after_digits() else {
+            return false;
+        };
+        let from: usize = self.segments[..start].iter().map(|s| s.keys().len()).sum();
+        let singles: String = self.segments[start..]
+            .iter()
+            .map_while(|s| match s {
+                Segment::Kana { keys, kana } if keys == kana && keys.len() == 1 && keys.bytes().all(|b| b.is_ascii_lowercase()) => Some(keys.as_str()),
+                _ => None,
+            })
+            .collect();
+        romaji_converter::UNITS.iter().any(|unit| singles.starts_with(unit) && (from + 1..from + unit.len()).contains(&head_len))
+    }
+
+    fn type_romaji_key(&mut self, text: &str) {
         self.split_origin = None;
         let mut pending = self.romaji.buffer().to_string();
         pending.push_str(text);
@@ -1295,6 +1367,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             && matches!(self.typing, Typing::Kana | Typing::English)
             && self.romaji.buffer().is_empty()
             && !self.segments.iter().any(Segment::is_literal)
+            && !self.ends_with_unit_after_digits()
             && matches!(self.segments.last(), Some(Segment::Kana { keys, kana }) if keys == kana && keys.bytes().all(|b| b.is_ascii_lowercase()));
         if let (true, Some(Segment::Kana { keys, .. })) = (thawed, self.segments.last()) {
             let keys = keys.clone();
