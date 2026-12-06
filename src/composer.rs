@@ -77,6 +77,10 @@ pub trait CandidateEngine {
     fn cancel(&mut self);
     /// 変換の文脈 (アプリで直前に確定した文字列。空なら文脈なし) と、その最後の語の右の連接 ID (`tail`。無ければ文頭から変換する)、そのアプリが英語を打つアプリか。キーごとに、変換する前に渡される。
     fn set_context(&mut self, _context: &str, _tail: Option<Rcid>, _english_app: bool) {}
+    /// 数字を読みの前に付けて変換した直近の変換 (`revision`) で、並べ替えと間引きのあとに返した第 1 候補が、数字 + 助数詞 1 語 (10 + にち = 日。後ろの句読点は数えない) か。名詞 (あさ = 朝) や数字が直前にないときは false。
+    fn counter_follows_digits(&self, _revision: u64) -> bool {
+        false
+    }
     /// ひらがなの読みがそのまま辞書の見出しにあるか (made → まで)。英単語として切り分ける前の衝突確認に使う。
     fn has_reading(&self, _hiragana: &str) -> bool {
         false
@@ -326,8 +330,15 @@ pub(crate) const SYMBOL_WORD_MAX: usize = 30;
 const EMOJI_AFTER_ENGINE: usize = 3;
 /// live 変換は、読みがこの文字数 (かな) を超えてから表示を変換する。これ以下はひらがなのまま (Space の変換は別)。
 const LIVE_MIN_KANA: usize = 2;
+/// 確定済みの数字のすぐ後ろで、数え方として変換する最小の音節数 (超えたら)。1 音節は助詞や並べる印と区別できない。
+const LIVE_MIN_SYLLABLES_AFTER_DIGITS: usize = 1;
 /// 未確定のローマ字がこれだけのとき、読みには `PENDING_N_KANA` を足して見せる (`Composer::pending_kana`)。
 const PENDING_N: &str = "n";
+
+/// ひらがな・カタカナ (長音と記号は含まない)。
+fn is_kana_letter(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}')
+}
 
 /// 打鍵列の先頭の `/` (英語の語の前に打つ) を除いたもの。
 fn strip_slash(raw: &str) -> &str {
@@ -477,7 +488,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         match &self.stage {
             Stage::Selecting(s) => Cow::Borrowed(&s.list[s.cursor].text),
             Stage::Editing
-                if (self.typing == Typing::Kana && self.live_converts(&self.hiragana)) || (self.typing == Typing::Mixed && self.live) =>
+                if (self.typing == Typing::Kana && self.live_converts_from_start(&self.hiragana)) || (self.typing == Typing::Mixed && self.live) =>
             {
                 let converted = self.converted_first();
                 match &self.pin {
@@ -1604,15 +1615,35 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// live 変換が表示を変換する長さの読みか。かなだけを数え、未確定のローマ字・記号・数字・長音は数えない。
     fn live_converts(&self, reading: &str) -> bool {
-        let kana = reading.chars().filter(|c| matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}')).count();
-        self.live && kana > LIVE_MIN_KANA
+        self.live && reading.chars().filter(|&c| is_kana_letter(c)).count() > LIVE_MIN_KANA
+    }
+
+    /// 組成の先頭から始まる読み (略語の頭のあとの続きではない) について、live 変換が表示を変換する長さか。
+    /// 確定済みの数字のすぐ後ろで 2 音節の読みは、エンジンが数字の後ろに助数詞を読んだとき (10 + にち = 日) だけ変換する。名詞 (3 + あさ) と語尾 (かも) は変換せず、1 音節 (か・や・は・つ) は数え方と助詞や並べる印を区別できないので変換しない。
+    fn live_converts_from_start(&self, reading: &str) -> bool {
+        self.live_converts(reading) || self.counter_after_digits(reading)
+    }
+
+    /// 数字のすぐ後ろの、数え方として変換する読みか。音節で数える (小さい ゃゅょ ぁぃぅぇぉ は前のかなと 1 つ): しゅ は 1 音節なので、語の途中 (3syuukann) で 3種 に変えない。
+    fn counter_after_digits(&self, reading: &str) -> bool {
+        self.live
+            && Self::syllable_count(reading) > LIVE_MIN_SYLLABLES_AFTER_DIGITS
+            && self.engine.counter_follows_digits(self.reading.generation)
+    }
+
+    /// かなの音節数。小さい かな (拗音・外来音の ゃゅょ ぁぃぅぇぉ ゎ) は前のかなに付くので数えない。
+    fn syllable_count(reading: &str) -> usize {
+        reading
+            .chars()
+            .filter(|&c| is_kana_letter(c) && !"ぁぃぅぇぉゃゅょゎァィゥェォャュョヮ".contains(c))
+            .count()
     }
 
     /// live 変換でかなを入力中で、英語としては扱われていない。短い読みはひらがなのままなので含めない。
     fn is_live_kana(&self) -> bool {
         matches!(self.stage, Stage::Editing)
             && self.typing == Typing::Kana
-            && self.live_converts(&self.hiragana)
+            && self.live_converts_from_start(&self.hiragana)
             && self.shown_split().is_none()
             && !self.is_typing_english()
     }
@@ -1896,7 +1927,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
         let rank = match &self.stage {
             Stage::Selecting(s) => s.list[s.cursor].engine_rank(),
-            Stage::Editing if self.typing == Typing::Kana && self.live_converts(&self.hiragana) => {
+            Stage::Editing if self.typing == Typing::Kana && self.live_converts_from_start(&self.hiragana) => {
                 self.converted_first().and_then(Candidate::engine_rank)
             }
             _ => None,

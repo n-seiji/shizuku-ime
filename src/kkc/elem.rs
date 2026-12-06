@@ -10,6 +10,8 @@ pub const CID_BOS: usize = 0;
 pub const CID_SYMBOL: usize = 5;
 pub const CID_PROPER_NOUN: usize = 1288;
 pub const CID_NUMBER: usize = 1295;
+/// 助数詞 (名詞,接尾,助数詞) の品詞 ID。辞書の 日・分・年・回・枚・円・匹 などの lcid / rcid から読み取った値で、リポジトリには id.def がない。
+pub const CID_COUNTER: usize = 1300;
 pub const CID_EOS: usize = 1316;
 pub const MID_BOS_EOS: usize = 500;
 pub const MID_GENERAL: usize = 501;
