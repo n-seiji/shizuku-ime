@@ -1272,6 +1272,13 @@ meritto<space><enter>	メリット
 kyouha5km<enter>	きょうは5km
 kyouha5kmhasiru<enter>	きょうは5kmはしる
 kyou5km<enter>	きょう5km
+# 単位の英字 (km) のあとにかなが続く組成は、句読点を打っても日本語のまま、句読点も 。、 になる (子音の手前のかなが 4 単位に満たなくても)。末尾に残った子音 (min(x の x、a11y の y) だけが英語の合図で、その `)` やスペースは今までどおり英語。
+<live>kyouha5kmhasitta.<enter>	今日は5km走った。
+<live>mata,kyouha5kmhasitta.<enter>	また、今日は5km走った。
+<live>asa5kmhasitta,<enter>	朝5km走った、
+<live>kyouha5kmhasitta<space><enter>	今日は5km走った
+kyou5kmhasitta.<enter>	きょう5kmはしった。
+a11y<space><enter>	a11y \n
 kyouha60fps<enter>	きょうは60fps
 <live>kyouhakm<enter>	kyouhakm
 kyouhakm<enter>	kyouhakm
