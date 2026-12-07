@@ -12,7 +12,7 @@ use crate::deps::Lexicon;
 use crate::english_split;
 use crate::kkc::elem::Rcid;
 use crate::kkc::live_backspace;
-use crate::romaji_converter::RomajiConverter;
+use crate::romaji_converter::{self, RomajiConverter};
 use crate::symbols;
 use crate::translit::{self, Form};
 
@@ -77,6 +77,14 @@ pub trait CandidateEngine {
     fn cancel(&mut self);
     /// 変換の文脈 (アプリで直前に確定した文字列。空なら文脈なし) と、その最後の語の右の連接 ID (`tail`。無ければ文頭から変換する)、そのアプリが英語を打つアプリか。キーごとに、変換する前に渡される。
     fn set_context(&mut self, _context: &str, _tail: Option<Rcid>, _english_app: bool) {}
+    /// 数字を読みの前に付けて変換した直近の変換 (`revision`) で、並べ替えと間引きのあとに返した第 1 候補が、数字 + 助数詞 1 語 (10 + にち = 日。後ろの句読点は数えない) か。名詞 (あさ = 朝) や数字が直前にないときは false。
+    fn counter_follows_digits(&self, _revision: u64) -> bool {
+        false
+    }
+    /// 直前に確定した文字列の今の行が数字で終わっているか。その続きに打つ小文字の英字は、単位 (10cm の cm) かもしれない。
+    fn digits_precede(&self) -> bool {
+        false
+    }
     /// ひらがなの読みがそのまま辞書の見出しにあるか (made → まで)。英単語として切り分ける前の衝突確認に使う。
     fn has_reading(&self, _hiragana: &str) -> bool {
         false
@@ -326,8 +334,15 @@ pub(crate) const SYMBOL_WORD_MAX: usize = 30;
 const EMOJI_AFTER_ENGINE: usize = 3;
 /// live 変換は、読みがこの文字数 (かな) を超えてから表示を変換する。これ以下はひらがなのまま (Space の変換は別)。
 const LIVE_MIN_KANA: usize = 2;
+/// 確定済みの数字のすぐ後ろで、数え方として変換する最小の音節数 (超えたら)。1 音節は助詞や並べる印と区別できない。
+const LIVE_MIN_SYLLABLES_AFTER_DIGITS: usize = 1;
 /// 未確定のローマ字がこれだけのとき、読みには `PENDING_N_KANA` を足して見せる (`Composer::pending_kana`)。
 const PENDING_N: &str = "n";
+
+/// ひらがな・カタカナ (長音と記号は含まない)。
+fn is_kana_letter(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}')
+}
 
 /// 打鍵列の先頭の `/` (英語の語の前に打つ) を除いたもの。
 fn strip_slash(raw: &str) -> &str {
@@ -480,7 +495,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         match &self.stage {
             Stage::Selecting(s) => Cow::Borrowed(&s.list[s.cursor].text),
             Stage::Editing
-                if (self.typing == Typing::Kana && self.live_converts(&self.hiragana)) || (self.typing == Typing::Mixed && self.live) =>
+                if (self.typing == Typing::Kana && self.live_converts_from_start(&self.hiragana)) || (self.typing == Typing::Mixed && self.live) =>
             {
                 let converted = self.converted_first();
                 match &self.pin {
@@ -859,12 +874,19 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         // かなにしきれない打鍵 (ASCII のかな) が残っていれば、子音の手前のかなが短い・知られた語の形など英語の合図があるときだけ英語 (`stray_consonant_is_english`)。
         // ただし Enter の確定 (enter) は、下線 (`is_typing_english`) が英語にする組成 (英語になりうる文字だけの打鍵列) のときだけ英語にする (kyouha5km や ?.vucm は下線と同じかなで確定)。
         // Enter 以外の flush (Space・数字・記号のキー) は、合図があれば今までどおり英語 (min(x の次の `)`、a11y)。
+        // ただし英語になりうる文字だけでない打鍵列 (数字・記号を含む) では、末尾に残った子音だけが合図。そのあとにかなが続く (kyouha5km + hasitta の km) なら、下線のとおり日本語のまま句読点を打つ。
         let typed = self.typed_text();
-        let ascii_kana_english = self.stray_consonant_is_english(&typed) && (!enter || self.is_english_charset(&typed));
+        let ascii_kana_english = self.stray_consonant_is_english(&typed)
+            && (self.is_english_charset(&typed) || (!enter && self.ends_with_ascii_kana()));
         if self.is_kana_editing() && (english || ascii_kana_english) {
             return Settle::Dangling;
         }
         Settle::Unchanged
+    }
+
+    /// 組成が、変換できずに ASCII のまま残ったかなで終わっているか (そのあとにかなが続かない)。
+    fn ends_with_ascii_kana(&self) -> bool {
+        self.segments.last().is_some_and(Segment::has_ascii_kana)
     }
 
     /// 打鍵列 (先頭の `/` は除く)。
@@ -997,7 +1019,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if let Some((_, split)) = self.split_memo.borrow()[usize::from(finished)].as_ref().filter(|(held, _)| *held == raw) {
             return split.clone();
         }
-        let split = self.lowercase_split(&raw, english_split::SplitMode { finished, known_head_only: false });
+        let split = self.lowercase_split(&raw, english_split::SplitMode { finished, known_head_only: false }).filter(|s| !self.cuts_unit(s.head.len()));
         self.split_memo.borrow_mut()[usize::from(finished)] = Some((raw, split.clone()));
         split
     }
@@ -1051,11 +1073,27 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     fn stray_consonant_is_english(&self, typed: &str) -> bool {
         let known = |text: &str| english_split::is_known_form(text, |w| self.is_english_word_raw(w));
         self.has_ascii_kana()
-            && (self.clean_japanese_units() < english_split::JAPANESE_RUN_MIN
+            && ((self.clean_japanese_units() < english_split::JAPANESE_RUN_MIN && !self.unit_then_kana())
                 || known(typed)
                 || english_split::is_known_form_with_tail(typed, |w| self.is_english_word_raw(w))
                 || self.lexicon.is_english_prefix(typed)
                 || self.lexicon.is_dev_word_prefix(typed))
+    }
+
+    /// 数字を確定した直後の組成が、単位表の単位 (`end_unit_after_digits` が終えた cm) で始まり、そのあとにきれいなかな (`clean_run` が最後まで数える。外来語の切れ端 ぃ ぇ を含まない) だけが続くか。
+    /// 続くかな (kitta) があれば、単位の英字は英語の合図ではない。表にない先頭の子音 (5g, 3stage) は当てはまらない。
+    /// 単位のあとに子音が残る組成 (5msec の c) は当てはまらず、未確定の子音の間も英字のまま (n だけは ん になるので除く)。
+    fn unit_then_kana(&self) -> bool {
+        if !self.engine.digits_precede() || !(self.romaji.buffer().is_empty() || self.romaji.buffer() == PENDING_N) {
+            return false;
+        }
+        let run = self.segments.iter().take_while(|s| s.has_ascii_kana()).count();
+        let unit: String = self.segments[..run].iter().map(Segment::keys).collect();
+        let rest = &self.segments[run..];
+        romaji_converter::UNITS.contains(&unit.as_str())
+            && !rest.is_empty()
+            && rest.iter().all(|s| matches!(s, Segment::Kana { .. }))
+            && english_split::clean_run(rest.iter().map(Segment::reading)) == rest.len()
     }
 
     /// かなの先頭から、ローマ字からかなになった単位 (kyo, ha, ん, tte の っ, 長音 ー) がいくつ続くか (`english_split::clean_run`)。
@@ -1201,6 +1239,57 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 小文字 1 文字ぶんの打鍵をローマ字として受ける。
     pub fn type_romaji(&mut self, text: &str) {
+        self.type_romaji_key(text);
+        self.end_unit_after_digits();
+    }
+
+    /// 数字 (確定済みの数字、または組成の中の数字) の直後から始まる英字の、区切りの位置。直後が数字でなければ None。
+    fn letters_after_digits(&self) -> Option<usize> {
+        let digits_end = self.segments.iter().rposition(|s| matches!(s, Segment::Kana { keys, .. } if keys.bytes().all(|b| b.is_ascii_digit())));
+        (digits_end.is_some() || self.engine.digits_precede()).then(|| digits_end.map_or(0, |i| i + 1))
+    }
+
+    /// 数字の直後の打鍵が、ちょうど単位 (cm) になったら、そこでローマ字を終える: 打鍵を 1 字ずつの ASCII の区切りにして、
+    /// 未確定のローマ字を残さない。続く英字は新しいローマ字になる (10cmaru は cm + ある。c + ま + る にしない)。Backspace も 1 字ずつ戻る。
+    fn end_unit_after_digits(&mut self) {
+        let Some(start) = self.letters_after_digits().filter(|_| self.is_kana_editing()) else {
+            return;
+        };
+        let typed: String = self.segments[start..].iter().map(Segment::keys).chain(std::iter::once(self.romaji.buffer())).collect();
+        if !romaji_converter::UNITS.contains(&typed.as_str()) {
+            return;
+        }
+        self.romaji.clear();
+        self.segments.truncate(start);
+        self.segments.extend(typed.chars().map(|ch| Segment::Kana { keys: ch.to_string(), kana: ch.to_string() }));
+        self.refresh();
+    }
+
+    /// 数字の直後の英字が、ちょうど終えた単位 (cm) か。Backspace が最後の子音をローマ字に戻す (`thaw_failed_consonant`) と、続く母音と組になって単位が割れる (cm + a が c + ま) ので、戻さない。
+    fn ends_with_unit_after_digits(&self) -> bool {
+        self.letters_after_digits().is_some_and(|start| {
+            let typed: String = self.segments[start..].iter().map(Segment::keys).collect();
+            romaji_converter::UNITS.contains(&typed.as_str())
+        })
+    }
+
+    /// 打鍵列の長さ head_len の頭が、終えた単位 (`end_unit_after_digits`) の途中で切れるか。英語分割 (rp + も) が単位を割らないために見る。
+    fn cuts_unit(&self, head_len: usize) -> bool {
+        let Some(start) = self.letters_after_digits() else {
+            return false;
+        };
+        let from: usize = self.segments[..start].iter().map(|s| s.keys().len()).sum();
+        let singles: String = self.segments[start..]
+            .iter()
+            .map_while(|s| match s {
+                Segment::Kana { keys, kana } if keys == kana && keys.len() == 1 && keys.bytes().all(|b| b.is_ascii_lowercase()) => Some(keys.as_str()),
+                _ => None,
+            })
+            .collect();
+        romaji_converter::UNITS.iter().any(|unit| singles.starts_with(unit) && (from + 1..from + unit.len()).contains(&head_len))
+    }
+
+    fn type_romaji_key(&mut self, text: &str) {
         self.split_origin = None;
         let mut pending = self.romaji.buffer().to_string();
         pending.push_str(text);
@@ -1272,6 +1361,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             && matches!(self.typing, Typing::Kana | Typing::English)
             && self.romaji.buffer().is_empty()
             && !self.segments.iter().any(Segment::is_literal)
+            && !self.ends_with_unit_after_digits()
             && matches!(self.segments.last(), Some(Segment::Kana { keys, kana }) if keys == kana && keys.bytes().all(|b| b.is_ascii_lowercase()));
         if let (true, Some(Segment::Kana { keys, .. })) = (thawed, self.segments.last()) {
             let keys = keys.clone();
@@ -1622,15 +1712,35 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// live 変換が表示を変換する長さの読みか。かなだけを数え、未確定のローマ字・記号・数字・長音は数えない。
     fn live_converts(&self, reading: &str) -> bool {
-        let kana = reading.chars().filter(|c| matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}')).count();
-        self.live && kana > LIVE_MIN_KANA
+        self.live && reading.chars().filter(|&c| is_kana_letter(c)).count() > LIVE_MIN_KANA
+    }
+
+    /// 組成の先頭から始まる読み (略語の頭のあとの続きではない) について、live 変換が表示を変換する長さか。
+    /// 確定済みの数字のすぐ後ろで 2 音節の読みは、エンジンが数字の後ろに助数詞を読んだとき (10 + にち = 日) だけ変換する。名詞 (3 + あさ) と語尾 (かも) は変換せず、1 音節 (か・や・は・つ) は数え方と助詞や並べる印を区別できないので変換しない。
+    fn live_converts_from_start(&self, reading: &str) -> bool {
+        self.live_converts(reading) || self.counter_after_digits(reading)
+    }
+
+    /// 数字のすぐ後ろの、数え方として変換する読みか。音節で数える (小さい ゃゅょ ぁぃぅぇぉ は前のかなと 1 つ): しゅ は 1 音節なので、語の途中 (3syuukann) で 3種 に変えない。
+    fn counter_after_digits(&self, reading: &str) -> bool {
+        self.live
+            && Self::syllable_count(reading) > LIVE_MIN_SYLLABLES_AFTER_DIGITS
+            && self.engine.counter_follows_digits(self.reading.generation)
+    }
+
+    /// かなの音節数。小さい かな (拗音・外来音の ゃゅょ ぁぃぅぇぉ ゎ) は前のかなに付くので数えない。
+    fn syllable_count(reading: &str) -> usize {
+        reading
+            .chars()
+            .filter(|&c| is_kana_letter(c) && !"ぁぃぅぇぉゃゅょゎァィゥェォャュョヮ".contains(c))
+            .count()
     }
 
     /// live 変換でかなを入力中で、英語としては扱われていない。短い読みはひらがなのままなので含めない。
     fn is_live_kana(&self) -> bool {
         matches!(self.stage, Stage::Editing)
             && self.typing == Typing::Kana
-            && self.live_converts(&self.hiragana)
+            && self.live_converts_from_start(&self.hiragana)
             && self.shown_split().is_none()
             && !self.is_typing_english()
     }
@@ -1915,7 +2025,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
         let rank = match &self.stage {
             Stage::Selecting(s) => s.list[s.cursor].engine_rank(),
-            Stage::Editing if self.typing == Typing::Kana && self.live_converts(&self.hiragana) => {
+            Stage::Editing if self.typing == Typing::Kana && self.live_converts_from_start(&self.hiragana) => {
                 self.converted_first().and_then(Candidate::engine_rank)
             }
             _ => None,

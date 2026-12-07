@@ -32,6 +32,13 @@ fn parse_table(tsv: &'static str) -> Table {
     Table { rules, prefixes }
 }
 
+/// 数字の直後に小文字で打つ標準の単位。2 文字以上で、打鍵が日本語の読みの始まりになるローマ字にならないものだけ
+/// (kw は kwa の始まり。1 文字の単位 m g l は 3mai 3gatu 3roku の読みの始まり)。促音になる重ね (mm cc ppm) は、数字の直後に読みの頭の っ は来ないので入れてよい。
+/// `Composer::end_unit_after_digits` が、打鍵がこれになった時点でローマ字を終える。
+pub const UNITS: [&str; 24] = [
+    "km", "cm", "mm", "kg", "mg", "ml", "dl", "kl", "px", "pt", "ms", "ns", "kb", "mb", "gb", "tb", "hz", "kcal", "cc", "dpi", "fps", "rpm", "bpm", "ppm",
+];
+
 pub struct RomajiConverter {
     buffer: String,
 }
@@ -119,6 +126,18 @@ impl RomajiConverter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 単位の表は日本語の読みの始まりになるローマ字を含まない() {
+        let starts_a_reading = |text: &str| TABLE.prefixes.contains(text) || TABLE.rules.contains_key(text);
+        for unit in UNITS {
+            assert!(unit.len() >= 2, "{unit}: 1 文字の単位は読みの始まりと区別できない");
+            let head = &unit[..2];
+            // 促音になる重ね (mm cc pp) は、数字の直後に読みの頭の っ が来ないので、始まりと見なさない。
+            let doubled = head.as_bytes()[0] == head.as_bytes()[1];
+            assert!(doubled || !starts_a_reading(head), "{unit}: {head} は読みの始まりになる");
+        }
+    }
 
     fn convert_string(input: &str) -> String {
         let mut converter = RomajiConverter::new();
