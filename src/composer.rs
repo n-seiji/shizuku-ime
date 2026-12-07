@@ -859,12 +859,19 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         // かなにしきれない打鍵 (ASCII のかな) が残っていれば、子音の手前のかなが短い・知られた語の形など英語の合図があるときだけ英語 (`stray_consonant_is_english`)。
         // ただし Enter の確定 (enter) は、下線 (`is_typing_english`) が英語にする組成 (英語になりうる文字だけの打鍵列) のときだけ英語にする (kyouha5km や ?.vucm は下線と同じかなで確定)。
         // Enter 以外の flush (Space・数字・記号のキー) は、合図があれば今までどおり英語 (min(x の次の `)`、a11y)。
+        // ただし英語になりうる文字だけでない打鍵列 (数字・記号を含む) では、末尾に残った子音だけが合図。そのあとにかなが続く (kyouha5km + hasitta の km) なら、下線のとおり日本語のまま句読点を打つ。
         let typed = self.typed_text();
-        let ascii_kana_english = self.stray_consonant_is_english(&typed) && (!enter || self.is_english_charset(&typed));
+        let ascii_kana_english = self.stray_consonant_is_english(&typed)
+            && (self.is_english_charset(&typed) || (!enter && self.ends_with_ascii_kana()));
         if self.is_kana_editing() && (english || ascii_kana_english) {
             return Settle::Dangling;
         }
         Settle::Unchanged
+    }
+
+    /// 組成が、変換できずに ASCII のまま残ったかなで終わっているか (そのあとにかなが続かない)。
+    fn ends_with_ascii_kana(&self) -> bool {
+        self.segments.last().is_some_and(Segment::has_ascii_kana)
     }
 
     /// 打鍵列 (先頭の `/` は除く)。
