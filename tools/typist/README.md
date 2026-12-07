@@ -9,7 +9,10 @@ Everything runs through `--simulate`. Results and corpus text go to `$SHIZUKU_TY
 ```
 mise run typist                      # tools/dogfood/seed.tsv
 mise run typist -- --judge off --seed 1 --limit 50 --jobs 8
+mise run typist-everyday             # tools/typist/everyday.tsv
 ```
+
+- `everyday.tsv`: 283 hand-written sentences in 11 kinds the corpus has few of (chat, polite mail, developer text with English words, numbers, katakana words, proper nouns, questions, long sentences, fragments, daily life, work). The readings were made with `prepare.py` and checked by eye one by one, so the rows do not carry `unverified-reading`. The scene column is the kind, and `compare.py` reports per scene when given no `--meta`.
 
 - Input: the six-column TSV of `tools/dogfood/seed.tsv` (`split` is ignored, each sentence is typed alone).
 - The whole key line is replayed from `<live>` at every decision, so the same keys always give the same output. `--simulate-file` is not used because it prints no candidate list.
