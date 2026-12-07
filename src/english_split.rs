@@ -3,7 +3,7 @@
 // english_split.rs - 英単語のあとに助詞などが続く打鍵列 (artifactni) を、英単語とかなに分ける。
 // かなの単位に頼らず打鍵列を切り直す (artifactwo の two は とぉ ではなく t + を)。
 
-use crate::romaji_converter::RomajiConverter;
+use crate::romaji_converter::{RomajiConverter, UNITS};
 
 /// 英単語の直後に来てよいかなの始まり。include の de や partner の ne を切らないよう、よく使う助詞などに限る。
 const TAILS: &[&str] = &[
@@ -37,7 +37,7 @@ const STEM_CHANGING_SUFFIXES: [&str; 4] = ["ing", "ed", "er", "ers"];
 
 /// 知られた語 (表の英語・開発用語の一覧・覚えた語) の最長の長さ。表の英語は 20 字 (buckminsterfullerene)、開発用語は 14 字 (infrastructure)、
 /// 覚えた語は 24 字まで (`english_memory::is_memorable`)。データがこれを超えたらテストが落ちる。
-const WORD_MAX_LEN: usize = 24;
+pub const WORD_MAX_LEN: usize = 24;
 
 const fn longest(list: &[&str]) -> usize {
     let mut max = 0;
@@ -518,8 +518,35 @@ fn looks_english(raw: &str, is_english_prefix: &impl Fn(&str) -> bool) -> bool {
 }
 
 /// 略語として扱う頭か。大文字で始まり、大文字と数字だけで 2 文字以上 (URL, PC, G7, MP3, UTF8, H2O)。大文字 1 文字 (X, T)、数字で始まるもの (4K, 3D)、小文字まじり (IPv6, Web3) は含めない。
+/// 小文字まじりの語は `is_versioned_word`、数字のあとの単位は `is_unit_head` が頭にする。
 pub fn is_acronym(head: &str) -> bool {
     head.len() >= 2 && head.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) && head.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+/// 数字を含む、大文字で始まる英数字の語の頭か (Vue3, IPv6, Windows11, OAuth2, K8s)。大文字と数字だけの語 (G7) は `is_acronym` が先に取る。
+/// 英字だけの語 (Rust) と違い、数字が語の終わりを示すので、続く小文字の打鍵との境目が決まる (知られた語かは `Composer::knows_versioned_head` が見る)。
+pub fn is_versioned_word(head: &str) -> bool {
+    head.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) && head.bytes().all(|b| b.is_ascii_alphanumeric()) && head.bytes().any(|b| b.is_ascii_digit())
+}
+
+/// 数字のあとの単位の頭か。大文字 1 文字 (K, W)、または小文字にすると単位の表 (`UNITS`) の語になる英字の語 (GB, Hz)。
+/// 数字の直後 (`Composer::acronym_run` が確かめる) でなければ頭にしない。
+pub fn is_unit_head(head: &str) -> bool {
+    head.bytes().next().is_some_and(|b| b.is_ascii_uppercase())
+        && head.bytes().all(|b| b.is_ascii_alphabetic())
+        && (head.len() == 1 || UNITS.contains(&head.to_ascii_lowercase().as_str()))
+}
+
+/// 最長の単位 (kcal) の長さ。`unit_tail_len` の探索の上限。
+const UNIT_MAX_LEN: usize = longest(&UNITS);
+
+/// 数字のあとの大文字の頭 head (H) に続く小文字の打鍵 tail_raw の先頭が、頭と合わせて単位の表の語 (hz) になるなら、頭に足す長さ。ならなければ 0。
+/// 最も長い単位を取る。単位の続きの文字は、助詞の始まりになる文字 (pt の t) もあるので、数字のあとの大文字の直後に限って見る。
+pub fn unit_tail_len(head: &str, tail_raw: &str) -> usize {
+    if !head.bytes().all(|b| b.is_ascii_uppercase()) || head.is_empty() {
+        return 0;
+    }
+    (1..=tail_raw.len().min(UNIT_MAX_LEN)).rev().find(|&n| tail_raw.is_char_boundary(n) && UNITS.contains(&(head.to_ascii_lowercase() + &tail_raw[..n]).as_str())).unwrap_or(0)
 }
 
 /// 大文字で始まる英字だけの語の頭か (Rust, GitHub)。大文字 1 文字 (組み替える前の R) も含む。
@@ -528,19 +555,21 @@ pub fn is_capitalized(head: &str) -> bool {
 }
 
 /// 大文字だけの略語 head のあとに小文字の続き tail_raw が打たれたとき、略語 + かな に分ける。分けられなければ None。
+/// head は略語、数字を含む大文字始まりの語 (Vue3)、数字の直後 (after_number) の単位 (K, GB, Hz)。
 /// 続きが助詞など (`TAILS`) で始まり、最後まで全部かなにしきれるときに限る。打ちかけの未確定ローマ字 (urlmok の k) は、小文字の英単語 + 助詞と同じに残して表示する (n だけは ん)。
 /// 歯止め: 続き全体が英単語なら切らない (PCmode の mode, XMLnode の node)。略語を小文字にした全体が英単語のときも切らない (NOde。こちらは助詞でも優先しない)。
 /// `is_english` は英単語か (`Composer::is_english_word_raw` と同じ基準)。ただし続きが余りなくかなになり、そのかな全体が `PARTICLES` の語なら、続きが英単語でも分ける (PCdemo → PCでも, PCmade → PCまで)。
 pub fn split_acronym(
     head: &str,
     tail_raw: &str,
+    after_number: bool,
     is_english: impl Fn(&str) -> bool,
     is_japanese_reading: impl Fn(&str) -> bool,
     is_english_keys: impl Fn(&str) -> bool,
     is_english_prefix: impl Fn(&str) -> bool,
     is_english_with_particle: impl Fn(&str) -> bool,
 ) -> Option<Split> {
-    if !is_acronym(head) || tail_raw.is_empty() || !tail_raw.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
+    if !(is_acronym(head) || is_versioned_word(head) || (after_number && is_unit_head(head))) || tail_raw.is_empty() || !tail_raw.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') {
         return None;
     }
     // `-` は長音として読み、続きが辞書の名詞のときだけ分ける (PCyu-za- → PCユーザー)。続きの先頭の `-` (URL-encoded)、`-` の連続 (--) は分けない。
@@ -557,6 +586,10 @@ pub fn split_acronym(
         return None;
     }
     // や は略語のあとの助詞だけに足す (小文字の英単語のあとでは playa, papaya のような語と紛れる)。
+    // 数字のあとの大文字 1 文字 (4K の K) の頭は、続く語の頭の 1 文字とも読める (3Winga の W + いんが、3Gitto の G + いっと) ので、助詞で始まるときだけ分ける。名詞では分けない。
+    if head.len() == 1 && !starts_with_particle(&tail) {
+        return None;
+    }
     let starts_with_tail = starts_with_particle(&tail) || tail.first().is_some_and(|(_, kana)| kana == "や");
     // 助詞で始まらなくても、続きが辞書の名詞 (3 かな以上の見出し) で始まるなら分ける (PRsakusei → PR作成)。開発用語の頭の名詞 (devkankyou) と同じ規則。
     // 末尾の未確定の n は ん として判定する (`split` と同じ)。
@@ -1053,7 +1086,7 @@ mod tests {
 
     /// 語彙を持たない (どの綴りも英単語でない) まま、略語 + 続きを分けた表示。
     fn acronym(head: &str, tail: &str) -> Option<String> {
-        split_acronym(head, tail, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display())
+        split_acronym(head, tail, false, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display())
     }
 
     #[test]
@@ -1064,6 +1097,60 @@ mod tests {
         assert_eq!(acronym("API", "wotataku").as_deref(), Some("APIをたたく"));
         assert_eq!(acronym("PR", "desu").as_deref(), Some("PRです"));
         assert_eq!(acronym("PC", "womotteitte").as_deref(), Some("PCをもっていって"));
+    }
+
+    #[test]
+    fn 数字で終わる大文字始まりの語は頭として助詞をかなにする() {
+        for head in ["Vue3", "IPv6", "Python3", "Windows11", "OAuth2", "Base64", "Tokyo2020", "K8s"] {
+            assert!(is_versioned_word(head) && !is_acronym(head), "{head}");
+            assert_eq!(acronym(head, "wo").map(|s| s.replace(head, "")).as_deref(), Some("を"), "{head}");
+        }
+        assert_eq!(acronym("IPv6", "nitaiousuru").as_deref(), Some("IPv6にたいおうする"));
+        // 大文字だけの語、数字で終わらない語、小文字始まり、記号まじりは対象外。
+        for head in ["Rust", "vue3", "iPhone15", "Vue-3", "3D", ""] {
+            assert!(!is_versioned_word(head), "{head}");
+        }
+        // 続きが英単語や助詞でない綴りなら切らない。
+        for tail in ["s", "starts", "bucket"] {
+            assert_eq!(acronym("Phase2", tail), None, "{tail}");
+        }
+    }
+
+    #[test]
+    fn 数字のあとの単位の頭は大文字_1_文字か単位の表の語() {
+        for head in ["K", "W", "GB", "MB", "Hz", "Gb", "FPS"] {
+            assert!(is_unit_head(head), "{head}");
+        }
+        for head in ["OS", "G7", "IP", "Rust", "k", "kb", ""] {
+            assert!(!is_unit_head(head), "{head}");
+        }
+        let after_digits = |head: &str, tail: &str| split_acronym(head, tail, true, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
+        assert_eq!(after_digits("K", "wo").as_deref(), Some("Kを"));
+        assert_eq!(after_digits("Hz", "no").as_deref(), Some("Hzの"));
+        assert_eq!(after_digits("OS", "de").as_deref(), Some("OSで"));
+        // 大文字 1 文字は助詞で始まるときだけ。名詞 (いんが、いっと) は続く語の頭の 1 文字とも読めるので分けない。
+        let nouns = |k: &str| split_acronym("W", "inga", true, |_| false, |kana| kana == k, |_| false, |_| false, |_| false).map(|s| s.display());
+        assert_eq!(nouns("いんが"), None);
+        assert_eq!(split_acronym("GB", "inga", true, |_| false, |kana| kana == "いんが", |_| false, |_| false, |_| false).map(|s| s.display()).as_deref(), Some("GBいんが"));
+        // 数字のあとでなければ、1 文字や単位は頭にしない。
+        assert_eq!(acronym("K", "wo"), None);
+        assert_eq!(acronym("Hz", "no"), None);
+        // 大文字 1 文字 (H) に続く小文字が単位の表の語 (hz) になるときだけ、その長さ。
+        assert_eq!(unit_tail_len("H", "zno"), 1);
+        assert_eq!(unit_tail_len("G", "bno"), 1);
+        assert_eq!(unit_tail_len("K", "cal"), 3);
+        assert_eq!(unit_tail_len("H", "no"), 0);
+        assert_eq!(unit_tail_len("G", "kitta"), 0);
+        assert_eq!(unit_tail_len("OS", "z"), 0);
+    }
+
+    #[test]
+    fn 略語でない頭も_打ちかけの子音を残して分ける() {
+        let any = |head: &str, tail: &str, after: bool| split_acronym(head, tail, after, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
+        // 打つたびに下線が打鍵とかなを行き来しないよう、略語 (URLもk) と同じに扱う。
+        assert_eq!(any("Vue3", "wok", false).as_deref(), Some("Vue3をk"));
+        assert_eq!(any("K", "hat", true).as_deref(), Some("Kはt"));
+        assert_eq!(any("URL", "mok", false).as_deref(), Some("URLもk"));
     }
 
     #[test]
@@ -1100,7 +1187,7 @@ mod tests {
     #[test]
     fn 続き全体が英単語なら略語でも切らない() {
         let words = |w: &str| matches!(w, "mode" | "node" | "today" | "token");
-        let shown = |tail: &str| split_acronym("PC", tail, words, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
+        let shown = |tail: &str| split_acronym("PC", tail, false, words, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
         assert_eq!(shown("mo").as_deref(), Some("PCも"));
         assert_eq!(shown("mod").as_deref(), Some("PCもd"), "語の途中はかな表示");
         assert_eq!(shown("mode"), None);
@@ -1113,7 +1200,7 @@ mod tests {
     #[test]
     fn 英単語でもある助詞の組み合わせは歯止めより分けるほうを優先する() {
         let words = |w: &str| matches!(w, "demo" | "made" | "site" | "kara" | "tomo" | "toka" | "node" | "mode");
-        let shown = |tail: &str| split_acronym("PC", tail, words, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
+        let shown = |tail: &str| split_acronym("PC", tail, false, words, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
         assert_eq!(shown("demo").as_deref(), Some("PCでも"));
         assert_eq!(shown("made").as_deref(), Some("PCまで"));
         assert_eq!(shown("site").as_deref(), Some("PCして"));
@@ -1126,7 +1213,7 @@ mod tests {
 
     #[test]
     fn 略語を小文字にした全体が英単語なら切らない() {
-        let r = split_acronym("NO", "de", |w| w == "node", |_| false, |_| false, |_| false, |_| false);
+        let r = split_acronym("NO", "de", false, |w| w == "node", |_| false, |_| false, |_| false, |_| false);
         assert_eq!(r, None);
     }
 
@@ -1140,6 +1227,7 @@ mod tests {
         split_acronym(
             head,
             tail,
+            false,
             |w| words.contains(&w),
             |k| readings.contains(&k),
             |w| words.contains(&w),
@@ -1220,8 +1308,8 @@ mod tests {
         assert_eq!(acronym("EC2", "wotukau").as_deref(), Some("EC2をつかう"));
         assert_eq!(acronym("H2O", "wo").as_deref(), Some("H2Oを"));
         assert_eq!(acronym("G20", "mo").as_deref(), Some("G20も"));
-        // 数字で始まる頭、小文字まじり、数字だけは略語ではない。
-        for head in ["4K", "3D", "IPv6", "Web3", "77", "iOS17"] {
+        // 数字だけ、数字で終わらない語、小文字で始まる語は頭にならない。
+        for head in ["4K", "3D", "77", "iOS17", "Rust", "3Dx"] {
             assert_eq!(acronym(head, "no"), None, "{head}");
         }
         let readings = ["さくせい"];

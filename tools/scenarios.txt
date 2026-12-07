@@ -810,7 +810,8 @@ URLmo,<enter>	URLも、
 <live>USBmemorin<enter>	USBmemorin
 CIkankyou<space><enter>	CI環境
 CIkankyou<enter>	CIかんきょう
-# 数字を含む大文字の略語 (大文字で始まり、大文字と数字だけ、2 文字以上: G7, MP3, EC2, UTF8, H2O) も同じに扱う。数字で始まる頭 (4K) や小文字まじり (IPv6, Web3)、続きが英単語や助詞・名詞で始まらないもの、かなが数字で終わるあと (kyou7G7no) は今までどおり。
+# 数字を含む大文字の略語 (大文字で始まり、大文字と数字だけ、2 文字以上: G7, MP3, EC2, UTF8, H2O) も同じに扱う。続きが英単語や助詞・名詞で始まらないもの、かなが数字で終わるあと (kyou7G7no) は今までどおり。
+# 数字で始まる頭 (4K) と小文字まじりの語 (IPv6, Web3) は、あとの「数字を含む語」「数字のあとの単位」の節。
 <live>G7no<enter>	G7の
 <live>G7nokaigi<enter>	G7の会議
 <live>MP3de<enter>	MP3で
@@ -835,7 +836,7 @@ CIkankyou<enter>	CIかんきょう
 <live>A11y<enter>	A11y
 <live>E2e<enter>	E2e
 <live>K8s<enter>	K8s
-<live>K8sni<enter>	K8sni
+<live>K8sni<enter>	K8sに
 <live>X11forwarding<enter>	X11forwarding
 <live>V8engine<enter>	V8engine
 <live>S3bucket<enter>	S3bucket
@@ -848,15 +849,84 @@ CIkankyou<enter>	CIかんきょう
 <live>MD5hash<enter>	MD5hash
 <live>R2D2<enter>	R2D2
 <live>Tokyo2020no<enter>	Tokyo2020no
-<live>IPv6ni<enter>	IPv6ni
-<live>Web3no<enter>	Web3no
-<live>4Kno<enter>	4Kno
-<live>3Dno<enter>	3Dno
+<live>IPv6ni<enter>	IPv6に
+<live>Web3no<enter>	Web3の
+<live>4Kno<enter>	4Kの
+<live>3Dno<enter>	3Dの
 <live>kyou7G7no<enter>	今日7G7no
 <live>kyou1OSde<enter>	今日1OSde
 <live>k8sni<enter>	k8sに
 <live>s3wo<enter>	s3を
 <live>ec2de<enter>	ec2で
+# 大文字で始まり数字を含む語 (Vue3, IPv6, Windows11, OAuth2, K8s) のあとの助詞や名詞は、略語 (G7) と同じにかなになる。数字が語の終わりを示す。
+# 数字の前の英字が語として知られているときだけ (大文字で始まる Rust と同じ)。知らない綴り (Foo2, Xyzzy3)、続きが英単語 (Vue3note)、手前に ASCII が残るあと (macOS15, APItoipv6wo)、数字で終わらない続き (Log4j の j) は今までどおり。
+<live>Vue3wo<enter>	Vue3を
+<live>Vue3wotukau<enter>	Vue3を使う
+<live>Vue3wotukau<space><enter>	Vue3を使う
+<live>Vue3wotukau.<enter>	Vue3を使う。
+<live>IPv6nitaiousuru<enter>	IPv6に対応する
+<live>Python3desu<enter>	Python3です
+<live>Windows11ga<enter>	Windows11が
+<live>Base64de<enter>	Base64で
+<live>OAuth2wo<enter>	OAuth2を
+<live>K8sde<enter>	K8sで
+<live>kyouhaVue3wotukau<enter>	今日はVue3を使う
+<live>APItoVue3wotukau<enter>	APIとVue3を使う
+Vue3wotukau<enter>	Vue3をつかう
+<live>Vue3wotukau<bs><bs><bs><bs><enter>	Vue3をt
+<live>Vue3wotukau<bs><bs><bs><enter>	Vue3をつ
+<live>Vue3wo<bs><enter>	Vue3w
+<live>Vue3wo<bs><bs><bs><enter>	Vue
+<live>K8sni<bs><enter>	K8sn
+<live>K8sni<bs><bs><enter>	K8s
+<live>Foo2wo<enter>	Foo2wo
+<live>Xyzzy3ni<enter>	Xyzzy3ni
+<live>Tokyo2020no<enter>	Tokyo2020no
+<live>Vue3note<enter>	Vue3note
+<live>Phase2starts<enter>	Phase2starts
+<live>Mac2024model<enter>	Mac2024model
+<live>Windows11Pro<enter>	Windows11Pro
+<live>IPv6only<enter>	IPv6only
+<live>Python3.12<enter>	Python3.12\n
+<live>Web3.0<enter>	Web3.0\n
+<live>Vue3<enter>	Vue3
+<live>Win11<enter>	Win11
+<live>Log4jni<enter>	Log4jni
+<live>macOS15de<enter>	まcOS15de
+# 数字のあとの単位 (大文字 1 文字 K W、GB、Hz) は、数字が確定済みでも組成の中でも、助詞や名詞が続けばかなになる。数字のない大文字や、単位でない頭 (1OS)、続きが英単語 (4Kmodel) は今までどおり。
+# 助詞でも名詞でもない続き (16GBaru) は、略語 (2GBaru) と同じく英字のまま。
+<live>16GBno<enter>	16GBの
+<live>16Hzno<enter>	16Hzの
+# 単位の続きになる文字 (Km の m、Kg の g) は助詞の頭でもあるので、延ばさずに分けられるなら延ばさない。
+<live>4Kmo<enter>	4Kも
+<live>4Kga<enter>	4Kが
+<live>4Kmonita-wo<enter>	4Kモニターを
+<live>10Kmmo<enter>	10Kmも
+<live>16Hzno.<enter>	16Hzの。
+<live>16Hzno<bs><enter>	16Hzn
+<live>16Hzno<bs><bs><enter>	16Hz
+<live>youryouha16GBno<enter>	容量は16GBの
+<live>youryouha16Hzni<enter>	容量は16Hzに
+<live>youryouha16Wdesu<enter>	容量は16Wです
+<live>youryouha4Kwo<enter>	容量は4Kを
+<live>5Gga<enter>	5Gが
+<live>4Kizyou<enter>	4Kizyou
+<live>16Wno<space><esc><enter>	16Wの
+<live>16GBaru<enter>	16GBaru
+<live>16GBizyou<enter>	16GB以上
+<live>16Hzkitta<enter>	16Hz切った
+<live>Kwo<enter>	Kwo
+<live>kyouhaKwo<enter>	今日はKwo
+<live>kyouha1OSde<enter>	今日は1OSde
+<live>4Kmodel<enter>	4Kmodel
+<live>3Dmodel<enter>	3Dmodel
+# 大文字 1 文字の単位は、続きが助詞で始まるときだけ (名詞は続く語の頭の 1 文字とも読める)。数字のあとでも知られた頭の大文字で始まる語は、大文字で始まる語の規則のまま。
+<live>3Winga<enter>	3Winga
+<live>3Gitto<enter>	3Gitto
+<live>3Rustde<enter>	3Rustで
+<live>2024Slackwo<enter>	2024Slackを
+<live>10GitHubni<enter>	10GitHubに
+<live>kyouha3Rustde<enter>	今日は3Rustde
 # 固定したあとに大文字から始まる英字が続いても、固定は保ち、見えている固定と残りの後ろに英字を付ける (読み全体を変換し直さない)。Space は固定を外して読み全体を変換し直す (英字は残る)。
 <live>kugiwoutu<bs>A<enter>	釘を打A
 <live>kyouha<bs>OK<enter>	今日OK
@@ -1514,12 +1584,12 @@ APIwo3kaiyobu<live><enter>	APIを3回呼ぶ
 <live>APIwo3kai<bs><bs>mai<enter>	APIを3枚
 APIwo3kai<bs><bs>mai<enter>	APIを3まい
 <live>kyouhaAPIwo3kaiyobu<bs><bs><enter>	今日はAPIを3回
-# 数字の前に英字が続く語 (python3, ipv6, utf8) と、数字の範囲 (1-3) は今までどおり。
-<live>Python3dekaku<enter>	Python3dekaku
+# 数字の前に英字が続く語 (python3, ipv6, utf8) は、手前のかなの終わりに ASCII が残るあと (APItoipv6wo) と、数字の範囲 (1-3) は今までどおり。
+<live>Python3dekaku<enter>	Python3で書く
 <live>APItoipv6wo<enter>	APItoipv6wo
 <live>gitdeutf8ni<enter>	gitdeutf8に
 <live>S3niageru<enter>	S3にあげる
-<live>IPv6ni<enter>	IPv6ni
+<live>IPv6ni<enter>	IPv6に
 <live>gitno1-3<enter>	gitの1-3
 
 # 数字と数字のあいだの . , : / - は、打ったままの半角に戻る (数字から打った組成 3.5倍 と同じ。数字のあとの長音や中黒は区切りでしかない)。かなだけの組成も頭のあとも同じ。数字が続かない記号は 。 ・ ー のまま、数字を消すと戻る。
