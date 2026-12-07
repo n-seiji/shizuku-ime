@@ -58,6 +58,12 @@ description = "固定の入力 (tools/dogfood/seed.tsv) をライブ変換+審�
 depends = ["build"]
 run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/dogfood/run.py tools/dogfood/seed.tsv --judge required --text"
 
+[tasks.dogfood-numbers]
+env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
+description = "数まわりの手書き 72 文 (tools/dogfood/numbers.tsv: 単位、英単語のあとの数、助数詞、小数と桁区切り、時刻と日付、範囲と分数、番号、数字入りの英単語) を 1 文ずつ打ち切って流す。測り方と結果の置き場所は `mise run dogfood` と同じ"
+depends = ["build"]
+run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/dogfood/run.py tools/dogfood/numbers.tsv --judge required --text"
+
 [tasks.typist]
 env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
 description = "自動タイピスト。tools/dogfood/seed.tsv の各文をライブ変換で打ち、下線が目標の続きなら Enter、違えば Space で一覧から選び、無ければ Backspace で消して 1 トークンずつ打ち直し、最後はカタカナ/ひらがな変換、という決まった手順で目標の文になるまで直し、余分な打鍵数 ÷ 最小打鍵数を出す (LLM は使わない)。結果はリポジトリの外 ($SHIZUKU_TYPIST_DIR、既定 ~/.local/share/shizuku-typist/)。ジャッジ無しは `mise run typist -- --judge off`"
