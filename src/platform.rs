@@ -586,173 +586,6 @@ pub fn build_menu(items: &[(&str, Sel)]) -> Id<AnyObject> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_boxed_main_task_runs_once_and_its_panic_stays_inside() {
-        let ran = std::sync::Arc::new(Mutex::new(0));
-        let counter = ran.clone();
-        let task: Box<dyn FnOnce() + Send> = Box::new(move || {
-            *counter.lock().unwrap() += 1;
-            panic!("task panic");
-        });
-        // dispatch を通さず、work として渡される関数を直接呼ぶ (メインキューを回せるのは --check-main-queue)。
-        run_boxed(Box::into_raw(Box::new(task)).cast());
-        assert_eq!(*ran.lock().unwrap(), 1);
-    }
-
-    fn ns_from_units(units: &[u16]) -> Id<NSString> {
-        // SAFETY: stringWithCharacters:length: は unichar 配列とその長さを取り NSString を返す。
-        unsafe { msg_send_id![class!(NSString), stringWithCharacters: units.as_ptr(), length: units.len()] }
-    }
-
-    #[test]
-    fn lone_surrogates_become_replacement_characters() {
-        let ns = ns_from_units(&[0x61, 0xDC00, 0x62, 0xD800]);
-        assert_eq!(lossy_string(&ns), "a\u{FFFD}b\u{FFFD}");
-    }
-
-    #[test]
-    fn valid_pairs_and_empty_strings_round_trip() {
-        assert_eq!(lossy_string(&ns_from_units(&[0xD83D, 0xDE00, 0x3042])), "\u{1F600}あ");
-        assert_eq!(lossy_string(&ns_from_units(&[])), "");
-    }
-    #[test]
-    fn catch_objc_returns_the_value_when_nothing_is_thrown() {
-        assert_eq!(catch_objc(|_| 7), Some(7));
-    }
-
-    #[test]
-    fn catch_objc_turns_an_nsexception_into_none() {
-        // SAFETY: NSArray の array は空配列を返し、objectAtIndex: は NSUInteger を取る。範囲外なので NSRangeException が投げられる。
-        let array: Id<AnyObject> = unsafe { msg_send_id![class!(NSArray), array] };
-        let object_at_index = sel!(objectAtIndex:);
-        let caught = catch_objc(|s| unsafe {
-            send!(s, &*array, object_at_index; (3usize => usize) -> *mut AnyObject);
-        });
-        assert_eq!(caught, None);
-        assert_eq!(catch_objc(|_| "still works"), Some("still works"));
-    }
-
-    #[test]
-    fn exception_name_reads_only_nsexception_subclasses() {
-        // SAFETY: NSObject の new と NSException の exceptionWithName:reason:userInfo: は引数の型が一致する。
-        let object: Id<AnyObject> = unsafe { msg_send_id![class!(NSObject), new] };
-        assert_eq!(super::exception_name(&object), None);
-        let name = NSString::from_str("ShizukuTestException");
-        let exception: Id<AnyObject> = unsafe {
-            msg_send_id![class!(NSException), exceptionWithName: &*name, reason: std::ptr::null::<AnyObject>(), userInfo: std::ptr::null::<AnyObject>()]
-        };
-        assert_eq!(super::exception_name(&exception).as_deref(), Some("ShizukuTestException"));
-    }
-
-    #[test]
-    fn guard_returns_fallback_on_panic_and_value_otherwise() {
-        assert_eq!(super::guard(|| 0, || 7), 7);
-        assert_eq!(super::guard(|| 0, || -> i32 { panic!("boom") }), 0);
-    }
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct Point {
-        x: f64,
-        y: f64,
-    }
-
-    // SAFETY: CGPoint は f64 を 2 つ並べた構造体で、エンコーディングは {CGPoint=dd}。
-    unsafe impl objc2::Encode for Point {
-        const ENCODING: objc2::Encoding =
-            objc2::Encoding::Struct("CGPoint", &[objc2::Encoding::Double, objc2::Encoding::Double]);
-    }
-
-    fn synth_event(event_type: usize, flags: usize, chars: &str, bare: &str, key_code: u16) -> Id<AnyObject> {
-        let chars = NSString::from_str(chars);
-        let bare = NSString::from_str(bare);
-        let location = Point { x: 0.0, y: 0.0 };
-        let context: Option<&AnyObject> = None;
-        // SAFETY: keyEventWithType:... は NSEvent を返すクラスメソッド。引数の型は AppKit のヘッダどおり。
-        unsafe {
-            msg_send_id![
-                class!(NSEvent),
-                keyEventWithType: event_type,
-                location: location,
-                modifierFlags: flags,
-                timestamp: 0.0f64,
-                windowNumber: 0isize,
-                context: context,
-                characters: &*chars,
-                charactersIgnoringModifiers: &*bare,
-                isARepeat: Bool::NO,
-                keyCode: key_code
-            ]
-        }
-    }
-
-    #[test]
-    fn key_down_converts_characters_and_modifiers() {
-        let ev = synth_event(NS_EVENT_TYPE_KEY_DOWN, SHIFT_MODIFIER | CONTROL_MODIFIER, "\u{b}", "k", 40);
-        let input = key_event(&ev).expect("keyDown");
-        assert_eq!(input.key_code, 40);
-        assert_eq!(input.characters, "\u{b}");
-        assert_eq!(input.characters_ignoring_modifiers, "k");
-        assert_eq!(input.mods, Modifiers { shift: true, control: true, command_or_option: false });
-    }
-
-    #[test]
-    fn command_and_option_both_map_to_command_or_option() {
-        for flag in [1usize << 19, 1 << 20] {
-            let ev = synth_event(NS_EVENT_TYPE_KEY_DOWN, flag, "a", "a", 0);
-            assert_eq!(
-                key_event(&ev).unwrap().mods,
-                Modifiers { shift: false, control: false, command_or_option: true }
-            );
-        }
-    }
-
-    #[test]
-    fn plain_key_has_no_modifiers() {
-        let ev = synth_event(NS_EVENT_TYPE_KEY_DOWN, 0, "a", "a", 0);
-        assert_eq!(key_event(&ev).unwrap().mods, Modifiers::default());
-    }
-
-    fn synth_mouse_down() -> Id<AnyObject> {
-        let location = Point { x: 0.0, y: 0.0 };
-        let context: Option<&AnyObject> = None;
-        // SAFETY: mouseEventWithType:... は NSEvent を返すクラスメソッド。引数の型は AppKit のヘッダどおり。
-        unsafe {
-            msg_send_id![
-                class!(NSEvent),
-                mouseEventWithType: NS_EVENT_TYPE_LEFT_MOUSE_DOWN,
-                location: location,
-                modifierFlags: 0usize,
-                timestamp: 0.0f64,
-                windowNumber: 0isize,
-                context: context,
-                eventNumber: 0isize,
-                clickCount: 1isize,
-                pressure: 1.0f32
-            ]
-        }
-    }
-
-    #[test]
-    fn left_mouse_down_is_detected_and_is_not_a_key() {
-        let click = synth_mouse_down();
-        assert!(is_left_mouse_down(&click));
-        assert!(key_event(&click).is_none());
-        let key = synth_event(NS_EVENT_TYPE_KEY_DOWN, 0, "a", "a", 0);
-        assert!(!is_left_mouse_down(&key));
-    }
-
-    #[test]
-    fn key_up_is_not_converted() {
-        let ev = synth_event(NS_EVENT_TYPE_KEY_UP, 0, "a", "a", 0);
-        assert!(key_event(&ev).is_none());
-    }
-}
-
 unsafe extern "C" {
     fn pthread_set_qos_class_self_np(qos: u32, rel_prio: i32) -> i32;
 }
@@ -944,5 +777,172 @@ unsafe fn q8_dot_group<const G: usize>(
         for (j, a) in acc.iter().enumerate() {
             out[r * m + i0 + j] = vaddvq_f32(*a);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_boxed_main_task_runs_once_and_its_panic_stays_inside() {
+        let ran = std::sync::Arc::new(Mutex::new(0));
+        let counter = ran.clone();
+        let task: Box<dyn FnOnce() + Send> = Box::new(move || {
+            *counter.lock().unwrap() += 1;
+            panic!("task panic");
+        });
+        // dispatch を通さず、work として渡される関数を直接呼ぶ (メインキューを回せるのは --check-main-queue)。
+        run_boxed(Box::into_raw(Box::new(task)).cast());
+        assert_eq!(*ran.lock().unwrap(), 1);
+    }
+
+    fn ns_from_units(units: &[u16]) -> Id<NSString> {
+        // SAFETY: stringWithCharacters:length: は unichar 配列とその長さを取り NSString を返す。
+        unsafe { msg_send_id![class!(NSString), stringWithCharacters: units.as_ptr(), length: units.len()] }
+    }
+
+    #[test]
+    fn lone_surrogates_become_replacement_characters() {
+        let ns = ns_from_units(&[0x61, 0xDC00, 0x62, 0xD800]);
+        assert_eq!(lossy_string(&ns), "a\u{FFFD}b\u{FFFD}");
+    }
+
+    #[test]
+    fn valid_pairs_and_empty_strings_round_trip() {
+        assert_eq!(lossy_string(&ns_from_units(&[0xD83D, 0xDE00, 0x3042])), "\u{1F600}あ");
+        assert_eq!(lossy_string(&ns_from_units(&[])), "");
+    }
+    #[test]
+    fn catch_objc_returns_the_value_when_nothing_is_thrown() {
+        assert_eq!(catch_objc(|_| 7), Some(7));
+    }
+
+    #[test]
+    fn catch_objc_turns_an_nsexception_into_none() {
+        // SAFETY: NSArray の array は空配列を返し、objectAtIndex: は NSUInteger を取る。範囲外なので NSRangeException が投げられる。
+        let array: Id<AnyObject> = unsafe { msg_send_id![class!(NSArray), array] };
+        let object_at_index = sel!(objectAtIndex:);
+        let caught = catch_objc(|s| unsafe {
+            send!(s, &*array, object_at_index; (3usize => usize) -> *mut AnyObject);
+        });
+        assert_eq!(caught, None);
+        assert_eq!(catch_objc(|_| "still works"), Some("still works"));
+    }
+
+    #[test]
+    fn exception_name_reads_only_nsexception_subclasses() {
+        // SAFETY: NSObject の new と NSException の exceptionWithName:reason:userInfo: は引数の型が一致する。
+        let object: Id<AnyObject> = unsafe { msg_send_id![class!(NSObject), new] };
+        assert_eq!(super::exception_name(&object), None);
+        let name = NSString::from_str("ShizukuTestException");
+        let exception: Id<AnyObject> = unsafe {
+            msg_send_id![class!(NSException), exceptionWithName: &*name, reason: std::ptr::null::<AnyObject>(), userInfo: std::ptr::null::<AnyObject>()]
+        };
+        assert_eq!(super::exception_name(&exception).as_deref(), Some("ShizukuTestException"));
+    }
+
+    #[test]
+    fn guard_returns_fallback_on_panic_and_value_otherwise() {
+        assert_eq!(super::guard(|| 0, || 7), 7);
+        assert_eq!(super::guard(|| 0, || -> i32 { panic!("boom") }), 0);
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct Point {
+        x: f64,
+        y: f64,
+    }
+
+    // SAFETY: CGPoint は f64 を 2 つ並べた構造体で、エンコーディングは {CGPoint=dd}。
+    unsafe impl objc2::Encode for Point {
+        const ENCODING: objc2::Encoding =
+            objc2::Encoding::Struct("CGPoint", &[objc2::Encoding::Double, objc2::Encoding::Double]);
+    }
+
+    fn synth_event(event_type: usize, flags: usize, chars: &str, bare: &str, key_code: u16) -> Id<AnyObject> {
+        let chars = NSString::from_str(chars);
+        let bare = NSString::from_str(bare);
+        let location = Point { x: 0.0, y: 0.0 };
+        let context: Option<&AnyObject> = None;
+        // SAFETY: keyEventWithType:... は NSEvent を返すクラスメソッド。引数の型は AppKit のヘッダどおり。
+        unsafe {
+            msg_send_id![
+                class!(NSEvent),
+                keyEventWithType: event_type,
+                location: location,
+                modifierFlags: flags,
+                timestamp: 0.0f64,
+                windowNumber: 0isize,
+                context: context,
+                characters: &*chars,
+                charactersIgnoringModifiers: &*bare,
+                isARepeat: Bool::NO,
+                keyCode: key_code
+            ]
+        }
+    }
+
+    #[test]
+    fn key_down_converts_characters_and_modifiers() {
+        let ev = synth_event(NS_EVENT_TYPE_KEY_DOWN, SHIFT_MODIFIER | CONTROL_MODIFIER, "\u{b}", "k", 40);
+        let input = key_event(&ev).expect("keyDown");
+        assert_eq!(input.key_code, 40);
+        assert_eq!(input.characters, "\u{b}");
+        assert_eq!(input.characters_ignoring_modifiers, "k");
+        assert_eq!(input.mods, Modifiers { shift: true, control: true, command_or_option: false });
+    }
+
+    #[test]
+    fn command_and_option_both_map_to_command_or_option() {
+        for flag in [1usize << 19, 1 << 20] {
+            let ev = synth_event(NS_EVENT_TYPE_KEY_DOWN, flag, "a", "a", 0);
+            assert_eq!(
+                key_event(&ev).unwrap().mods,
+                Modifiers { shift: false, control: false, command_or_option: true }
+            );
+        }
+    }
+
+    #[test]
+    fn plain_key_has_no_modifiers() {
+        let ev = synth_event(NS_EVENT_TYPE_KEY_DOWN, 0, "a", "a", 0);
+        assert_eq!(key_event(&ev).unwrap().mods, Modifiers::default());
+    }
+
+    fn synth_mouse_down() -> Id<AnyObject> {
+        let location = Point { x: 0.0, y: 0.0 };
+        let context: Option<&AnyObject> = None;
+        // SAFETY: mouseEventWithType:... は NSEvent を返すクラスメソッド。引数の型は AppKit のヘッダどおり。
+        unsafe {
+            msg_send_id![
+                class!(NSEvent),
+                mouseEventWithType: NS_EVENT_TYPE_LEFT_MOUSE_DOWN,
+                location: location,
+                modifierFlags: 0usize,
+                timestamp: 0.0f64,
+                windowNumber: 0isize,
+                context: context,
+                eventNumber: 0isize,
+                clickCount: 1isize,
+                pressure: 1.0f32
+            ]
+        }
+    }
+
+    #[test]
+    fn left_mouse_down_is_detected_and_is_not_a_key() {
+        let click = synth_mouse_down();
+        assert!(is_left_mouse_down(&click));
+        assert!(key_event(&click).is_none());
+        let key = synth_event(NS_EVENT_TYPE_KEY_DOWN, 0, "a", "a", 0);
+        assert!(!is_left_mouse_down(&key));
+    }
+
+    #[test]
+    fn key_up_is_not_converted() {
+        let ev = synth_event(NS_EVENT_TYPE_KEY_UP, 0, "a", "a", 0);
+        assert!(key_event(&ev).is_none());
     }
 }

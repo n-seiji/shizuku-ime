@@ -327,8 +327,12 @@ impl Segment {
     }
 
     /// 英語分割の英単語 (Literal) とかな部分 (Kana) を、区切りの並びにする。
-    fn from_split(head: String, tail: Vec<(String, String)>) -> impl Iterator<Item = Segment> {
-        std::iter::once(Segment::Literal(head)).chain(tail.into_iter().map(|(keys, kana)| Segment::Kana { keys, kana }))
+    /// 子音が残っていれば (artifactwok の k) 打鍵のままのかなとして末尾に持つ。
+    fn from_split(split: english_split::Split) -> impl Iterator<Item = Segment> {
+        let english_split::Split { head, tail, pending } = split;
+        std::iter::once(Segment::Literal(head))
+            .chain(tail.into_iter().map(|(keys, kana)| Segment::Kana { keys, kana }))
+            .chain((!pending.is_empty()).then(|| Segment::Kana { keys: pending.clone(), kana: pending }))
     }
 }
 
@@ -349,13 +353,9 @@ fn is_kana_char(c: char) -> bool {
 }
 
 const PUNCT_KANA: [&str; 6] = ["。", "、", "！", "？", "「", "」"];
-/// 1 回の変換で入れる絵文字の上限
-const EMOJI_LIMIT: usize = 5;
 /// 1 回の変換で入れる、辞書の記号語 (`CandidateEngine::symbols_for`) の上限。候補が際限なく長くならないための数で、
 /// 実際にこれを超える読みはかおもじ・やじるし・えがお・きごうだけ (辞書の value が高い順に残す)。
 pub(crate) const SYMBOL_WORD_MAX: usize = 30;
-/// 絵文字より前に並べるエンジン候補の数
-const EMOJI_AFTER_ENGINE: usize = 3;
 /// live 変換は、読みがこの文字数 (かな) を超えてから表示を変換する。これ以下はひらがなのまま (Space の変換は別)。
 const LIVE_MIN_KANA: usize = 2;
 /// 数字を含む語 (Vue3) の、数字の前の英字を英単語と見なす最小の長さ。
@@ -541,12 +541,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             return self.raw();
         }
         if let Some(split) = self.shown_split() {
-            // 未確定の n だけは、Enter の flush で ん になって分割の読みに入る (commit_preview と同じ分割)。
-            let split = if split.pending == PENDING_N { self.english_split(true).unwrap_or(split) } else { split };
-            return match self.live_split_text(&split) {
-                Some(text) => text.to_string() + &split.pending,
-                None => split.display(),
-            };
+            return self.split_view(&split);
         }
         if (self.typing == Typing::English && self.is_kana_editing()) || self.is_typing_english() {
             return self.raw();
@@ -569,10 +564,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// かな入力中は、確定の前に行う flush が局面を英語に変える分 (merge, artifactni) も見込む。
     pub fn commit_preview(&self) -> String {
         match self.settle(self.is_typing_english(), true) {
-            Settle::Mixed(split) => match self.live_split_text(&split) {
-                Some(text) => text.to_string() + &split.pending,
-                None => format!("{}{}{}", split.head, split.tail_kana(), split.pending),
-            },
+            Settle::Mixed(split) => self.split_view(&split),
             Settle::Dangling => self.raw(),
             Settle::Unchanged if self.phase() == Phase::Dangling => self.raw(),
             Settle::Unchanged => self.kana_view(),
@@ -614,7 +606,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 読みに足して見せる、未確定のローマ字のかな。n だけなら ん (次の打鍵で `mina` の な や `ny` に差し替わる)、それ以外は空。
     /// かなを入力中 (Typing::Kana の Editing) で、Enter の flush が組成を英語として扱い直さない (raw で確定しない) ときだけ。
-    /// 扱い直す組成 (ASCII のまま残ったかながある) は、n も打鍵のまま見せる。英語分割は読みに ん を足す側で、`preedit` が分割ごと作り直す。この条件を決めるのはここだけ。
+    /// 扱い直す組成 (ASCII のまま残ったかながある) は、n も打鍵のまま見せる。英語分割は読みに ん を足す側で、`shown_split` が打ち終えた形の分割に切り替える。この条件を決めるのはここだけ。
     /// 判定は `settle(.., enter = true)`、つまり Enter の確定と同じ判定 (Space や記号のキーの flush ではなく)。下線と Enter の確定が同じ文字列になるように、Enter が flush して英語 (raw) に直さない組成だけ ん を足す。
     /// `kyouha5kmn` は Enter の判定ではかなのままなので、下線も確定も 今日は5kmん。
     fn pending_kana(&self) -> &'static str {
@@ -888,13 +880,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if english && self.is_whole_word_typed() {
             return Settle::Dangling;
         }
-        // 見えている分割に未確定のローマ字が付いている間 (artifactwok の artifactをk) は、その表示のまま確定する。
-        // 変換するのは読み (pending を含めない) だけで、pending は変換結果のあとにそのまま付く (`fix_english_split`、下線 (`preedit`) と同じ)。
-        // n だけは対象外: 確定で ん になり、分割の読みに入る (kousin の n)。
-        if let Some(split) = self.english_split(false).filter(|s| !s.pending.is_empty() && s.pending != PENDING_N) {
-            return Settle::Mixed(split);
-        }
-        if let Some(split) = self.english_split(true) {
+        if let Some(split) = self.shown_split() {
             return Settle::Mixed(split);
         }
         // かなにしきれない打鍵 (ASCII のかな) が残っていれば、子音の手前のかなが短い・知られた語の形など英語の合図があるときだけ英語 (`stray_consonant_is_english`)。
@@ -988,7 +974,10 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
     }
 
-    /// 下線付きで見せ、Enter で確定する英語分割 (`settle` と同じ分割)。
+    /// 下線付きで見せ、Enter で確定する英語分割。
+    /// 見えている分割に未確定のローマ字が付いている間 (artifactwok の artifactをk) は、その表示のまま確定する。
+    /// 変換するのは読み (pending を含めない) だけで、pending は変換結果のあとにそのまま付く (`fix_english_split`、下線 (`preedit`) と同じ)。
+    /// n だけは対象外: 確定で ん になり、分割の読みに入る (kousin の n)。
     /// 子音が未確定のローマ字か区切りかで分割を変えない (Space の flush で取り込んだあとに取り消しても同じ表示)。
     fn shown_split(&self) -> Option<english_split::Split> {
         self.english_split(false).filter(|s| !s.pending.is_empty() && s.pending != PENDING_N).or_else(|| self.english_split(true))
@@ -1002,6 +991,14 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         let tail = split.tail_kana();
         let (_, _, list) = self.live_split.iter().find(|(head, kana, _)| *head == split.head && *kana == tail)?;
         list.first().filter(|c| c.engine_rank().is_some()).map(|c| c.text.as_str())
+    }
+
+    /// 同じ分割を、下線 (`preedit`) と Enter (`commit_preview`) で同じ文字列にする出し方。
+    fn split_view(&self, split: &english_split::Split) -> String {
+        match self.live_split_text(split) {
+            Some(text) => text.to_string() + &split.pending,
+            None => split.display(),
+        }
     }
 
     /// 英単語 head のあとに、かな tail をエンジンで変換したものを付けた候補列。head が空なら tail の変換結果だけ。
@@ -1036,6 +1033,11 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
     }
 
+    /// 小文字の打鍵 raw の英語分割。控え (`split_memo`) を通らない。
+    fn split_uncached(&self, raw: &str, finished: bool) -> Option<english_split::Split> {
+        self.lowercase_split(raw, english_split::SplitMode { finished, known_head_only: false })
+    }
+
     /// 英単語のあとに助詞などが続く組成 (artifactni → artifact + に)。finished は打ち終えたとき。
     pub fn english_split(&self, finished: bool) -> Option<english_split::Split> {
         if !self.is_kana_editing() {
@@ -1045,7 +1047,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if let Some((_, split)) = self.split_memo.borrow()[usize::from(finished)].as_ref().filter(|(held, _)| *held == raw) {
             return split.clone();
         }
-        let split = self.lowercase_split(&raw, english_split::SplitMode { finished, known_head_only: false }).filter(|s| !self.cuts_unit(s.head.len()));
+        let split = self.split_uncached(&raw, finished).filter(|s| !self.cuts_unit(s.head.len()));
         self.split_memo.borrow_mut()[usize::from(finished)] = Some((raw, split.clone()));
         split
     }
@@ -1058,11 +1060,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.pin = None;
         let head_text = split.head.clone();
         let pending = split.pending.clone();
-        self.segments = Segment::from_split(split.head, split.tail).collect();
-        if !pending.is_empty() {
-            // 子音が残ったまま確定する (artifactwok)。打鍵のままのかなとして末尾に持つ。
-            self.segments.push(Segment::Kana { keys: pending.clone(), kana: pending.clone() });
-        }
+        self.segments = Segment::from_split(split).collect();
         self.romaji.clear();
         self.sync_hiragana();
         self.reset_candidates();
@@ -1479,8 +1477,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         let split = if self.typing == Typing::English { self.english_split(false) } else { None };
         if let Some(split) = split {
             // 英語分割を表示している間の大文字は、見えているとおり (英単語+かな) の後ろに付ける。
-            self.segments = Segment::from_split(split.head, split.tail)
-                .chain((!split.pending.is_empty()).then(|| Segment::Kana { keys: split.pending.clone(), kana: split.pending }))
+            self.segments = Segment::from_split(split)
                 .chain(std::iter::once(Segment::Literal(text.to_string())))
                 .collect();
             self.romaji.clear();
@@ -1640,7 +1637,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             |kana| self.engine.has_reading(kana),
             |w| self.lexicon.knows_english(w) || self.lexicon.is_dev_word(w) || self.lexicon.is_english_word(w),
             |w| self.lexicon.is_english_prefix(w),
-            |w| self.lowercase_split(w, english_split::SplitMode::default()).is_some(),
+            |w| self.split_uncached(w, false).is_some(),
         )
     }
 
@@ -1717,14 +1714,10 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         let pinned = self.pin.as_ref().map_or(0, Pin::reading_len);
         let before_rest: String = before.iter().map(Segment::reading).collect::<String>().chars().skip(pinned).collect();
         let reused = self.reusable_before(&run, &before, &before_rest, pinned);
+        let head = split.head.clone();
         let pending = split.pending.clone();
         let tail_kana = split.tail_kana();
-        self.segments = before
-            .iter()
-            .cloned()
-            .chain(Segment::from_split(split.head.clone(), split.tail))
-            .chain((!pending.is_empty()).then(|| Segment::Kana { keys: pending.clone(), kana: pending.clone() }))
-            .collect();
+        self.segments = before.iter().cloned().chain(Segment::from_split(split)).collect();
         self.split_origin = None;
         self.reset_candidates();
         let prefixes = match reused {
@@ -1732,9 +1725,9 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             None if self.converts_before(&before, &before_rest) => self.convert_mixed("", &before_rest),
             None => Vec::new(),
         };
-        let tails = self.convert_mixed(&split.head, &tail_kana);
+        let tails = self.convert_mixed(&head, &tail_kana);
         let mut list = join_acronym_candidates(&prefixes, &tails, &before_rest, &pending);
-        self.put_hiragana_first(&mut list, prefixes.first().map_or(before_rest.as_str(), |p| p.text.as_str()), &split.head, &tail_kana, &pending);
+        self.put_hiragana_first(&mut list, prefixes.first().map_or(before_rest.as_str(), |p| p.text.as_str()), &head, &tail_kana, &pending);
         self.reading.list = list;
         self.acronym_prefix = Some((format!("{pinned}:{before_rest}"), prefixes));
         true
@@ -1999,105 +1992,6 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
     }
 
-    /// 最初の変換。保留中のリランキングを反映し、raw 候補を第 1 候補の直後に入れて先頭を選ぶ。
-    pub fn begin_conversion(&mut self) -> bool {
-        self.unpin();
-        let mut kept = None;
-        if let Stage::Transliterated { kept: k, .. } = &mut self.stage {
-            kept = k.take();
-            self.stage = Stage::Editing;
-        }
-        let phase = self.phase();
-        if !matches!(
-            phase,
-            Phase::Composing | Phase::Reverted | Phase::Dangling | Phase::Mixed
-        ) {
-            return false;
-        }
-        if let Stage::Reverted { kept: k } = &mut self.stage {
-            kept = k.take();
-        }
-        if self.typing == Typing::English && matches!(self.stage, Stage::Editing) && self.reading.list.is_empty() {
-            // 英語を打っている間は変換していない。候補を求められたときに読みを変換する。
-            self.reading.list = self.convert_reading();
-        }
-        let from_reading = kept.is_none() && matches!(phase, Phase::Composing | Phase::Reverted);
-        let mut list = kept.unwrap_or_else(|| self.reading.list.clone());
-        if phase == Phase::Mixed && !list.iter().any(|c| c.text == self.hiragana) {
-            // 表示中のかな混じりを第 1 候補にし、raw はその直後に並べる。
-            list.push(Candidate {
-                text: self.hiragana.clone(),
-                source: Source::MixedReading,
-            });
-        }
-        self.insert_kana_fallback(&mut list, phase);
-        // 英単語は raw より前に並べたいので、先に raw を入れてから第 1 候補の直後へ割り込ませる。
-        self.insert_raw_candidate(&mut list, phase, true);
-        self.insert_english_candidates(&mut list, phase);
-        self.insert_emoji_candidates(&mut list, phase);
-        self.insert_symbol_word_candidates(&mut list, phase);
-        // 英単語でない raw は絵文字の位置に影響しないよう、最後に末尾へ足す。
-        self.insert_raw_candidate(&mut list, phase, false);
-        // 文節を差し替えた候補は、ここまでに作った一覧の後ろに足す (前の候補の番号を動かさない)。
-        if from_reading {
-            let shown: Vec<String> = list.iter().map(|c| c.text.clone()).collect();
-            let swapped = self.engine.swapped_candidates(self.reading.generation, &shown);
-            list.extend(swapped.into_iter().map(|(index, text)| Candidate { text, source: Source::Engine(EngineRank(index)) }));
-        }
-        if list.is_empty() {
-            return false;
-        }
-        self.stage = Stage::Selecting(Selection { list, cursor: 0, window: false, scrolled: false });
-        true
-    }
-
-    /// 次の候補へ進み(末尾なら先頭へ戻り)、候補ウィンドウを出す状態にする。
-    pub fn advance(&mut self) -> bool {
-        let Stage::Selecting(s) = &mut self.stage else {
-            return false;
-        };
-        let next = (s.cursor + 1) % s.list.len();
-        s.move_to(next);
-        true
-    }
-
-    /// 前の候補へ戻り(先頭なら末尾へ回り)、候補ウィンドウを出す状態にする。
-    pub fn retreat(&mut self) -> bool {
-        let Stage::Selecting(s) = &mut self.stage else {
-            return false;
-        };
-        let prev = (s.cursor + s.list.len() - 1) % s.list.len();
-        s.move_to(prev);
-        true
-    }
-
-    /// 数字キーが画面の行番号と一致するか。パネルが一度もスクロールしていない (カーソルが先頭 9 件の中だけにいた) ときだけ true。
-    pub fn digits_pick(&self) -> bool {
-        matches!(&self.stage, Stage::Selecting(s) if !s.scrolled)
-    }
-
-    pub fn select_candidate(&mut self, index: usize) -> bool {
-        if index >= self.candidates().len() {
-            return false;
-        }
-        if let Stage::Selecting(s) = &mut self.stage {
-            s.move_to(index);
-            return true;
-        }
-        let list = self.candidates().to_vec();
-        let mut selection = Selection { list, cursor: 0, window: false, scrolled: false };
-        selection.move_to(index);
-        self.stage = Stage::Selecting(selection);
-        true
-    }
-
-    pub fn select_candidate_text(&mut self, text: &str) -> bool {
-        match self.candidates().iter().position(|c| c.text == text) {
-            Some(index) => self.select_candidate(index),
-            None => false,
-        }
-    }
-
     /// 組成を捨てて空に戻す(何も確定しない)。
     pub fn discard(&mut self) {
         self.engine.cancel();
@@ -2197,128 +2091,9 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         &mut self.engine
     }
 
-    /// 組成全体がカタカナ語として引ける場合、英単語を第 1 候補の直後に入れる (raw はその後ろ)。
-    fn insert_english_candidates(&self, list: &mut Vec<Candidate>, phase: Phase) {
-        if matches!(phase, Phase::Dangling | Phase::Mixed) || self.is_symbol() {
-            return;
-        }
-        let words = self.lexicon.english_for(&translit::to_katakana(&self.hiragana));
-        let position = list.len().min(1);
-        let fresh: Vec<Candidate> = words
-            .into_iter()
-            .filter(|w| !Self::claim_slot(list, w, position))
-            .map(|text| Candidate {
-                text,
-                source: Source::Loanword,
-            })
-            .collect();
-        list.splice(position..position, fresh);
-    }
-
-    /// 組成全体が絵文字の読みと一致する場合、絵文字を最大 EMOJI_LIMIT 件入れる。
-    fn insert_emoji_candidates(&self, list: &mut Vec<Candidate>, phase: Phase) {
-        if matches!(phase, Phase::Dangling | Phase::Mixed) || self.is_symbol() {
-            return;
-        }
-        let fresh: Vec<Candidate> = self.lexicon.emoji_for(&self.hiragana)
-            .into_iter()
-            .filter(|e| !Self::claim_slot(list, e, Self::emoji_position(list)))
-            .take(EMOJI_LIMIT)
-            .map(|text| Candidate {
-                text,
-                source: Source::Emoji,
-            })
-            .collect();
-        // 絵文字は、上位 3 件のエンジン候補と英単語・raw の後ろに入れる (3 番目より前には入れない)。
-        let position = Self::emoji_position(list);
-        list.splice(position..position, fresh);
-    }
-
-    /// engine の辞書にある記号語 (かっこ -> `()`、かお -> 顔文字。変換からは外してある) を、辞書の順に最大 SYMBOL_WORD_MAX 件、
-    /// エンジン候補と絵文字のあと・末尾の raw の前に入れる。手書きの記号の呼び名と絵文字の位置や上限は変えず、実語の順位も押し下げない。
-    fn insert_symbol_word_candidates(&self, list: &mut Vec<Candidate>, phase: Phase) {
-        if matches!(phase, Phase::Dangling | Phase::Mixed) || self.is_symbol() {
-            return;
-        }
-        let mut fresh: Vec<Candidate> = Vec::new();
-        for text in self.engine.symbols_for(&self.hiragana) {
-            if fresh.len() < SYMBOL_WORD_MAX && !list.iter().chain(&fresh).any(|c| c.text == text) {
-                fresh.push(Candidate { text, source: Source::Emoji });
-            }
-        }
-        let position = list.len() - usize::from(list.last().is_some_and(|c| c.source == Source::Raw));
-        list.splice(position..position, fresh);
-    }
-
-    fn emoji_position(list: &[Candidate]) -> usize {
-        let engine = list.iter().filter(|c| c.engine_rank().is_some()).count();
-        let extras = list.len() - engine;
-        (extras + engine.min(EMOJI_AFTER_ENGINE)).max(3).min(list.len())
-    }
-
-    /// `text` が `position` より前に既にあれば true (呼び出し側は足さない)。`position` 以降にエンジン候補として居るなら、その複製を消して
-    /// false を返す (呼び出し側が決まった位置に入れる)。消す候補は後ろの重複なので、他の候補の `EngineRank` (engine の添字) は変わらない。
-    fn claim_slot(list: &mut Vec<Candidate>, text: &str, position: usize) -> bool {
-        if list.iter().take(position).any(|c| c.text == text) {
-            return true;
-        }
-        match list.iter().skip(position).position(|c| c.text == text) {
-            Some(i) if list[position + i].engine_rank().is_some() => {
-                list.remove(position + i);
-                false
-            }
-            Some(_) => true,
-            None => false,
-        }
-    }
-
-    /// エンジンが候補を 1 つも返さなかったとき (辞書が開けない・未知の読みなど) に、ひらがなとカタカナを候補にする。
-    /// これがないと raw (ローマ字) が唯一の候補になり、Space+Enter で日本語がローマ字に化ける。
-    fn insert_kana_fallback(&self, list: &mut Vec<Candidate>, phase: Phase) {
-        let unconverted = list.iter().all(|c| c.engine_rank().is_none());
-        if !unconverted || self.is_symbol() || !matches!(phase, Phase::Composing | Phase::Reverted) {
-            return;
-        }
-        let forms = [
-            (self.hiragana.clone(), Source::Hiragana),
-            (translit::to_katakana(&self.hiragana), Source::Katakana),
-        ];
-        for (text, source) in forms {
-            if !text.is_empty() && !list.iter().any(|c| c.text == text) {
-                list.push(Candidate { text, source });
-            }
-        }
-    }
-
-    /// raw を入れる。Dangling は先頭、英単語なら第 2 候補 (`early` の回)、それ以外は末尾 (`!early` の回)。
-    /// 英単語でない raw (kazu, dei) は候補としてはノイズなので末尾に回す (消さない)。
-    fn insert_raw_candidate(&self, list: &mut Vec<Candidate>, phase: Phase, early: bool) {
-        let raw = self.raw();
-        if raw.is_empty() || self.is_symbol() {
-            return;
-        }
-        let is_early = phase == Phase::Dangling || self.is_english_word_raw(&raw);
-        if is_early != early {
-            return;
-        }
-        let position = match phase {
-            Phase::Dangling => 0,
-            _ if early => list.len().min(1),
-            _ => list.len(),
-        };
-        // エンジンが同じ ASCII 候補 (branch) を後ろに出していたら、その複製を消して raw の位置に入れる (広い N-best で起きる)。
-        if Self::claim_slot(list, &raw, position) {
-            return;
-        }
-        list.insert(
-            position,
-            Candidate {
-                text: raw,
-                source: Source::Raw,
-            },
-        );
-    }
 }
+
+mod candidates;
 
 #[cfg(test)]
 mod tests;

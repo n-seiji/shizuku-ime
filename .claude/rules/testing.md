@@ -4,6 +4,7 @@ paths:
   - "src/simulate.rs"
   - "src/cli.rs"
   - "src/composer.rs"
+  - "src/composer/**"
   - "mise.toml"
 ---
 
