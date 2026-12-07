@@ -13,6 +13,9 @@ pub const CID_NUMBER: usize = 1295;
 /// 助数詞 (名詞,接尾,助数詞) の品詞 ID。辞書の 日・分・年・回・枚・円・匹 などの lcid / rcid から読み取った値で、リポジトリには id.def がない。
 pub const CID_COUNTER: usize = 1300;
 pub const CID_EOS: usize = 1316;
+/// 名詞のあとに付く助詞の品詞 ID: 格助詞 (が で と に の へ を から より: 147-156)、係助詞 (は も: 261-262、古語の や: 263。並べる や は 366 で含まない)、連体化の の (368)。辞書の語の lcid / rcid から読み取った値。
+/// 助詞のうち、述語に付く終助詞・接続助詞 (ぜ ぞ け べ て わ つ ね よ) は含まない。数のあとに付かない。
+const NOUN_PARTICLE_CIDS: [std::ops::RangeInclusive<usize>; 3] = [147..=156, 261..=263, 368..=368];
 pub const MID_BOS_EOS: usize = 500;
 pub const MID_GENERAL: usize = 501;
 pub const MID_NUMBER: usize = 452;
@@ -142,6 +145,16 @@ fn word_type(cid: usize) -> u8 {
 /// 助詞・助動詞のような後置の語か (品詞 ID から)
 pub fn is_postfix(cid: usize) -> bool {
     word_type(cid) == 2
+}
+
+/// 助詞・助動詞か (品詞 ID から)。後置の語のうち、内容語の ID (561 以上) より前にあるもの。接尾辞と助数詞 (1297 以降) は含まない。
+pub fn is_particle_or_auxiliary(cid: usize) -> bool {
+    is_postfix(cid) && cid < 561
+}
+
+/// 名詞のあとに付く助詞か (品詞 ID から)。`is_postfix` は助動詞・接尾辞 (助数詞 1300 も) まで含むので、助詞だけを聞くときはこちら。
+pub fn is_noun_particle(cid: usize) -> bool {
+    NOUN_PARTICLE_CIDS.iter().any(|r| r.contains(&cid))
 }
 
 /// `DicdataStore.isClause`: 文節の境界か
