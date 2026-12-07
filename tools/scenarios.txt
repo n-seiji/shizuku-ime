@@ -1482,6 +1482,78 @@ devsa-ba-hogehogeks.<enter>	devsa-ばーほげほげks。
 # 受け入れている挙動を固定する (変更ではない): かなが 4 単位以上続いたあとの括弧の中の英字は、子音がかなのまま残る。
 kyouhaiitenki(dev)<enter>	きょうはいいてんき（でv）
 hogehoge2bar<space><enter>	ほげほげ2ばr
+
+# 英単語・略語・大文字で始まる語の頭 + 助詞のあとの数字は、かなだけの組成と同じ数字として足し、数字のあとのローマ字もかなになる (live で 今日は3回呼ぶ と同じに 回呼ぶ まで変換する)。下線と Enter の確定は同じ文字列。助詞のあとの数字は、続く英字 (3days) も日本語の続きとして読む。かなだけの組成と同じ (kyouwo3days -> 強を3だys)。
+<live>APIwo3kaiyobu<enter>	APIを3回呼ぶ
+<live>gitde2kaikomittosita<enter>	gitで2回コミットした
+<live>PRwo2kaiokutta<enter>	PRを2回送った
+<live>testwo10kaimawasu<enter>	testを10回回す
+<live>URLmo3mai<enter>	URLも3枚
+<live>CIga2kaiotita<enter>	CIが2回落ちた
+<live>Rustde3kaiyobu<enter>	Rustで3回呼ぶ
+<live>kyouhaAPIwo3kaiyobu<enter>	今日はAPIを3回呼ぶ
+<live>APIwo2026nenn<enter>	APIを2026年
+APIwo3kaiyobu<enter>	APIを3かいよぶ
+gitwo3kaiyobu<space><enter>	gitを3回呼ぶ
+URLmo3mai<space><enter>	URLも3枚
+<live>APIwo3kaiyobu<space><enter>	APIを3回呼ぶ
+<live>kyouha3kaiyobu<enter>	今日は3回呼ぶ
+<live>sa-ba-ga3daiaru<enter>	サーバーが3台ある
+# 数字だけ・句読点・未確定の子音・live の切り替え。
+<live>APIwo3<enter>	APIを3
+<live>APIwo3.<enter>	APIを3。
+<live>APIwo3kaiyobu.<enter>	APIを3回呼ぶ。
+<live>APIwo3hogehogek<enter>	APIを3ほげほげk
+<live>APIwo3kaiURLmo<enter>	APIを3かいURLも
+<live>APIwo3kaiyobu<live><enter>	APIを3回呼ぶ
+APIwo3kaiyobu<live><enter>	APIを3回呼ぶ
+# 数字や数字のあとのかなを消しても、まっすぐ打った結果と同じ (数字を消せば Mixed に戻り、続きの小文字は助詞の続きとして判定し直す)。
+<live>gitwo3kaiyobu<bs><bs><enter>	gitを3回
+<live>gitwo3kaiyobu<bs><bs><bs><bs><bs><enter>	gitを
+<live>gitwo3kaiyobu<bs><bs><bs><bs><bs>3kaiyobu<enter>	gitを3回呼ぶ
+<live>APIwo3kai<bs><bs>mai<enter>	APIを3枚
+APIwo3kai<bs><bs>mai<enter>	APIを3まい
+<live>kyouhaAPIwo3kaiyobu<bs><bs><enter>	今日はAPIを3回
+# 数字の前に英字が続く語 (python3, ipv6, utf8) と、数字の範囲 (1-3) は今までどおり。
+<live>Python3dekaku<enter>	Python3dekaku
+<live>APItoipv6wo<enter>	APItoipv6wo
+<live>gitdeutf8ni<enter>	gitdeutf8に
+<live>S3niageru<enter>	S3にあげる
+<live>IPv6ni<enter>	IPv6ni
+<live>gitno1-3<enter>	gitの1-3
+
+# 数字と数字のあいだの . , : / - は、打ったままの半角に戻る (数字から打った組成 3.5倍 と同じ。数字のあとの長音や中黒は区切りでしかない)。かなだけの組成も頭のあとも同じ。数字が続かない記号は 。 ・ ー のまま、数字を消すと戻る。
+<live>kyouha3.5baini<enter>	今日は3.5倍に
+<live>APIwo3.5baini<enter>	APIを3.5倍に
+<live>gitde3.5baini<enter>	gitで3.5倍に
+<live>kyouha1,000kaiyobu<enter>	今日は1,000回呼ぶ
+<live>APIwo1,000kaiyobu<enter>	APIを1,000回呼ぶ
+<live>Rustde1,000kaiyobu<enter>	Rustで1,000回呼ぶ
+<live>kyouha3:00ni<enter>	今日は3:00に
+<live>APIwo3:00ni<enter>	APIを3:00に
+<live>gitwo3:00ni<enter>	gitを3:00に
+kyouha3.5baini<enter>	きょうは3.5ばいに
+APIwo3.5baini<enter>	APIを3.5ばいに
+<live>kyouha3.<enter>	今日は3。
+<live>APIwo3.<enter>	APIを3。
+<live>kyouha3.sore<enter>	今日は3。それ
+<live>APIwo3.sore<enter>	APIを3。それ
+<live>kyouha3.5<bs><enter>	今日は3。
+<live>APIwo3.5<bs><enter>	APIを3。
+<live>APIwo3.5<bs><bs><enter>	APIを3
+<live>APIwo3.5<bs>6<enter>	APIを3.6
+APIwo3.5<bs>kai<enter>	APIを3。かい
+<live>kyouha3/4kai<enter>	今日は3/4回
+<live>APIno3/4wo<enter>	APIの3/4を
+<live>gitwo3/4kai<enter>	gitを3/4回
+<live>kyouha3-4kai<enter>	今日は3-4回
+<live>APIwo3-4kai<enter>	APIを3-4回
+<live>APIwo3.5.2<enter>	APIを3.5.2
+<live>kyouha.5<enter>	今日は。5
+<live>kyouno3/4wo<enter>	今日の3/4を
+<live>kyouha3-ban<enter>	今日は3ー版
+<live>APIwo3-ban<enter>	APIを3ー版
+
 # 辞書に 3つ / 3つの のように数字から始まる語があるときは、その語から数字を除いた つ / つの を、数字と語を分けた ツ より先に出す (Space の候補)。
 3tu<space><enter>	3つ
 3tuno<space><enter>	3つの
@@ -1503,3 +1575,19 @@ hogehoge2bar<space><enter>	ほげほげ2ばr
 <live>10GBha<enter>	10GBは
 <live>3tuno<enter>	3つの
 <live>3tunoriyuu<enter>	3つの理由
+
+# 数字を確定したあと (数字から打つ) の記号も同じ: 組成がその記号 1 つで始まり、直前が数字のとき、数字が続くと打ったままの半角に戻る。日付・電話番号・範囲の記号が混ざらない。数字が続かない - は ー のまま。
+<live>2026/12/07ni<enter>	2026/12/07に
+2026/12/07ni<enter>	2026/12/07に
+<live>2026-12-07<enter>	2026-12-07
+<live>03-1234-5678<enter>	03-1234-5678
+<live>1-3-5<enter>	1-3-5
+<live>1/2/3<enter>	1/2/3
+<live>3/4wo<enter>	3/4を
+<live>3-4kai<enter>	3-4かい
+3-4kai<enter>	3-4かい
+<live>3-ban<enter>	3ーばん
+<live>3-<enter>	3ー
+<live>3-4<bs><enter>	3ー
+<live>12:30<enter>	12:30\n
+<live>3.5baini<enter>	3.5倍に

@@ -204,12 +204,20 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         }
         // 数字を含む開発用語 (md5) は、数字で組成を区切らない (区切ると Enter が素通しの改行になる)。
         let continues_word = matches!(key, Key::Digit(_)) && self.composer.digit_continues_dev_word(text);
-        let continues_kana = (key == Key::Hyphen && self.composer.hyphen_continues_kana()) || (key == Key::Punct && self.composer.punct_continues_kana());
+        // 頭 (英単語・略語) + かなのあとの数字も句読点と同じに、かなだけの組成と同じ数字として足す。英字の区切りにすると、続くローマ字がかなにならず打鍵のまま残る (`APIwo3kaiyobu`)。
+        let continues_kana = (key == Key::Hyphen && self.composer.hyphen_continues_kana()) || (key == Key::Punct && self.composer.punct_continues_kana())
+            || (matches!(key, Key::Digit(_)) && self.composer.digit_continues_kana())
+            // 数字のあとかなに戻した組成は、記号 (: /) もかなだけの組成と同じ。小文字の頭は、記号の flush で英語分割が Mixed に組み直されるので、ここで読みへ続ける。
+            || (key == Key::Mark && self.composer.kana_after_digit() && self.composer.digit_continues_kana());
         let action = if continues_kana || continues_word {
             Action::TypeText
         } else {
             match keymap::action_for(phase, key) {
-                Action::TypeRomaji | Action::TypeLiteral | Action::TypeText if self.composer.closed_by_punct_after_english_head() => Action::CommitThenRestart,
+                Action::TypeRomaji | Action::TypeLiteral | Action::TypeText
+                    if self.composer.closed_by_punct_after_english_head() && !(matches!(key, Key::Digit(_)) && self.composer.symbol_after_digit()) =>
+                {
+                    Action::CommitThenRestart
+                }
                 action => action,
             }
         };
@@ -473,7 +481,7 @@ mod tests {
 
     fn dev_session() -> Session<NullEngine, FakeLexicon, FakeMemory> {
         let lexicon = FakeLexicon::default()
-            .with_dev_word(|w| matches!(w, "git" | "dev" | "api" | "stg" | "k8s"))
+            .with_dev_word(|w| matches!(w, "git" | "dev" | "api" | "stg" | "k8s" | "rust"))
             .with_english_word(|w| matches!(w, "merge" | "commit"));
         let memory = lexicon.memory();
         Session::new(Composer::new(NullEngine, lexicon), memory, ConversionMode::Space)
@@ -505,6 +513,50 @@ mod tests {
             ("gitwo-", "gitをー"),
             ("URLmo-", "URLもー"),
         ] {
+            let (shown, out) = typed_dev(keys);
+            assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+            assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+        }
+    }
+
+    #[test]
+    fn 英単語のあとの助詞に数字が続いても_続きはかなだけの組成と同じにかなになる() {
+        // 小文字の分割、略語の組み替え、大文字で始まる語は同じ規則。下線と確定が同じ。
+        for (keys, want) in [
+            ("gitwo3kaiyobu", "gitを3かいよぶ"),
+            ("gitde2kai", "gitで2かい"),
+            ("URLmo3mai", "URLも3まい"),
+            ("APIwo10kai", "APIを10かい"),
+            ("Rustde3kaiyobu", "Rustで3かいよぶ"),
+            ("kyouhaURLmo3mai", "きょうはURLも3まい"),
+            ("gitwo3.", "gitを3。"),
+            ("URLmo3,", "URLも3、"),
+        ] {
+            let (shown, out) = typed_dev(keys);
+            assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+            assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+        }
+    }
+
+    #[test]
+    fn 頭と助詞のあとの数字と数字のあいだの記号は半角のままで_数字が続かない記号は和文() {
+        for (keys, want) in [
+            ("gitwo3.5kai", "gitを3.5かい"),
+            ("URLmo1,000mai", "URLも1,000まい"),
+            ("APIwo3:00ni", "APIを3:00に"),
+            ("gitwo3.", "gitを3。"),
+            ("gitwo3/4", "gitを3/4"),
+            ("gitwo3-4", "gitを3-4"),
+        ] {
+            let (shown, out) = typed_dev(keys);
+            assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+            assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+        }
+    }
+
+    #[test]
+    fn 助詞のあとが数字だけや大文字なら今まで通り() {
+        for (keys, want) in [("gitwo3", "gitを3"), ("URLmo10", "URLも10"), ("URLmoD", "URLもD")] {
             let (shown, out) = typed_dev(keys);
             assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
             assert_eq!(out, want, "{keys}: Enter で確定する文字列");

@@ -102,6 +102,7 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
   - One pending consonant stays as typed after the head (`URLmohogehogek` -> URLもほげほげk).
   - A second one gives the typed keys, because the fold is given up or the composition is English (`URLmohogehogeks`, `devkankyouhogeks`).
   - The `-` path keeps kana (`APIsa-ba-hogeks` -> APIさーばーほげks, `gitwo-hogehogeks`).
+  - A digit after the head's kana makes the rest kana typing, so the rule applies there as in a kana-only composition (`APIwo3hogehogeks` -> APIを3ほげほげks).
 
 **Known limits**
 - A typo within the first 3 units is still raw (`sorehaks`).
@@ -170,11 +171,33 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
 - `iOS17ni` -> いOS17に, like `iOSde` -> いOSで (`OS17` is the acronym after the kana い).
 - Kana ending in a digit stops it (`kyou7G7no`). 2-kana nouns do not split (`S2sen`).
 
+## Digits after a head + kana
+
+`APIwo3kaiyobu` -> APIを3かいよぶ (live APIを3回呼ぶ), `gitde2kaikomittosita`, `Rustde3kaiyobu`, `kyouhaURLmo3mai`: one rule for the lowercase split, the acronym fold and the capitalised word.
+
+- A digit typed while the composition is head + kana (Mixed, last segment kana without ASCII kana) is a kana segment, as in `kyouha3`. `Session` sends it through `TypeText` (`Composer::digit_continues_kana`, the punctuation condition), instead of `TypeLiteral`. A pending romaji is flushed first, so `URLmon3kai` -> URLもん3かい; a pending ASCII consonant is not kana, so the digit stays typed (`URLmok3`).
+- The composition is then `Typing::Kana` (Composing) with the head as the first segment, like after `-`: letters are romaji, the reading is converted after the head (`convert_reading`), live, Space and the typo rule behave as for kana only.
+- Unchanged: a digit right after the head (`G7no`, `k8sni`), after a kana ending in an ASCII letter (`APItoipv6wo`, `gitdeutf8ni`), after a kana that stays an ASCII consonant, and words that start with letters (`Python3dekaku`, `S3niageru`, `IPv6ni`).
+- A `.` `,` `:` `/` `-` between two digits stays the typed ASCII character (`3.5`, `1,000`, `3:00`, `3/4`, `1-3`; `kyouha3-4kai` -> 今日は3-4回, `gitno1-3` -> gitの1-3): `Composer::type_text` puts it back when a digit follows [digit][。 、 ： ・ ー], in the kana-only composition too. It also holds when the digits were typed first and so already committed: the composition is that one symbol and `digits_precede()` is true (`2026/12/07ni` -> 2026/12/07に, `2026-12-07`, `03-1234-5678`, `1-3-5`, `3/4wo`; before, the first symbol stayed ・ ー and the later ones became ASCII). `.` `,` `:` typed after committed digits are inserted directly as before and never start a composition. Limit: where no committed context is kept (secure input, password managers, an expired or cleared context: `.claude/rules/context.md`), `digits_precede()` is false, so the first `/` or `-` of digit-first typing stays ・ ー while the later ones are ASCII (`2026・12/07`); the same lack of context turns off the unit and counter rules after committed digits. `3.` alone stays 3。, and kana after it keeps it (`kyouha3.sore` -> 今日は3。それ, `kyouha3-ban` -> 今日は3ー版).
+- Backspace over the digit puts the symbol back to 。 (`Composer::reform_symbol_after_digit`; `-` and `/` go back to ー ・, also for the one-symbol composition after committed digits), so the result equals typing the shorter keys.
+- After a digit, a Mark key (`:` `/`) also continues the kana (`Composer::kana_after_digit`): a lowercase head is re-split into Mixed by the flush at that key, which would make the key and the rest typed text (`gitwo3:00ni`).
+- Backspace: while a kana digit remains (`Composer::kana_after_digit`), it takes the kana-only path (one reading char, reconvert), so the result equals typing the shorter keys. Removing the last digit goes back to Mixed and refolds, as before the digit.
+
+**Known limits**
+- The digit-first words `4k 5g 3d 2x 3rd 1st 3days 10users 100mbps` after a head + particle are read as Japanese (`gitwo3days` -> gitを3だys), as in `kyouwo3days`. Alone or after a head without a particle they are unchanged.
+- After a digit in a head composition, Mark symbols are full width as in the kana-only composition (`APIwo3(sore)` -> APIを3（それ）, `APIwo3~5` -> APIを3〜5, `APIwo3!5` -> APIを3！5), while without a digit they stay ASCII (`APIwokai(sore)` -> APIを買い(sore)).
+- A head + `3.` followed by kana, or `3.` alone, now gives 。 like the kana-only composition (`APIwo3.sorekai` -> APIを3。それ会, was APIを3.それ会; `APIwo3.` -> APIを3。). That follows from the digit becoming a kana digit.
+- The engine converts the reading after the head with the English word as a noun on its left, so a segmentation can differ from the kana-only one: `gitga3daiaru` -> gitが3ダイアル (`kyouga3daiaru` -> 強が3台ある), `gitni3nenn` with the judge -> git二三年, `APIni3nenn` -> API二三年 (`soreni3nenn` is right; typing on fixes it: `APIni3nenntukatta` -> APIに3年使った).
+- Live Backspace after head + digit + kana removes one reading char (`APIwo3kai<bs>` -> APIを3か), not the whole converted word as `kyouha3kai<bs>` -> 今日は3 does.
+- A stray ASCII consonant before Space (`APIde100mbpsni<space>`) commits the typed keys, as `kyouha100mbpsni<space>` does.
+- English words with digits typed after a head + particle look worse than before: they were typed text and are now half kana (`gitwoe2etestsita` -> gitを得2得てsツィタ was gitをえ2etestsita, `gitwovue3demigrate` -> gitをゔ絵3で見gラテ was gitをゔえ3demigrate). Also: the digits now read as kana digits and the letters after them as romaji (live: `APItowin10pro` -> APIとWin10p路 was APIとWin10pro, `gitdea11y` -> gitデア11y was gitであ11y, `APIwo4kwo` -> APIを4区ぉ was APIを4kwo). The same words alone, after a head without a particle, or whose letters before the digit stay ASCII (`APItoipv6wo`, `gitdeutf8ni`) are unchanged.
+- `iPhone` is い + Phone (see the capitalised word section), so only the part after the particle follows the rule (`<live>iPhonewo3kai` -> 異Phoneを3回). `gitto3kai` is not a split (`gitto` is ぎっと).
+
 ## Acronym + long vowel (`-`)
 
 - `-` in the run reads as ー (`english_split::convert_with_hyphen`; no `-` in the romaji table): `PCyu-za-` -> PCゆーざー, `APIsa-ba-ni` -> APIサーバーに.
 - Such a run splits only by the noun rule: `split_acronym("URL", "de-")` is None (`URLde-` typed is URLでー since `de` split first).
-- Not split: leading `-` (`URL-encoded`), `--`; `URLno2-5` stays URLの2-5 (digit ends the run).
+- Not split: leading `-` (`URL-encoded`), `--`; `URLno2-5` stays URLの2-5 (a symbol between digits stays typed, see "Digits after a head + kana").
 - English hyphen guard: no split when the keys without `-` are English (`APIre-do`), a 4+ letter word + particle (`APIre-dowo`), or a 4+ letter word precedes the first `-` (`PCgame-changer`). 3 letters or fewer are not checked (`me-ru`).
 - `acronym_run` accepts `-`. A folded run with `-` is re-judged (lowercase key, Backspace, live toggle) only if the acronym rule made it: `fold_acronym` records `(start of the run, head)` in `Composer::hyphen_folds` (dropping entries at or after that start, because the fold replaces everything from there); `clear` empties it. Never guessed from keys.
 - Folds by the `-`-less rule (`-` typed after, via `Session` -> `hyphen_continues_kana`) have no entry and Backspace pops kana: `APInosa-ba-gakitte<bs><bs>` -> APIのさーばーがき.
