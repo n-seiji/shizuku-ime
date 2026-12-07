@@ -1636,6 +1636,16 @@ APIwo3.5<bs>kai<enter>	APIを3。かい
 <live>2000enn<enter>	2000円
 <live>5hunn<enter>	5分
 <live>1987nenn<enter>	1987年
+# 助数詞 + 助詞 (1 音節ずつ) も、第 1 候補が数字 + 助数詞 + 助詞 (3 + 度 + に、3 + 時に の 1 語) なら変換する。助詞でも終助詞 (て ぞ) と助数詞でない名詞 (ひに) は付けない。1 音節だけは変換しない。
+<live>3doni<enter>	3度に
+<live>3ini<enter>	3位に
+<live>3koni<enter>	3個に
+<live>3doni.<enter>	3度に。
+<live>3dono<enter>	3度の
+<live>3zi<enter>	3じ
+<live>3do<enter>	3ど
+<live>3hini<enter>	3ひに
+<live>3dote<enter>	3どて
 <live>3kamo<enter>	3かも
 <live>10kana<enter>	10かな
 <live>3asa<enter>	3あさ
