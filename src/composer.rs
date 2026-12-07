@@ -213,6 +213,9 @@ struct Selection {
     scrolled: bool,
 }
 
+/// 数字に挟まれると、打ったままの半角に戻す記号 (`symbol_after_digit`)。
+const DIGIT_SYMBOLS: [&str; 5] = [".", ",", ":", "/", "-"];
+
 /// 数字キーで選べる先頭の件数。
 const DIGIT_PICKS: usize = 9;
 
@@ -288,6 +291,11 @@ impl Segment {
             Segment::Kana { kana, .. } => kana,
             Segment::Literal(text) => text,
         }
+    }
+
+    /// 数字だけを、かなの区切りとして打ったもの。
+    fn is_digits(&self) -> bool {
+        matches!(self, Segment::Kana { keys, .. } if !keys.is_empty() && keys.bytes().all(|b| b.is_ascii_digit()))
     }
 
     fn is_literal(&self) -> bool {
@@ -1169,6 +1177,13 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             && self.engine.has_reading_prefix(&format!("{}ー", self.hiragana))
     }
 
+    /// 数字 (と数字のあとの Mark) を、かなだけの組成と同じに、かなの数字として読みへ続けるか。句読点と同じ条件。
+    /// 呼ぶ側は、先に未確定のローマ字を flush している (`URLmon3kai` の n は ん になってから)。
+    pub fn digit_continues_kana(&self) -> bool {
+        self.punct_continues_kana()
+    }
+
+    /// 英単語 + かな (Mixed) の末尾がかなで、ASCII のまま残った子音が無いとき、句読点をかなだけの組成と同じに読みへ続けるか。
     pub fn punct_continues_kana(&self) -> bool {
         self.phase() == Phase::Mixed
             && matches!(self.segments.last(), Some(last @ Segment::Kana { .. }) if !last.has_ascii_kana())
@@ -1314,6 +1329,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if kana.is_empty() {
             return;
         }
+        // 数字 + 記号 + 数字 (3.5, 1,000, 3:00, 3/4, 1-3) は、記号を打ったままの半角に戻す (数字のあとの長音や中黒は、数や範囲の区切りでしかない)。
+        if text.bytes().all(|b| b.is_ascii_digit()) && self.symbol_after_digit() {
+            if let Some(Segment::Kana { keys, kana }) = self.segments.last_mut() {
+                kana.clone_from(keys);
+            }
+        }
         // 矢印: `-` の直後の `>` は長音をやめて `->` にする。`<` の直後の `-` は長音にしない (`<-`)。
         let last_keys = match self.segments.last() {
             Some(Segment::Kana { keys, .. }) => Some(keys.as_str()),
@@ -1326,6 +1347,23 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             }
             (Some("<"), "-") => self.push_kana(text.to_string(), text),
             _ => self.push_kana(text.to_string(), kana),
+        }
+    }
+
+    /// 組成が、数字のあとに和文になった `.` `,` `:` `/` `-` (。 、 ： ・ ー) で終わるか。数字が続くと打ったままの半角に戻す記号 (`type_text`)。
+    /// 数字は組成の中にあるか、確定済み (組成がその記号 1 つで始まり、engine の文脈の末尾が数字) のどちらでもよい。
+    pub fn symbol_after_digit(&self) -> bool {
+        let Some(Segment::Kana { keys, kana }) = self.segments.last() else {
+            return false;
+        };
+        keys != kana && DIGIT_SYMBOLS.contains(&keys.as_str()) && self.follows_digit(self.segments.len() - 1)
+    }
+
+    /// 区切り index の直前が数字か。先頭の区切りなら、確定済みの文字列の末尾が数字か。
+    fn follows_digit(&self, index: usize) -> bool {
+        match index.checked_sub(1) {
+            Some(before) => self.segments[before].is_digits(),
+            None => self.engine.digits_precede(),
         }
     }
 
@@ -1815,6 +1853,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         for _ in 0..dropped.as_ref().map_or(1, |(count, _)| *count) {
             self.pop_reading_char();
         }
+        self.reform_symbol_after_digit();
         match dropped {
             Some((_, words)) => self.pin = (!words.is_empty()).then_some(Pin { words }),
             // 固定した語どうしが合わないときは固定を外す。残りの変換が合わないときは固定を保つ。
@@ -1822,7 +1861,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             None => {}
         }
         // 英単語の部分を消しきったら、残ったかなは通常の組成に戻す。
-        if was_literal && self.segments.iter().any(Segment::is_literal) {
+        // 頭のあとに数字をかなとして打った組成は、数字が残る間はかなだけの組成と同じに、読みから作り直す (Mixed に戻すと、続きの小文字が打鍵のまま残る)。
+        if was_literal && self.segments.iter().any(Segment::is_literal) && !self.kana_after_digit() {
             self.sync_hiragana();
             self.resync_after_backspace(acronym, popped, converted);
             self.typing = self.literal_typing();
@@ -1831,6 +1871,29 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             self.refresh();
         }
         true
+    }
+
+    /// 数字を消して、数字のあとの半角に戻していた `.` `,` `:` `/` `-` が末尾に残ったら、打ち直したときと同じ和文に戻す。
+    fn reform_symbol_after_digit(&mut self) {
+        let Some(last) = self.segments.len().checked_sub(1) else {
+            return;
+        };
+        if !self.follows_digit(last) {
+            return;
+        }
+        if let Segment::Kana { keys, kana } = &mut self.segments[last] {
+            if DIGIT_SYMBOLS.contains(&keys.as_str()) && kana == keys {
+                *kana = symbols::default_form(keys).unwrap_or(keys).to_string();
+            }
+        }
+    }
+
+    /// 英字の区切り (頭) のあとに、数字をかなの区切りとして打った組成か。打った数字のあとは、かなだけの組成と同じにローマ字をかなにする。
+    pub fn kana_after_digit(&self) -> bool {
+        let Some(head) = self.segments.iter().rposition(Segment::is_literal) else {
+            return false;
+        };
+        self.segments[head + 1..].iter().any(Segment::is_digits)
     }
 
     /// Backspace のあと、英字入力の組成の候補列を作り直す。組み替え直せればそれを使い、組み替え済みの略語が残るなら見えている候補列から消した文字を除いて保つ
