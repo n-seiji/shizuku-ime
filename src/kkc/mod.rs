@@ -487,15 +487,25 @@ fn strip_one(mut c: result::Cand, digits: &str) -> Option<(result::Cand, bool)> 
     Some((c, fused))
 }
 
-/// 数字を頭に付けた変換のうち、数字だけの語と助数詞 (`elem::CID_COUNTER`、右の品詞も助数詞: 助詞が付いた 時に は除く) 1 語だけで読み全体を置く全文候補 (3 + 日、3 + 日 + 。) の、数字を外した表記。
-/// 助数詞のあとに語が続く候補 (10 + 部 + ば) は数え方ではない。数字の語が数 (`CID_NUMBER`) かは決め手にならない: 数字は名詞に続いても数になる (10 + ばに = 10馬に)。
+/// 数字を頭に付けた変換のうち、数字だけの語 + 助数詞 (`elem::CID_COUNTER`) 1 語 (3 + 日、3 + 日 + 。) か、助数詞 + 助詞 (3 + 度 + に、3 + 時に の 1 語) で読み全体を置く全文候補の、数字を外した表記。
+/// 助数詞のあとに助詞でない語が続く候補 (10 + 部 + ば) は数え方ではない。数字の語が数 (`CID_NUMBER`) かは決め手にならない: 数字は名詞に続いても数になる (10 + ばに = 10馬に)。
 fn counter_texts(converted: &Converted, digits: &str) -> HashSet<String> {
     let is_counter = |c: &result::Cand| match c.data.as_slice() {
-        [digit, rest @ ..] => digit.word == digits && digit.ruby == digits && matches!(words_before_punct(rest), [word] if word.lcid == elem::CID_COUNTER && word.rcid == elem::CID_COUNTER),
-        [] => false,
+        [digit, rest @ ..] if digit.word == digits && digit.ruby == digits => match words_before_punct(rest) {
+            [word] => word.lcid == elem::CID_COUNTER && (word.rcid == elem::CID_COUNTER || elem::is_noun_particle(word.rcid)),
+            [word, particles @ ..] => word.lcid == elem::CID_COUNTER && word.rcid == elem::CID_COUNTER && particles.iter().all(|p| elem::is_noun_particle(p.lcid)),
+            [] => false,
+        },
+        _ => false,
     };
+    // 読み全体が助詞・助動詞 1 語 (3 + かも、3 + ては) にもなるなら、助詞付きの形 (3 + 日 + も、3 + 手 + は) は数え方としない: かも と打った人は 日も を求めていない。
+    let whole_particle = converted.main.iter().any(|c| {
+        c.source == result::Source::Full
+            && matches!(c.data.as_slice(), [digit, rest @ ..] if digit.word == digits && digit.ruby == digits && matches!(words_before_punct(rest), [word] if elem::is_particle_or_auxiliary(word.lcid)))
+    });
+    let with_particle = |c: &result::Cand| matches!(c.data.as_slice(), [_, rest @ ..] if !matches!(words_before_punct(rest), [word] if word.rcid == elem::CID_COUNTER));
     let shown = |c: &result::Cand| c.text.strip_prefix(digits).map(|text| text.replace('\u{1F}', ""));
-    converted.main.iter().filter(|c| c.source == result::Source::Full && is_counter(c)).filter_map(shown).collect()
+    converted.main.iter().filter(|c| c.source == result::Source::Full && is_counter(c) && !(whole_particle && with_particle(c))).filter_map(shown).collect()
 }
 
 const TRAILING_PUNCT: &str = "。、？！」』";
@@ -890,6 +900,17 @@ mod tests {
         for (context, reading) in [("3", "あさ"), ("3", "いぬ"), ("10", "ばに"), ("", "にち"), ("3", "かも")] {
             assert!(!counter_first(context, reading, no_judge), "{context}{reading}");
         }
+        // 助数詞のあとに助詞が付く (3 + 度 + に、3 + 時に の 1 語) 第 1 候補も数え方。助詞でない語が続く、助詞だけ (3 + に)、助数詞でない名詞 + 助詞 (10 + 馬 + に) は違う。
+        for (context, reading) in [("3", "どに"), ("3", "いに"), ("3", "じに"), ("3", "どに。")] {
+            assert!(counter_first(context, reading, no_judge), "{context}{reading}");
+        }
+        for (context, reading) in [("3", "ひに"), ("3", "とに")] {
+            assert!(!counter_first(context, reading, no_judge), "{context}{reading}");
+        }
+        // 時に は 1 語 (左が助数詞、右が助詞)。審判が先頭にしたときに数え方になる。
+        assert!(counter_first("3", "じに", prefer_toki_ni));
+        // 読み全体が助詞 1 語にもなる かも は、審判が 日も を先頭にしても数え方としない。
+        assert!(!counter_first("10", "かも", prefer_ka_mo));
         // 判断するのは、並べ替えのあとに返す第 1 候補。審判が助数詞でない候補を先頭にしたときは false。
         assert!(!counter_first("3", "にち", reverse_judge));
         // revision が違えば false。
@@ -1035,6 +1056,20 @@ mod tests {
 
     fn no_judge(_context: &str, _texts: &[&str], _scores: &[f32]) -> Option<Judged> {
         None
+    }
+
+    /// text で終わる候補を先頭にする審判。無ければ並べ替えない。
+    fn prefer(texts: &[&str], text: &str) -> Option<Judged> {
+        let first = texts.iter().position(|t| t.replace('\u{1F}', "").ends_with(text))?;
+        Some(order_only(std::iter::once(first).chain((0..texts.len()).filter(|&i| i != first)).collect()))
+    }
+
+    fn prefer_toki_ni(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
+        prefer(texts, "時に")
+    }
+
+    fn prefer_ka_mo(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
+        prefer(texts, "日も")
     }
 
     fn broken_judge(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
