@@ -12,6 +12,7 @@ pub mod lattice;
 pub mod live_backspace;
 pub mod louds;
 pub mod result;
+pub mod swap;
 pub mod typo;
 pub mod variants;
 pub mod wise;
@@ -58,6 +59,10 @@ impl Limits {
 const TOP_N: usize = 15;
 /// IME に返す engine 候補の最大数。先頭 (TOP_N + 派生候補) の後ろに、読み全体を覆う候補だけを engine の順で足す
 const MAX_SHOWN: usize = 30;
+
+/// 1 回の変換で足す、文節を差し替えた候補 (`swap`) の最大数。審判にかける数で、engine の value が高い順。
+/// 8 と 24 は同じ結果 (dev の全文入力で、正解が並びに入る文節が同数) で、4 では 1 文節少ない。審判の呼び出しは候補数に比例して重くなるので、足りる中で小さい 8。
+const SWAP_MAX: usize = 8;
 
 /// 辞書と辞書引きのメモ。コントローラ (入力クライアント) 間で共有する。
 pub struct KkcCore {
@@ -555,21 +560,28 @@ impl RustEngine {
     /// `last` も同じ並びで持つので、添字と語の情報はずれない。
     /// `tail` は読みの左隣の語の右の連接 ID。None なら文頭から変換する。
     fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<elem::Rcid>) -> Vec<String> {
-        let entries = self.convert_entries(hiragana, tail);
-        let entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana));
+        let (entries, swaps) = self.convert_parts(hiragana, tail);
+        let katakana = dict::to_katakana(hiragana);
+        let entries = place_swaps(prune_implausible(entries, hiragana, &katakana), swaps, hiragana, &katakana);
         self.counter_revision = entries.first().is_some_and(|e| e.counter).then_some(revision);
         let texts: Vec<String> = entries.iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect();
         self.last = Some((revision, entries.into_iter().map(|e| e.cand.data).collect()));
         texts
     }
 
-    /// `convert_from` の本体。間引く前の、表示順の候補と審判の合計を返す。
+    /// 間引く前の、表示順の候補と審判の合計 (差し替えた候補は含まない)。
+    #[cfg(test)]
     fn convert_entries(&mut self, hiragana: &str, tail: Option<elem::Rcid>) -> Vec<Entry> {
+        self.convert_parts(hiragana, tail).0
+    }
+
+    /// `convert_from` の本体。間引く前の、表示順の候補と審判の合計、と、文節を差し替えた候補 (審判の合計の高い順) を返す。
+    fn convert_parts(&mut self, hiragana: &str, tail: Option<elem::Rcid>) -> (Vec<Entry>, Vec<Entry>) {
         let Some(core) = &self.core else {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         };
         if hiragana.is_empty() {
-            return Vec::new();
+            return (Vec::new(), Vec::new());
         }
         let body = body_before_punct(hiragana);
         let open_from = body.map(|b| b.chars().count());
@@ -592,6 +604,8 @@ impl RustEngine {
         // 数字経路では読みそのまま (がつは / ガツハ) の候補が落ちるので、通常変換の全読み候補を末尾に補う。
         let plain = if converted.is_some() { Some(core.convert_all_open_tail(hiragana, open_from, left)) } else { None };
         let mut converted = converted.unwrap_or_else(|| core.convert_all_open_tail(hiragana, open_from, left));
+        // 差し替えは通常の経路だけ (数字経路の候補は数字を外してあり、始点の連接 ID も違う)
+        let pool = if plain.is_none() { std::mem::take(&mut converted.pool) } else { Vec::new() };
         // 打ち間違いを補正した全文候補は別にして、打った読みのままの候補だけで main と同じ並びを作る。補正した候補は審判にかける枠として、その後ろに足す
         let (corrected, typed): (Vec<result::Cand>, Vec<result::Cand>) = std::mem::take(&mut converted.main).into_iter().partition(|c| c.source == result::Source::Full && c.is_corrected());
         converted.main = typed;
@@ -627,6 +641,24 @@ impl RustEngine {
             demoted = demote_corrected(&mut ranked, &values, &corrected, preferred.is_empty());
         }
         promote_derived(&mut ranked, &texts, &preferred, was_judged);
+        // 審判が選んだ先頭 (〜なそう の動詞形を上げたあとのもの) の 1 文節を、ほかの全文候補の文節に替えた候補を足す。
+        // 先頭は審判が決めるので、審判のあとでないと土台が決まらない。差し替えた候補だけを審判にもう一度かける (先頭の文を入れるのは、審判が 2 文以上を要るため)
+        let mut swapped: Vec<(result::Cand, f64)> = Vec::new();
+        if let Some(&first) = ranked.first().filter(|_| was_judged && !pool.is_empty()) {
+            let best = &top[slots[first]];
+            let seen: HashSet<String> = top.iter().map(|c| swap::key(&c.text)).collect();
+            let made = swap::swapped(&core.dict, left.map_or(0, |l| l.0), best, &pool, &seen, SWAP_MAX);
+            if !made.is_empty() {
+                let mut texts2: Vec<String> = vec![best.text.replace('\u{1F}', "")];
+                texts2.extend(made.iter().map(|c| c.text.replace('\u{1F}', "")));
+                let refs2: Vec<&str> = texts2.iter().map(String::as_str).collect();
+                let mut scores2: Vec<f32> = vec![best.value];
+                scores2.extend(made.iter().map(|c| c.value));
+                if let Some(j) = (self.judge)(&self.context, &refs2, &scores2).filter(|j| is_permutation(&j.order, made.len() + 1) && j.totals.len() == made.len() + 1) {
+                    swapped = made.into_iter().zip(j.totals.into_iter().skip(1)).collect();
+                }
+            }
+        }
         // 全文枠の位置に並べ直す。後ろに回した候補が抜けた枠は詰める
         let mut kept = ranked.into_iter();
         let mut order: Vec<usize> = Vec::with_capacity(top.len() + demoted.len());
@@ -644,15 +676,35 @@ impl RustEngine {
             totals[i] = Some(total);
         }
         let mut top: Vec<Option<result::Cand>> = top.into_iter().map(Some).collect();
-        order
+        let entries: Vec<Entry> = order
             .into_iter()
             .filter_map(|i| {
                 let cand = top[i].take()?;
                 let counter = counters.contains(&cand.text.replace('\u{1F}', ""));
-                Some(Entry { cand, judge_total: totals[i], counter })
+                Some(Entry { cand, judge_total: totals[i], counter, swapped: false })
             })
-            .collect()
+            .collect();
+        // 差し替えた候補は、既存の候補の並びに触れないよう別に返す (審判の合計の高い順)。置く場所は `place_swaps`
+        swapped.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let swaps = swapped.into_iter().map(|(cand, total)| Entry { cand, judge_total: Some(total), counter: false, swapped: true }).collect();
+        (entries, swaps)
     }
+}
+
+/// 間引き済みの `entries` の末尾 (読みそのままのひらがな・カタカナ・英字のあと) に、差し替えた候補 `swaps` を足す。
+/// 途中に入れると、そのあとの候補の番号が 1 つずつずれる (番号で選ぶ位置も Space の回数も変わる) ので、既存の候補は 1 つも動かさない。
+/// 間引きは、差し替えた候補だけを残す側として同じ規則 (`prune_implausible`) を通す。上限 (`MAX_SHOWN`) を超える分は差し替えた候補から落とす。
+fn place_swaps(mut entries: Vec<Entry>, swaps: Vec<Entry>, hiragana: &str, katakana: &str) -> Vec<Entry> {
+    if swaps.is_empty() {
+        return entries;
+    }
+    let n = entries.len();
+    let mut all = entries.clone();
+    all.extend(swaps);
+    let mut kept: Vec<Entry> = prune_implausible(all, hiragana, katakana).into_iter().filter(|e| e.swapped).collect();
+    kept.truncate(MAX_SHOWN.saturating_sub(n));
+    entries.extend(kept);
+    entries
 }
 
 /// 表示順の engine 候補 1 件。`judge_total` は審判にかけた全文候補の合計 (engine のスコア + 審判の対数尤度。打ち間違いを補正した語は `JUDGE_EXTRA` 分だけ低い)。
@@ -662,6 +714,7 @@ struct Entry {
     judge_total: Option<f64>,
     /// 数字経路の、数字 + 助数詞 1 語だけの候補か (`counter_texts`)。
     counter: bool,
+    swapped: bool,
 }
 
 /// 候補が読みそのまま (ひらがな、カタカナ) か。
@@ -1477,6 +1530,130 @@ mod tests {
         top.len()
     }
 
+    /// engine のスコアだけで並べる審判 (合計 = スコア)。差し替えの試験用。
+    fn value_judge(_context: &str, texts: &[&str], scores: &[f32]) -> Option<Judged> {
+        let totals: Vec<f64> = scores.iter().map(|&v| f64::from(v)).collect();
+        let mut order: Vec<usize> = (0..texts.len()).collect();
+        order.sort_by(|&a, &b| totals[b].total_cmp(&totals[a]));
+        Some(Judged { order, totals })
+    }
+
+    thread_local! {
+        static JUDGED_BEFORE: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    }
+
+    /// 初めて見る文に 1000 を足す審判: 最初の呼び出しにない差し替えの候補が、必ず最上位を争うようにする。
+    fn novelty_judge(_context: &str, texts: &[&str], scores: &[f32]) -> Option<Judged> {
+        let totals: Vec<f64> = JUDGED_BEFORE.with(|seen| {
+            let mut seen = seen.borrow_mut();
+            let fresh: Vec<bool> = texts.iter().map(|t| seen.insert((*t).to_string())).collect();
+            // 最初の呼び出し (全文枠) では何も足さない
+            let first_call = fresh.iter().all(|&f| f) && seen.len() == texts.len();
+            scores.iter().zip(&fresh).map(|(&v, &f)| f64::from(v) + if f && !first_call { 1000.0 } else { 0.0 }).collect()
+        });
+        let mut order: Vec<usize> = (0..texts.len()).collect();
+        order.sort_by(|&a, &b| totals[b].total_cmp(&totals[a]));
+        Some(Judged { order, totals })
+    }
+
+    /// 最初の呼び出し (全文枠) だけ `value_judge` で答え、差し替えた候補の 2 回目は答えない審判。
+    fn first_call_only_judge(context: &str, texts: &[&str], scores: &[f32]) -> Option<Judged> {
+        thread_local! {
+            static CALLS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+        }
+        let n = CALLS.with(|c| {
+            c.set(c.get() + 1);
+            c.get()
+        });
+        if n % 2 == 1 { value_judge(context, texts, scores) } else { None }
+    }
+
+    fn shown_with(core: &Rc<KkcCore>, judge: Judge, reading: &str) -> (RustEngine, Vec<String>) {
+        let mut e = RustEngine::with_core(core.clone()).with_judge(judge);
+        let shown = e.convert(1, reading);
+        (e, shown)
+    }
+
+    const SWAP_READING: &str = "こうえんでこどもたちがあそんでいる。";
+
+    #[test]
+    fn a_clause_swap_lists_a_sentence_no_whole_candidate_is_today() {
+        let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+        let (_, today) = shown_with(&core, no_judge, SWAP_READING);
+        let (e, shown) = shown_with(&core, value_judge, SWAP_READING);
+        let added: Vec<&String> = shown.iter().filter(|t| !today.contains(t)).collect();
+        assert!(added.iter().any(|t| t.starts_with("講演で")), "差し替えで 講演で が入る: {added:?}");
+        // 差し替えた候補も、語の列が表示と読みの両方に一致する (composer は words と committed_tail を使う)
+        let katakana = dict::to_katakana(SWAP_READING);
+        for (i, text) in shown.iter().enumerate() {
+            let words = e.words(1, i).unwrap();
+            assert_eq!(&words.iter().map(|(w, _)| w.as_str()).collect::<String>().replace('\u{1F}', ""), text, "{i}");
+            if added.contains(&text) {
+                assert_eq!(words.iter().map(|(_, r)| r.as_str()).collect::<String>(), katakana, "{text}");
+                assert!(e.committed_tail(1, i, text).is_some(), "{text}");
+            }
+        }
+        let distinct: HashSet<&String> = shown.iter().collect();
+        assert_eq!(distinct.len(), shown.len(), "表示が重ならない: {shown:?}");
+        assert!(shown.len() <= MAX_SHOWN);
+    }
+
+    #[test]
+    fn 本物の審判でも_差し替えた候補は読みそのままのひらがなとカタカナを押し出さない() {
+        if !crate::judge::has_test_model() {
+            eprintln!("skip: no judge model in resources/judge");
+            return;
+        }
+        let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+        for reading in ["べおんせん", "ぶんしょうをよむ", "こうえんでこどもたちがあそんでいる。"] {
+            let shown = shown_with(&core, crate::judge::rerank_test_model, reading).1;
+            for form in [reading.to_string(), dict::to_katakana(reading)] {
+                assert!(shown.contains(&form), "{reading}: {form}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_clause_swap_is_not_made_without_a_judge_or_for_a_single_clause() {
+        let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+        let (_, shown) = shown_with(&core, no_judge, SWAP_READING);
+        let (_, same) = shown_with(&core, no_judge, SWAP_READING);
+        assert_eq!(shown, same);
+        // 1 文節の読みでは、差し替えは全文の入れ替えになるので足さない
+        let entries = RustEngine::with_core(core.clone()).with_judge(value_judge).convert_entries("かんじ", None);
+        assert!(entries.iter().all(|e| !e.swapped));
+    }
+
+    #[test]
+    fn a_swapped_value_is_the_lattice_value_of_the_same_path() {
+        let core = KkcCore::open_with_typo(typo::rule::ALL).unwrap();
+        for reading in ["こうえんでこどもたちがあそんでいる。", "ろぐをみてもげんいんがわからなかった", "せいひんのほしょうきかんはいちねんです"] {
+            for left in [None, Some(elem::Rcid(1283))] {
+                let converted = core.convert_all_open_tail(reading, None, left);
+                assert!(!converted.pool.is_empty());
+                for c in &converted.pool {
+                    let v = result::path_value(&core.dict, left.map_or(0, |l| l.0), &c.data);
+                    assert!((v - c.value).abs() < 1e-3, "{reading}: {v} != {}", c.value);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn swapped_candidates_are_inserted_without_moving_any_existing_candidate() {
+        let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+        JUDGED_BEFORE.with(|s| s.borrow_mut().clear());
+        // どの審判でも、差し替えた候補を足さない並び (審判が 2 回目に None) に対し、足したあとは差し替えた候補を抜くと同じ並びになる
+        let (_, with) = shown_with(&core, novelty_judge, SWAP_READING);
+        let (_, without) = shown_with(&core, first_call_only_judge, SWAP_READING);
+        let rest: Vec<&String> = with.iter().filter(|t| !without.contains(t)).collect();
+        assert!(!rest.is_empty(), "差し替えた候補が入る");
+        let kept: Vec<&String> = with.iter().filter(|t| without.contains(t)).collect();
+        assert_eq!(kept, without.iter().collect::<Vec<_>>());
+        // 差し替えた候補は既存の候補の後ろに全部まとまり、既存の候補の位置 (番号で選ぶ位置) は 1 つも動かない
+        assert_eq!(with[..without.len()], without[..]);
+    }
+
     #[test]
     #[ignore = "measurement only"]
     fn measure_candidate_counts() {
@@ -2150,7 +2327,7 @@ mod tests {
     fn entry(words: &[(&str, &str)], value: f32, source: result::Source, judge_total: Option<f64>) -> Entry {
         let text: String = words.iter().map(|w| w.0).collect();
         let data = words.iter().map(|w| word(w.0, w.1)).collect();
-        Entry { cand: result::Cand::new(text, value, data, source), judge_total, counter: false }
+        Entry { cand: result::Cand::new(text, value, data, source), judge_total, counter: false, swapped: false }
     }
 
     fn texts(entries: &[Entry]) -> Vec<&str> {

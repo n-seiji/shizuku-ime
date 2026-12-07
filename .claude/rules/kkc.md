@@ -45,6 +45,31 @@ paths:
 - `promote_derived` lifts the first verb form (new or full: 見なそう) above the judge when the top is not one; several: judge order (no judge: ない order). Only full slots move, so `EngineRank` indices hold.
 - `Composer::claim_slot`: an emoji or loanword takes its slot, removing a later engine copy (`EngineRank` lives on each candidate, so engine indices do not shift). Tail: engine order, unjudged; `last` matches, so `words` works.
 
+## Clause swap (IME only)
+
+`src/kkc/swap.rs`, called from `RustEngine::convert_entries`: a sentence whose one clause is wrong and whose right combination is not among the listed whole sentences got no list entry (the user retyped). Now the best candidate's clause is replaced by the same-range clause of another whole sentence.
+
+- Pool: `Converted::pool` = every unique whole-sentence path the lattice returned (`result::process`'s `whole_sentence_unique`, before `full_count` cuts it; parity output is unchanged, `compare.rs` ignores the field). Not used on the digit path (`plain` is set: digits stripped, other start id).
+- Base T: the judge's first Full slot after `promote_derived` (judge-first). Why not the engine's first: the judge top is right elsewhere more often, and a swap only helps when T is right in every other clause. Cost: a second judge call, [T + swaps] (the judge needs 2+ texts; the shared-prefix KV cache covers T). Not measured against engine-first. No judge result (loading, failure, unit-test `no_judge`): no swaps.
+- Clauses of a path: `elem::is_clause(prev.rcid, node.lcid)` on `Cand.data` (same cut as `Lattice::reg_candidate_data`), range = kana offsets from `ruby_len`. For each other pool path O and each clause of O with the same range as a clause of T and different text: T with that clause replaced. Single swap only; T with one clause (any swap is a whole other sentence), corrected (typo) T or O: none.
+- Value: `T.value + path_value(new) - path_value(T)`, `result::path_value` = element values + connection costs from the start id + clause mm costs, equal to the lattice's `Cand.value` (test `a_swapped_value_is_the_lattice_value_of_the_same_path`). Chosen over "T + difference of the two sources' values": the clause's neighbours change the connection costs.
+- `SWAP_MAX` (8): the highest engine values, deduped against the head and tail (`swap::key`). Measured with swaps inside the list: 4 gains 8 of the 9 clauses, 8 and 24 give the same result.
+- The swaps are scored by the judge as Full slots (`Entry.judge_total`) and returned apart from the old entries (`convert_parts`). `convert_from` prunes the old entries exactly as without swaps, then `place_swaps` appends the swaps that survive `prune_implausible` (same gaps, judged totals) at the very END of the list, after the reading in hiragana / katakana and the raw text, in judge order, up to `MAX_SHOWN` (swaps are dropped first). No old candidate moves: digit picks and Space counts are as before.
+- Why the end: inserted after the judged head slots (before FirstClause and the tail) or among them, the later candidates (hiragana, katakana, tail words) move down and typist sentences got worse (6 worse, mostly +1 key, 580.1 from 2 to 10). Swaps at the head compete with the first candidate (dogfood match -> rank in 2 clauses). At the end: 0 worse.
+- `last` holds each swap's elements, so `words` (surface and ruby join to the reading) and `committed_tail` work.
+
+Measured (dev corpus, 922 sentences typed whole, judge on; old = main at fe924d3):
+- Dogfood clauses (1675): match 1202 -> 1202, rank 272 -> 281, retype 177 -> 168, score 9747 -> 9482; 9 retype -> rank, none worse. everyday (304 clauses): identical.
+- Typist dev: extra keys 3961 -> 3838 of 64909 minimal (-123, 6.10% -> 5.91%; paired CI of the score difference [-0.0035, -0.0007]); 9 sentences better, 0 worse, 913 same.
+- Candidate list (300 readings + Space: 180 scenario words, 120 typed everyday sentences): mean 9.60 -> 9.79 (p95 31, max 33 both); 27 lists change, all by additions at the end (56 new entries, 0.19 per list); in no list does an old candidate change place.
+- `SHIZUKU_SIM_TIMING` (200 typed sentences, 6721 keys): median 3.8 -> 3.8-3.9 ms, p95 10.8 -> 16.1; keys with the judge (3889): median 9.1 -> 9.9-10.0, p95 11.2 -> 16.8, max 17 -> 22.
+- Without a judge the oracles do not change; with the judge `scenarios`, `characterization` and `learning_scenarios` output is identical to old (`kkc-compare` 100%).
+
+**Known limits**
+- One swap, same-range clauses only: a right sentence that needs two swaps, or a clause cut differently in every pool path, is still not listed. 168 of 1675 clauses stay retype.
+- A swap sits at the end, so the typist reaches it by Space presses (rank 10 and later); the gain at the head position (V2: -194 keys) is mostly given up for 0 regressions.
+- The extra judge call (T + swaps) adds ~0.8 ms median and ~5 ms p95 per judged key. One call is not possible: T is the judge's own first slot, so the swaps cannot be built before the first call (an engine-first T would allow one call but changes the base; not tried).
+
 ## Pruning implausible composites
 
 `prune_implausible` drops composites (2+ words, a trailing `。、？！」』` run not counted: `words_before_punct`) far behind the best Full.
