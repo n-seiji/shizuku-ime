@@ -39,6 +39,8 @@ Rule: the underline is what Enter commits.
 ## Dogfood
 
 `mise run dogfood`: `tools/dogfood/seed.tsv` through the real key path, live, judge on.
+
+`mise run dogfood-numbers`: `tools/dogfood/numbers.tsv` the same way: 72 hand-written sentences around numbers, each typed whole with one Enter. The typist commits every 1 to 3 tokens, so a unit, a counter after an English head or a symbol between digits never sits in one composition there; this file is where those are measured.
 - 30 `whole` (one sentence, one Enter; the 2026-11-15 prototype's, to reproduce it), 11 `chunk` (Enter every 1-3 tokens; covers all 30), 3 `punct` (Enter after 、。？！).
 - Clause score = extra keys. 0: a gold, or numerals only differ (十時 / 10時; kana for kanji does not count; use `a|b`).
 - Else retype to the clause, Space: 1 gold by Space, 2 digit key, rank from 10, reading keys + 1 if unlisted (`retype`) or no list (`nolist`, English start). `cut`: chunk committed early, rank estimated.
