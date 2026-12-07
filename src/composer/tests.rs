@@ -2982,6 +2982,20 @@ fn 固定した語のあとの残りの読みは_convert_after_headで変換し_
 type AcronymComposer = Composer<MockEngine, FakeLexicon>;
 
 fn acronym_composer(live: bool) -> (AcronymComposer, Log) {
+    let lexicon = FakeLexicon::default()
+        .with_english_word(|w| matches!(w, "mode" | "node" | "today" | "token" | "tool" | "demo" | "made" | "site" | "kara" | "tomo" | "toka" | "rust" | "github" | "note" | "model" | "more"));
+    acronym_composer_with(live, lexicon)
+}
+
+/// `acronym_composer` に、数字を含む語 (Vue3) の英字の部分が知られた語になる語彙 (開発用語 vue ipv6 oauth k8s、英単語 python windows rails tokyo web win) を足したもの。
+fn versioned_composer(live: bool) -> (AcronymComposer, Log) {
+    let lexicon = FakeLexicon::default()
+        .with_english_word(|w| matches!(w, "mode" | "node" | "today" | "token" | "tool" | "demo" | "made" | "site" | "kara" | "tomo" | "toka" | "rust" | "github" | "note" | "model" | "more" | "python" | "windows" | "rails" | "tokyo" | "web" | "win" | "phase" | "area"))
+        .with_dev_word(|w| matches!(w, "vue" | "ipv6" | "oauth" | "k8s"));
+    acronym_composer_with(live, lexicon)
+}
+
+fn acronym_composer_with(live: bool, lexicon: FakeLexicon) -> (AcronymComposer, Log) {
     let log = Log::default();
     let table = [
         ("きょうは", "今日は"),
@@ -2996,8 +3010,6 @@ fn acronym_composer(live: bool) -> (AcronymComposer, Log) {
     .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
     .collect();
     let engine = MockEngine { log: log.clone(), table };
-    let lexicon = FakeLexicon::default()
-        .with_english_word(|w| matches!(w, "mode" | "node" | "today" | "token" | "tool" | "demo" | "made" | "site" | "kara" | "tomo" | "toka" | "rust" | "github"));
     let mut c = Composer::new(engine, lexicon);
     c.set_live(live);
     (c, log)
@@ -3206,13 +3218,159 @@ fn type_cased_digits(c: &mut AcronymComposer, keys: &str) {
 
 #[test]
 fn 数字を含む略語でも数字で始まる頭や小文字まじりと英単語の続きは英字のまま() {
-    for keys in ["4Kno", "3Dno", "IPv6no", "Web3no", "S3bucket", "UTF8mb4", "B2", "R2D2", "MP3mode", "Tokyo2020no"] {
+    for keys in ["S3bucket", "UTF8mb4", "B2", "R2D2", "MP3mode", "Vue3note", "Phase2starts", "Area51", "Mac2024model", "IPv6only", "Windows11Pro", "Python3.12", "Ec2instance", "Foo2wo", "Xyzzy3ni"] {
         for live in [false, true] {
-            let (mut c, _) = acronym_composer(live);
+            let (mut c, _) = versioned_composer(live);
             type_cased_digits(&mut c, keys);
             assert_eq!(c.preedit(), keys, "{keys} live={live}");
             assert_acronym_wysiwyg(&c);
         }
+    }
+}
+
+// 大文字で始まり数字を含む語 (Vue3, IPv6, Windows11) のあとの助詞は、略語 (G7) と同じにかなになる。語の綴りが既知かは見ない: 数字が頭の終わりを示す。
+#[test]
+fn 数字を含む大文字始まりの語のあとの助詞はかなになり_途中でも表示と確定が一致する() {
+    for (keys, shown) in [
+        ("Vue3wo", "Vue3を"),
+        ("IPv6ni", "IPv6に"),
+        ("Python3de", "Python3で"),
+        ("Windows11no", "Windows11の"),
+        ("Rails7ga", "Rails7が"),
+        ("OAuth2desu", "OAuth2です"),
+        ("K8sni", "K8sに"),
+        ("Vue3wotukau", "Vue3をつかう"),
+        ("kyouhaVue3wo", "きょうはVue3を"),
+        ("Tokyo2020no", "Tokyo2020の"),
+    ] {
+        for live in [false, true] {
+            let (mut c, _) = versioned_composer(live);
+            let mut typed = String::new();
+            for ch in keys.chars() {
+                typed.push(ch);
+                type_cased_digits(&mut c, &ch.to_string());
+                assert_acronym_wysiwyg(&c);
+                assert_eq!(c.raw(), typed);
+            }
+            assert_eq!(c.phase(), Phase::Mixed, "{keys} live={live}");
+            if !live {
+                assert_eq!(c.preedit(), shown, "{keys}");
+                assert_eq!(commit_text(&mut c), shown, "{keys}");
+            }
+        }
+    }
+}
+
+#[test]
+fn 数字を含む大文字始まりの語のあとを消すと_打ち直したときと同じになる() {
+    for (keys, deleted, straight) in [("Vue3wotukau", 3, "Vue3wotu"), ("Vue3wo", 1, "Vue3w"), ("Vue3wo", 2, "Vue3"), ("K8sni", 1, "K8sn"), ("K8sni", 2, "K8s"), ("kyouhaIPv6ni", 2, "kyouhaIPv6")] {
+        let (mut c, _) = versioned_composer(false);
+        type_cased_digits(&mut c, keys);
+        for _ in 0..deleted {
+            assert!(c.backspace());
+        }
+        let (mut d, _) = versioned_composer(false);
+        type_cased_digits(&mut d, straight);
+        assert_eq!(c.preedit(), d.preedit(), "{keys} -{deleted}");
+        assert_eq!(c.raw(), straight, "{keys} -{deleted}");
+        assert_acronym_wysiwyg(&c);
+    }
+}
+
+/// 数字を確定した直後 (engine の文脈の末尾が数字) の組成に、Session と同じ振り分けで打つ。
+fn typed_cased_after_digits(keys: &str, live: bool) -> AcronymComposer {
+    let (mut c, log) = acronym_composer(live);
+    *log.digits_precede.borrow_mut() = true;
+    type_cased_digits(&mut c, keys);
+    c
+}
+
+// 数字のあとの単位 (大文字 1 文字、GB, Hz) は頭になり、助詞が続けばかなになる。確定済みの数字のあとも、組成の中の数字のあとも同じ。
+#[test]
+fn 数字のあとの大文字の単位のあとの助詞はかなになる() {
+    for (keys, shown) in [
+        ("GBno", "GBの"),
+        ("Hzno", "Hzの"),
+        ("Gbni", "Gbに"),
+        ("Wno", "Wの"),
+        ("Kwo", "Kを"),
+        ("Gga", "Gが"),
+        ("Dno", "Dの"),
+        ("Vdesu", "Vです"),
+    ] {
+        for live in [false, true] {
+            let mut c = typed_cased_after_digits(keys, live);
+            assert_acronym_wysiwyg(&c);
+            assert_eq!(c.phase(), Phase::Mixed, "{keys} live={live}");
+            if !live {
+                assert_eq!(c.preedit(), shown, "{keys}");
+                assert_eq!(commit_text(&mut c), shown, "{keys}");
+            }
+        }
+    }
+    for (keys, shown) in [("kyouha16GBno", "きょうは16GBの"), ("kyouha16Hzno", "きょうは16Hzの"), ("kyouha4Kwo", "きょうは4Kを"), ("kyouha16Wni", "きょうは16Wに")] {
+        let (mut c, _) = acronym_composer(false);
+        let mut typed = String::new();
+        for ch in keys.chars() {
+            typed.push(ch);
+            type_cased_digits(&mut c, &ch.to_string());
+            assert_acronym_wysiwyg(&c);
+        }
+        assert_eq!(c.preedit(), shown, "{keys}");
+        assert_eq!(commit_text(&mut c), shown, "{keys}");
+    }
+}
+
+// 数字のあとでも、語として知られた頭の大文字で始まる語 (3Rustde) は、大文字で始まる語の規則のまま。単位 (K, W) の読みは、その規則が切らないときだけ。
+#[test]
+fn 数字のあとの大文字で始まる語は_知られた頭ならその規則が先() {
+    for (keys, shown) in [("Rustde", "Rustで"), ("GitHubwo", "GitHubを"), ("Rustden", "Rustでん"), ("Rustde3kaiyobu", "Rustで3かいよぶ")] {
+        for live in [false, true] {
+            let mut c = typed_cased_after_digits(keys, live);
+            assert_acronym_wysiwyg(&c);
+            if !live {
+                assert_eq!(c.preedit(), shown, "{keys}");
+                assert_eq!(commit_text(&mut c), shown, "{keys}");
+            }
+        }
+    }
+    // 打ち直しも同じ: Backspace はかなを 1 文字ずつ消す。
+    let mut c = typed_cased_after_digits("Rustde", false);
+    assert!(c.backspace());
+    assert_eq!(c.preedit(), "Rust");
+}
+
+// 数字のない大文字 1 文字 (K, W) は大文字で始まる語の 1 文字目のままで、数字のあとでも、単位でない頭 (1OS) や数字で終わる略語 (7G7) は手前のかなを理由に頭にしない。
+// 続きが英単語 (model, more) なら、単位のあとでも切らない。
+#[test]
+fn 数字のない大文字や単位でない頭と英単語の続きは今までどおり() {
+    for (keys, shown) in [
+        ("Kwo", "Kwo"),
+        ("Wno", "Wno"),
+        ("kyouhaKwo", "きょうはKwo"),
+        ("kyouha1OSde", "きょうは1OSde"),
+        ("kyou7G7no", "きょう7G7no"),
+        ("kyouha16Dmodel", "きょうは16Dmodel"),
+        ("kyouha16Gmore", "きょうは16Gmore"),
+    ] {
+        let (mut c, _) = acronym_composer(false);
+        type_cased_digits(&mut c, keys);
+        assert_eq!(c.preedit(), shown, "{keys}");
+        assert_acronym_wysiwyg(&c);
+    }
+}
+
+#[test]
+fn 数字のあとの単位のあとを消すと_打ち直したときと同じになる() {
+    for (keys, deleted, straight) in [("Hzno", 1, "Hzn"), ("Hzno", 2, "Hz"), ("Wno", 1, "Wn"), ("GBno", 2, "GB")] {
+        let mut c = typed_cased_after_digits(keys, false);
+        for _ in 0..deleted {
+            assert!(c.backspace());
+        }
+        let d = typed_cased_after_digits(straight, false);
+        assert_eq!(c.preedit(), d.preedit(), "{keys} -{deleted}");
+        assert_eq!(c.raw(), straight, "{keys} -{deleted}");
+        assert_acronym_wysiwyg(&c);
     }
 }
 

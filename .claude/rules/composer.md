@@ -167,9 +167,45 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
 
 - `english_split::is_acronym`: uppercase letter, then uppercase and digits, 2+ chars (`G7no` -> G7の).
 - Digits are `Literal` segments in `push_literal`, so fold / unfold / Backspace / `keep` and all rules are unchanged.
-- Not acronyms: `4K`, `IPv6`.
+- Not acronyms: `4K`, `IPv6`; the next two sections give them a head of their own.
 - `iOS17ni` -> いOS17に, like `iOSde` -> いOSで (`OS17` is the acronym after the kana い).
 - Kana ending in a digit stops it (`kyou7G7no`). 2-kana nouns do not split (`S2sen`).
+
+## Word with digits + particle
+
+`Vue3wotukau` -> Vue3を使う, `IPv6nitaiousuru` -> IPv6に対応する, `Windows11ga`, `Python3desu`, `OAuth2wo`, `Base64de`, `K8sde`, `kyouhaVue3wo`, `APItoVue3wo`.
+
+- `Composer::acronym_run` has a third head shape next to the uppercase run and the letters-only word: a chain of `Literal` letters and digits that starts with an uppercase letter and ends at the last digit (`english_split::is_versioned_word`). The lowercase keys inside it (`ue` of Vue3) are part of the head, not the tail.
+- It rides the acronym rule, not the capitalised-word one: `split_acronym` (the tail starts with a `TAILS` particle or a noun, whole-word and tail English guards, `PARTICLES` exceptions), and Backspace unfolds one key at a time like `G7no` (`AcronymRun::splits_as_acronym`). The digit ends the head, so no known head is searched for.
+- Guard `Composer::knows_versioned_head`: the letters before the digits must be a known word, as for `Rust` (a capital first letter means English is being typed): a dev word, a 4+ letter dictionary word or a learned word, or the whole spelling a dev word (`ipv6`), also with a plural or ending (`Windows`, `is_known_form`) and 3 letter words (`Web`, `Win`, `VERSIONED_WORD_MIN_LEN`). `Foo2wo`, `Xyzzy3ni` and `Tokyo2020no` (tokyo is not in the word lists, as `Tokyode`) stay typed.
+- `Composer::head_extension`: lowercase keys right after the digits that make the whole a dev word belong to the head (`K8s` + `ni`: `k8s` is a dev word). `Log4j` is not one, so `Log4jni` stays typed.
+- A head that is not an all-caps acronym (versioned word, unit, one capital) keeps a pending consonant like an acronym does, so the underline does not flip between typed letters and kana on every consonant (`Vue3wot` -> Vue3をt, `Vue3wotu` -> Vue3をつ; `PChat` -> PCはt). The cost is the same as for acronyms: English that starts like a particle splits and keeps its leftover (`3Dhat` -> 3Dはt, `98Gtony` -> 98Gとny, `Vue3demo` -> Vue3でも, `4Chan` -> 4Cはん).
+- Unchanged guards: no head after an English letter or kana ending in an ASCII letter (`macOS15de` -> まcOS15de stays: the `c`), no split when the rest is an English word (`Vue3note`, `Mac2024model`) or does not read as kana (`Phase2starts`, `IPv6only`), `Windows11Pro`, `Python3.12`, `Web3.0` and `Area51` have no particle.
+- Measured on every input of 16 words x 8 tails ({wo ni de ga no desu wotukau nitaiousuru}) x {alone, after `kyouha`, after `APIto`} x 3 endings x live/not x judge on/off (288 per word): Vue3 IPv6 IPv4 Python3 Web3 Win11 Windows11 Node20 Java21 Rails7 Next14 K8s OAuth2 Base64 0 -> 288 of 288 no longer raw, `macOS15` and `Log4j` 0 -> 0.
+
+**Known limits**
+- `macOS15`, `Log4j`: stay typed (the `c` guard; `log4j` is not a dev word).
+- `iPhone15no` -> いPhone15の, as `iPhonewo` -> いPhoneを (the lowercase `i` is kana い).
+- A tail that is wholly a `PARTICLES` word splits even when it is an English word, as `PCdemo` -> PCでも: `Vue3demo` -> Vue3でも, `Web3site` -> Web3して, `Node20made` -> Node20まで.
+- An English identifier whose letters are a known word, then digits, then text that starts with a particle and reads as kana, splits: of 300 random `Capitalised dictionary word + 1-2 digits + dictionary word` strings 2 changed (`Curb94deluding` -> Curb94でぅぢんg; the English word list has no `deluding`). Random letters (`Xqzf3...`) never change: the head is unknown.
+
+## Unit after digits + particle
+
+`16GBno` -> 16GBの, `youryouha16Hzni` -> 容量は16Hzに, `16GBizyou` -> 16GB以上, `4Kwo` -> 4Kを, `5Gga` -> 5Gが, `3Dno`, `16Wdesu`.
+
+- A head right after a number (`Composer::follows_digit(start)`: a digit kana segment before it in the composition, or committed digits, `digits_precede()`) can be one uppercase letter (K, W, G, D) or a letters-only word whose lowercase is in `romaji_converter::UNITS` (`english_split::is_unit_head`: GB, MB, Hz, Gb). It rides the acronym rule (`after_number` of `split_acronym`): a particle or a 3+ kana noun, as `2GBno`.
+- One capital letter splits only before a particle (`4Kwo`, `16Wdesu`), not before a noun: `W` + `inga` is also `Winga` (`3Winga`, `3Gitto` stay typed). `16Wkitta` and `4Kizyou` stay typed for the same reason; `GB` / `Hz` take nouns (`16GBizyou`, `16Hzkitta`).
+- A known capitalised word keeps its own rule after a number: `3Rustde` -> 3Rustで, `2024Slackwo`, `10GitHubni` (`split_acronym_run` asks `split_capitalised_word` first and reads the head as a unit only when it does not split). Checked on 14,432 inputs (41 capitalised words x 11 tails x 8 contexts incl. committed digits and digits after `kyouha` x Enter / Space x live / not): only `Chan` / `Chat` and the unit words (Hz Gb Mb) changed.
+- `Composer::head_extension`: after one uppercase letter, lowercase keys that make the whole a table unit belong to the head (`H` + `zno` -> Hz + の, `G` + `bni` -> Gb + に). Longest unit wins; the search is bounded by the longest unit (`UNIT_MAX_LEN`).
+- The digit kana before the head no longer stops it (`acronym_run` guard "kana ending in an ASCII letter or digit"), only for these unit heads (`AcronymRun::after_leftover`): `kyouha1OSde` (OS is not a unit), `kyou7G7no` (G7 is not) and `kyouha3Rustde` (the capitalised rule does not use the exemption) stay typed.
+- Not after a number, a single capital stays the first letter of a word (`Kwo`, `kyouhaKwo` unchanged).
+- Measured (10 units x 3 numbers x 8 tails {aru no kitta hodo izyou tariru ni desu} x {digit first, after `youryouha`} x 3 endings x live/not x judge on/off = 576 per unit): GB MB KB TB 216 -> 432 no longer raw (`no ni desu kitta izyou tariru`), Hz 0 -> 432, W V A K L 0 -> 216 (`no ni desu`), `4K 5G 3D 2D 8K` 0 -> 36 of 96.
+
+**Known limits**
+- `aru`, `hodo` stay typed: they are neither a `TAILS` particle nor a 3+ kana noun, as `2GBaru` and `HTTP2aru` (`16GBaru`, `16Hzhodo`). Lowercase units take any kana (`10gbaru`) through `end_unit_after_digits`; uppercase ones do not.
+- A letter that would extend a one-capital head into a unit (`Km`, `Kg`, `Mm`) is also how a particle starts, so the head is extended only when it does not split without the extension (`Composer::acronym_run`): `4Kmo` -> 4Kも, `4Kmonita-wokatta` -> 4Kモニターを買った, `4Kga` -> 4Kが, but `16Hzno` -> 16Hzの, `10Kmmo` -> 10Kmも.
+- One capital letter right after a number followed by a word that starts like a particle splits: `4Chan` -> 4Cはん, `3Chatto` -> 3Cハッと (`3Chat` stays typed: `hat` is an English word). Nothing separates it from `4Kno`; an English word of 4+ letters is not cut (`4Kmodel`). Random `digits + capital + dictionary word` (600 strings, seed 1): a few percent change (`13Unoa` -> 13Uのあ, `61Vmorin` -> 61Vモリン, `3Dhat` -> 3Dはt); dropping the one-letter heads would remove all of them and keep GB / Hz.
+- `kHz`, `MHz`, `GHz` (an uppercase run + lowercase + unit) are not covered: only a single capital + lowercase is extended. A unit whose second letter starts a particle hides the particle (`3Pto` stays typed).
 
 ## Digits after a head + kana
 
@@ -177,7 +213,7 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
 
 - A digit typed while the composition is head + kana (Mixed, last segment kana without ASCII kana) is a kana segment, as in `kyouha3`. `Session` sends it through `TypeText` (`Composer::digit_continues_kana`, the punctuation condition), instead of `TypeLiteral`. A pending romaji is flushed first, so `URLmon3kai` -> URLもん3かい; a pending ASCII consonant is not kana, so the digit stays typed (`URLmok3`).
 - The composition is then `Typing::Kana` (Composing) with the head as the first segment, like after `-`: letters are romaji, the reading is converted after the head (`convert_reading`), live, Space and the typo rule behave as for kana only.
-- Unchanged: a digit right after the head (`G7no`, `k8sni`), after a kana ending in an ASCII letter (`APItoipv6wo`, `gitdeutf8ni`), after a kana that stays an ASCII consonant, and words that start with letters (`Python3dekaku`, `S3niageru`, `IPv6ni`).
+- Unchanged: a digit right after the head (`G7no`, `k8sni`), after a kana ending in an ASCII letter (`APItoipv6wo`, `gitdeutf8ni`), after a kana that stays an ASCII consonant.
 - A `.` `,` `:` `/` `-` between two digits stays the typed ASCII character (`3.5`, `1,000`, `3:00`, `3/4`, `1-3`; `kyouha3-4kai` -> 今日は3-4回, `gitno1-3` -> gitの1-3): `Composer::type_text` puts it back when a digit follows [digit][。 、 ： ・ ー], in the kana-only composition too. It also holds when the digits were typed first and so already committed: the composition is that one symbol and `digits_precede()` is true (`2026/12/07ni` -> 2026/12/07に, `2026-12-07`, `03-1234-5678`, `1-3-5`, `3/4wo`; before, the first symbol stayed ・ ー and the later ones became ASCII). `.` `,` `:` typed after committed digits are inserted directly as before and never start a composition. Limit: where no committed context is kept (secure input, password managers, an expired or cleared context: `.claude/rules/context.md`), `digits_precede()` is false, so the first `/` or `-` of digit-first typing stays ・ ー while the later ones are ASCII (`2026・12/07`); the same lack of context turns off the unit and counter rules after committed digits. `3.` alone stays 3。, and kana after it keeps it (`kyouha3.sore` -> 今日は3。それ, `kyouha3-ban` -> 今日は3ー版).
 - Backspace over the digit puts the symbol back to 。 (`Composer::reform_symbol_after_digit`; `-` and `/` go back to ー ・, also for the one-symbol composition after committed digits), so the result equals typing the shorter keys.
 - After a digit, a Mark key (`:` `/`) also continues the kana (`Composer::kana_after_digit`): a lowercase head is re-split into Mixed by the flush at that key, which would make the key and the rest typed text (`gitwo3:00ni`).
