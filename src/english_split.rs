@@ -321,7 +321,15 @@ impl<R: Fn(&str) -> bool> NounChain<'_, R> {
     }
 }
 
-/// raw を 英単語 + 助詞などで始まるかな に分ける。分けられなければ None。
+/// `split_by` の掛け方。known_head_only なら、語として知られた頭 (開発用語、確定済み、辞書の英単語) の分け方だけを返し、
+/// 語でない頭 (子音で終わる外来の綴り) と、助詞で始まらない続きを許す分け方 (l q v x を含む語) は試さない。
+#[derive(Clone, Copy, Default)]
+pub struct SplitMode {
+    pub finished: bool,
+    pub known_head_only: bool,
+}
+
+/// raw を 英単語 + 助詞などで始まるかな に分ける (`Composer::lowercase_split` が辞書を渡す)。分けられなければ None。
 /// 英単語と見なすのは、全体がかなにしきれない (artifact の rt)、英語として確定したことのある語、
 /// または辞書の英単語 (4 文字以上。merge, commit) のいずれか。
 /// ただし、そのかな読みが日本語の語なら見なさない (made → まで)。辞書の英単語にも確定済みの語 (knows) にも掛ける
@@ -332,15 +340,16 @@ impl<R: Fn(&str) -> bool> NounChain<'_, R> {
 /// 全体がまだ英単語の途中 (informa) なら分けない。
 /// 「全体がかなにしきれる」は、打ちかけ (finished でない) なら末尾の未確定ローマ字 (loginj の j) を含んでよい。
 /// finished は Enter などで打ち終えたとき。途中なら末尾の未確定ローマ字を許す。
-pub fn split(
+pub fn split_by(
     raw: &str,
-    finished: bool,
+    mode: SplitMode,
     knows: impl Fn(&str) -> bool,
     is_dictionary_word: impl Fn(&str) -> bool,
     is_word_prefix: impl Fn(&str) -> bool,
     is_japanese_reading: impl Fn(&str) -> bool,
     is_dev_word: impl Fn(&str) -> bool,
 ) -> Option<Split> {
+    let SplitMode { finished, known_head_only } = mode;
     // 数字 (k8s) は開発用語の頭のときだけ通す。それ以外の分け方 (下の 2 つ) は小文字だけの打鍵に限る。
     if raw.len() < 3 || !is_typed_word(raw) {
         return None;
@@ -467,12 +476,15 @@ pub fn split(
         .rev()
         .find_map(|i| is_word(&raw[..i]).then(|| split_at(i, dev_head(&raw[..i]) && unit_ends.contains(&i))).flatten())
         .or_else(|| {
+            if known_head_only {
+                return None;
+            }
             (2..raw.len()).find_map(|i| {
                 let consonant_end = !raw[..i].ends_with(['a', 'i', 'u', 'e', 'o']);
                 (letters_only && consonant_end && foreign && (clean_units(i) < JAPANESE_RUN_MIN || known_form(&raw[..i]))).then(|| split_at(i, false)).flatten()
             })
         })
-        .or_else(|| letters_only.then(relaxed).flatten())
+        .or_else(|| (letters_only && !known_head_only).then(relaxed).flatten())
 }
 
 /// 英単語の頭になりうる打鍵か。小文字で始まり、小文字・数字 (k8s) だけ。
@@ -508,6 +520,11 @@ fn looks_english(raw: &str, is_english_prefix: &impl Fn(&str) -> bool) -> bool {
 /// 略語として扱う頭か。大文字で始まり、大文字と数字だけで 2 文字以上 (URL, PC, G7, MP3, UTF8, H2O)。大文字 1 文字 (X, T)、数字で始まるもの (4K, 3D)、小文字まじり (IPv6, Web3) は含めない。
 pub fn is_acronym(head: &str) -> bool {
     head.len() >= 2 && head.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) && head.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit())
+}
+
+/// 大文字で始まる英字だけの語の頭か (Rust, GitHub)。大文字 1 文字 (組み替える前の R) も含む。
+pub fn is_capitalized(head: &str) -> bool {
+    head.bytes().next().is_some_and(|b| b.is_ascii_uppercase()) && head.bytes().all(|b| b.is_ascii_alphabetic())
 }
 
 /// 大文字だけの略語 head のあとに小文字の続き tail_raw が打たれたとき、略語 + かな に分ける。分けられなければ None。
@@ -580,6 +597,18 @@ pub fn split_acronym(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn split(
+        raw: &str,
+        finished: bool,
+        knows: impl Fn(&str) -> bool,
+        is_dictionary_word: impl Fn(&str) -> bool,
+        is_word_prefix: impl Fn(&str) -> bool,
+        is_japanese_reading: impl Fn(&str) -> bool,
+        is_dev_word: impl Fn(&str) -> bool,
+    ) -> Option<Split> {
+        split_by(raw, SplitMode { finished, known_head_only: false }, knows, is_dictionary_word, is_word_prefix, is_japanese_reading, is_dev_word)
+    }
 
     fn shown(raw: &str) -> Option<String> {
         split(raw, false, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display())
@@ -1049,6 +1078,12 @@ mod tests {
             assert_eq!(acronym("URL", tail), None, "{tail}");
         }
         assert_eq!(acronym("DB", "name"), None);
+    }
+
+    #[test]
+    fn 大文字で始まる英字だけの語() {
+        assert!(is_capitalized("R") && is_capitalized("Rust") && is_capitalized("GitHub"));
+        assert!(!is_capitalized("") && !is_capitalized("rust") && !is_capitalized("iPhone") && !is_capitalized("Rust1") && !is_capitalized("R-"));
     }
 
     #[test]

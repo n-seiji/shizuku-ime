@@ -151,7 +151,7 @@ struct KanaThenLiteral {
     literal: String,
 }
 
-/// 組成の末尾の、大文字だけの略語 (2 文字以上) とそのあとの小文字の打鍵 (`Composer::acronym_run`)。
+/// 組成の末尾の、大文字だけの略語 (2 文字以上) か大文字で始まる英字の語とそのあとの小文字の打鍵 (`Composer::acronym_run`)。
 struct AcronymRun {
     /// 略語の最初の区切りの位置。手前はかな (空でもよい)。
     start: usize,
@@ -349,6 +349,9 @@ fn strip_slash(raw: &str) -> &str {
     raw.strip_prefix('/').unwrap_or(raw)
 }
 const PENDING_N_KANA: &str = "ん";
+
+/// 大文字で始まる語の分割は、語として知られた頭だけを見る (`Composer::split_acronym_run`)。
+const KNOWN_HEAD: english_split::SplitMode = english_split::SplitMode { finished: false, known_head_only: true };
 
 /// 候補列の各候補の末尾 `old` を `new` に置き換えた候補列。末尾が `old` でない候補があれば None (使い回せない)。
 fn swap_suffix(list: &[Candidate], old: &str, new: &str) -> Option<Vec<Candidate>> {
@@ -1016,16 +1019,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if let Some((_, split)) = self.split_memo.borrow()[usize::from(finished)].as_ref().filter(|(held, _)| *held == raw) {
             return split.clone();
         }
-        let split = english_split::split(
-            &raw,
-            finished,
-            |w| self.lexicon.knows_english(w),
-            |w| self.lexicon.is_english_word(w),
-            |w| self.lexicon.is_english_prefix(w),
-            |kana| self.engine.has_reading(kana),
-            |w| self.lexicon.is_dev_word(w),
-        )
-        .filter(|s| !self.cuts_unit(s.head.len()));
+        let split = self.lowercase_split(&raw, english_split::SplitMode { finished, known_head_only: false }).filter(|s| !self.cuts_unit(s.head.len()));
         self.split_memo.borrow_mut()[usize::from(finished)] = Some((raw, split.clone()));
         split
     }
@@ -1455,33 +1449,36 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.typing = self.literal_typing();
     }
 
-    /// 組成の末尾が「大文字だけの略語 (2 文字以上) + 小文字」なら、その位置と打鍵。手前に英字の区切りがあるとき (Tokyo + URL) は対象外。
+    /// 組成の末尾が「大文字だけの略語 (2 文字以上) か、大文字で始まる英字の語 (Rust, GitHub) + 小文字」なら、その位置と打鍵。手前に英字の区切りがあるとき (Tokyo + URL) は対象外。
     /// 略語のあとの区切りは、打った小文字 (Literal) か、`fold_acronym` が打鍵のまま (keys) かなにしたもの (Kana) だけ。
     fn acronym_run(&self) -> Option<AcronymRun> {
         let upper = |s: &Segment| matches!(s, Segment::Literal(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()));
+        let letters = |s: &Segment| matches!(s, Segment::Literal(t) if !t.is_empty() && t.bytes().all(|b| b.is_ascii_alphabetic()));
         let lower = |s: &Segment| match s {
             Segment::Literal(t) => t.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
             Segment::Kana { keys, .. } => !keys.is_empty() && keys.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'),
         };
-        let last_upper = self.segments.iter().rposition(upper)?;
+        let last_upper = self.segments.iter().rposition(|s| !lower(s))?;
         let tail = &self.segments[last_upper + 1..];
-        if tail.is_empty() || !tail.iter().all(lower) {
+        if tail.is_empty() {
             return None;
         }
-        let mut start = last_upper;
-        while start > 0 && upper(&self.segments[start - 1]) {
-            start -= 1;
-        }
-        // 手前が英字の区切り (Tokyo + URL) や、かなにしきれず残った英字・数字 (macOS の c, 1OS の 1) なら、略語にしない。
-        match start.checked_sub(1).map(|i| &self.segments[i]) {
-            Some(Segment::Literal(_)) => return None,
-            Some(Segment::Kana { kana, .. }) if kana.chars().last().is_some_and(|c| c.is_ascii_alphanumeric()) => return None,
-            _ => {}
-        }
-        let head: String = self.segments[start..=last_upper].iter().map(Segment::keys).collect();
-        if !english_split::is_acronym(&head) {
-            return None;
-        }
+        // 略語の頭 (大文字と数字の区切り) を先に試し、略語でなければ英字の区切りを遡った語の頭を試す。
+        let in_head: [&dyn Fn(&Segment) -> bool; 2] = [&upper, &letters];
+        let (start, head) = in_head.iter().find_map(|in_head| {
+            if !in_head(&self.segments[last_upper]) {
+                return None;
+            }
+            let start = (0..last_upper).rev().take_while(|&i| in_head(&self.segments[i])).last().unwrap_or(last_upper);
+            // 手前が英字の区切り (Tokyo + URL) や、かなにしきれず残った英字・数字 (macOS の c, 1OS の 1) なら、頭にしない。
+            match start.checked_sub(1).map(|i| &self.segments[i]) {
+                Some(Segment::Literal(_)) => return None,
+                Some(Segment::Kana { kana, .. }) if kana.chars().last().is_some_and(|c| c.is_ascii_alphanumeric()) => return None,
+                _ => {}
+            }
+            let head: String = self.segments[start..=last_upper].iter().map(Segment::keys).collect();
+            (english_split::is_acronym(&head) || english_split::is_capitalized(&head)).then_some((start, head))
+        })?;
         let tail_raw: String = tail.iter().map(Segment::keys).collect();
         let folded = tail.iter().any(|s| !s.is_literal());
         // `-` を含む組み替え済みのかなは、略語の規則が作ったもの (`hyphen_folds`) だけを、略語の続きとして打鍵から判定し直す。
@@ -1525,13 +1522,31 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// `fold_acronym` で組み替えた略語 (Literal の略語の直後にかな) を含むか。句読点を足した (`Typing::Kana` に戻った) あとも含む。
     fn has_folded_acronym(&self) -> bool {
+        // 大文字 1 文字 (R) は組み替える前の語の頭 (Rust の R) なので、かなが続いても組み替え済みとは見ない。
         self.segments.windows(2).any(|w| {
-            matches!(&w[0], Segment::Literal(t) if english_split::is_acronym(t)) && matches!(&w[1], Segment::Kana { .. })
+            matches!(&w[0], Segment::Literal(t) if english_split::is_acronym(t) || (t.len() > 1 && english_split::is_capitalized(t))) && matches!(&w[1], Segment::Kana { .. })
         })
     }
 
     /// 略語 head のあとの小文字の打鍵 tail_raw を、略語 + かな に分けられるなら分け方 (`english_split::split_acronym` に辞書を渡す)。
+    /// 大文字で始まる英字の語 (Rust, GitHub) なら、小文字にした全体が英単語そのものでなく、小文字の英語分割が語として知られた頭 (`known_head_only`) で語の大文字のあとまで切るときだけ、打ったままの大文字小文字の頭で分ける。
+    /// 大文字で始めたのは英語を打っているからで、知らない語の綴り (Insignia) をかなにしないための絞り込み。
     fn split_acronym_run(&self, head: &str, tail_raw: &str) -> Option<english_split::Split> {
+        if !english_split::is_acronym(head) {
+            let raw = (head.to_string() + tail_raw).to_ascii_lowercase();
+            if self.is_english_word_raw(&raw) {
+                return None;
+            }
+            let split = self.lowercase_split(&raw, KNOWN_HEAD)?;
+            // 未確定の n は、Enter で ん になる小文字の分割と同じに、打ち終えた分割で見る。
+            let split = if split.pending == PENDING_N { self.lowercase_split(&raw, english_split::SplitMode { finished: true, ..KNOWN_HEAD }).unwrap_or(split) } else { split };
+            let covered = split.head.len().checked_sub(head.len())?;
+            // 小文字のあとの大文字 1 つで終わる頭 (PowerS) は、その大文字が次の語の始まりなので、直後では切らない。
+            if covered == 0 && head.ends_with(|c: char| c.is_ascii_uppercase()) && head[..head.len() - 1].ends_with(|c: char| c.is_ascii_lowercase()) {
+                return None;
+            }
+            return Some(english_split::Split { head: head.to_string() + &tail_raw[..covered], ..split });
+        }
         english_split::split_acronym(
             head,
             tail_raw,
@@ -1539,18 +1554,20 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             |kana| self.engine.has_reading(kana),
             |w| self.lexicon.knows_english(w) || self.lexicon.is_dev_word(w) || self.lexicon.is_english_word(w),
             |w| self.lexicon.is_english_prefix(w),
-            |w| {
-                english_split::split(
-                    w,
-                    false,
-                    |w| self.lexicon.knows_english(w),
-                    |w| self.lexicon.is_english_word(w),
-                    |w| self.lexicon.is_english_prefix(w),
-                    |kana| self.engine.has_reading(kana),
-                    |w| self.lexicon.is_dev_word(w),
-                )
-                .is_some()
-            },
+            |w| self.lowercase_split(w, english_split::SplitMode::default()).is_some(),
+        )
+    }
+
+    /// 小文字の打鍵 raw を、英単語 + 助詞などで始まるかな に分けられるなら分け方 (`english_split::split_by` に辞書を渡す)。
+    fn lowercase_split(&self, raw: &str, mode: english_split::SplitMode) -> Option<english_split::Split> {
+        english_split::split_by(
+            raw,
+            mode,
+            |w| self.lexicon.knows_english(w),
+            |w| self.lexicon.is_english_word(w),
+            |w| self.lexicon.is_english_prefix(w),
+            |kana| self.engine.has_reading(kana),
+            |w| self.lexicon.is_dev_word(w),
         )
     }
 
@@ -1786,7 +1803,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         // 組み替えた略語を含む組成は、句読点を足して Typing::Kana に戻っていても、英字入力 (Literal / Mixed) として消し、打鍵のとおり判定し直す。
         let acronym = matches!(self.stage, Stage::Editing) && self.romaji.buffer().is_empty() && self.has_folded_acronym();
         // 略語のあとのかなは、打った小文字に戻してから 1 打鍵消し、もう一度判定する。
-        let unfolded = self.unfold_acronym();
+        // 大文字で始まる語 (Rust + で) は、小文字の英語分割と同じに、かなを 1 文字ずつ消す。
+        let unfolded = self.acronym_run().is_some_and(|run| english_split::is_acronym(&run.head)) && self.unfold_acronym();
         let literal_typing = matches!(self.typing, Typing::Literal | Typing::Mixed);
         let was_literal = literal_typing || acronym;
         let converted = if literal_typing && (!unfolded || self.pin.is_some()) { self.live_mixed_kept() } else { None };

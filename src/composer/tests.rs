@@ -2996,7 +2996,7 @@ fn acronym_composer(live: bool) -> (AcronymComposer, Log) {
     .collect();
     let engine = MockEngine { log: log.clone(), table };
     let lexicon = FakeLexicon::default()
-        .with_english_word(|w| matches!(w, "mode" | "node" | "today" | "token" | "tool" | "demo" | "made" | "site" | "kara" | "tomo" | "toka"));
+        .with_english_word(|w| matches!(w, "mode" | "node" | "today" | "token" | "tool" | "demo" | "made" | "site" | "kara" | "tomo" | "toka" | "rust" | "github"));
     let mut c = Composer::new(engine, lexicon);
     c.set_live(live);
     (c, log)
@@ -3227,8 +3227,8 @@ fn 助詞の続きは途中のどの打鍵でも英字に戻らない() {
 }
 
 #[test]
-fn 先頭だけ大文字の語と大文字1文字のあとは英字のまま() {
-    for keys in ["kyouTokyo", "Rustde", "Slackwo", "Appleni", "Okmo", "IPhonewo", "iPhonewo", "Xwo"] {
+fn 英字のあとの大文字と大文字1文字のあとは英字のまま() {
+    for keys in ["kyouTokyo", "IPhonewo", "Xwo", "TokyoURLmo"] {
         let (mut c, _) = acronym_composer(false);
         type_cased(&mut c, keys);
         assert!(!c.preedit().chars().any(|ch| matches!(ch, 'を' | 'に' | 'も')), "{keys}: {}", c.preedit());
@@ -3236,6 +3236,43 @@ fn 先頭だけ大文字の語と大文字1文字のあとは英字のまま() {
     let (mut c, _) = acronym_composer(false);
     type_cased(&mut c, "kyouTokyo");
     assert_eq!(c.preedit(), "きょうTokyo");
+}
+
+#[test]
+fn 大文字で始まる語は語として知られた頭を小文字の英語分割が切るときだけ助詞をかなにする() {
+    for (keys, shown) in [("Rustde", "Rustで"), ("GitHubwo", "GitHubを"), ("Rustden", "Rustでん"), ("Made", "Made"), ("Rustdesk", "Rustdesk"), ("Tokyode", "Tokyode")] {
+        for live in [false, true] {
+            let (mut c, _) = acronym_composer(live);
+            type_cased(&mut c, keys);
+            assert_eq!(c.preedit(), shown, "{keys} live={live}");
+            assert_acronym_wysiwyg(&c);
+        }
+    }
+}
+
+#[test]
+fn 大文字で始まる語のかなは小文字の英語分割と同じに_1_文字ずつ消える() {
+    let (mut c, _) = acronym_composer(false);
+    type_cased(&mut c, "Rustwo");
+    assert_eq!(c.preedit(), "Rustを");
+    assert!(c.backspace());
+    assert_eq!(c.preedit(), "Rust");
+    assert_acronym_wysiwyg(&c);
+    type_cased(&mut c, "de");
+    assert_eq!(c.preedit(), "Rustで");
+}
+
+#[test]
+fn 大文字で始まる語の手前のかなは略語と同じに扱う() {
+    let (mut c, _) = acronym_composer(false);
+    type_cased(&mut c, "kyouhaRustwo");
+    assert_eq!(c.preedit(), "きょうはRustを");
+    assert_acronym_wysiwyg(&c);
+    for (keys, shown) in [("iRustde", "いRustで"), ("kaRustde", "かRustで")] {
+        let (mut c, _) = acronym_composer(false);
+        type_cased(&mut c, keys);
+        assert_eq!(c.preedit(), shown, "{keys}");
+    }
 }
 
 #[test]

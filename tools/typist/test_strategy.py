@@ -12,6 +12,7 @@ from typist.strategy import (
     Task,
     accepts,
     chunk_ends,
+    covers_reading,
     decide,
     make_task,
     pick_keys,
@@ -237,3 +238,56 @@ def test_a_digit_the_ime_commits_by_itself_takes_only_its_own_token() -> None:
     out = decide(task, memory, Screen("Literal", "Rdai", "2"))
     assert isinstance(out, Decision)
     assert out.memory.pos == 1 and out.memory.typed == 2
+
+
+WOKITE = make_task(("鳥を来てもらう",), ("トリ", "ヲ", "キ", "テ", "モラウ"), 0)
+
+
+def at_chunk(candidates: tuple[str, ...]) -> Decision:
+    """ヲ|キ|テ typed together (tokens 1-4) after 鳥 is committed, the list open."""
+    return decision(WOKITE, Memory(pos=1, typed=3, seen=1, listed=True), listed(candidates, "鳥"))
+
+
+def test_a_candidate_for_only_the_first_part_of_the_reading_is_refused() -> None:
+    # を (and を着) stand for ヲ alone or ヲ+something; only a candidate for all of ヲキテ is picked
+    out = at_chunk(("を", "をきって", "を来て"))
+    assert (out.keys, out.label) == ("<space>3", "pick 3")
+
+
+def test_the_first_part_only_underline_is_not_committed_with_enter() -> None:
+    out = decision(WOKITE, Memory(pos=1, typed=3, seen=1), composing("を", "鳥"))
+    assert out.keys == "<space>"
+
+
+def test_a_candidate_for_the_whole_reading_is_accepted_with_kanji_and_kana() -> None:
+    out = at_chunk(("を着て", "を来て"))
+    assert out.label == "pick 2"
+    kana = make_task(("鳥をきていた",), ("トリ", "ヲ", "キ", "テ", "イタ"), 0)
+    memory = Memory(pos=1, typed=3, seen=1, listed=True)
+    assert decision(kana, memory, listed(("を", "をきて"), "鳥")).label == "pick 2"
+
+
+@pytest.mark.parametrize(
+    "candidate, reading, ok",
+    [
+        ("を来て", "ヲキテ", True),
+        ("をきて", "ヲキテ", True),
+        ("をキテ", "ヲキテ", True),
+        ("を", "ヲキテ", False),
+        ("をきって", "ヲキテ", False),
+        ("を着", "ヲキテ", True),  # accepted limit: a kanji run may stand for any number of characters
+        ("10時", "ジュウジ", True),
+        ("3時に", "サンジニ", True),
+        ("10", "ジュウジ", True),  # accepted limit: so may a run of digits
+        ("3ヶ月", "3カゲツ", True),
+        ("来て、", "キテ、", True),
+        ("来て", "キテ、", False),
+        ("コーヒー", "コーヒー", True),
+        ("コヒー", "コーヒー", False),
+        ("", "ア", False),
+    ],
+)
+def test_a_candidate_must_be_a_rendering_of_the_whole_reading(
+    candidate: str, reading: str, ok: bool
+) -> None:
+    assert covers_reading(candidate, reading) is ok

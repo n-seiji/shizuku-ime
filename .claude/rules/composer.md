@@ -122,10 +122,33 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
 - Guard: no split when the run, or run minus one `s`, is English by `Composer::is_english_word_raw` (`PCmode`), or the lowercased whole is. Only once complete: `PCmod` shows `PCもd`.
 - Exceptions: an `s` stem that is a particle splits (`PCdemos` -> PCでもs); a run that is wholly a particle (`english_split::PARTICLES`, not ので) splits (`PCdemo` -> PCでも).
 - Guard: no acronym after an English letter (`Tokyo` + `URL`) or kana ending in an ASCII letter or digit (`macOSde`).
-- Left alone: `Xwo`, `iPhone`, runs neither particle nor noun (`URLs`).
+- Left alone: `Xwo`, runs neither particle nor noun (`URLs`). A word that starts with an uppercase letter is the next section; `IPhonewo` (an uppercase letter after an English letter) is not split.
 
 **Known limits**
 - A digit committed before the composition is not seen: `1OSde` -> 1OSで.
+
+## Capitalised word + particle
+
+`Rustde` -> Rustで, `Slackwo` -> Slackを, `GitHubnipururikuesuto` -> GitHubにプルリクエスト (`Composer::acronym_run`: a head that starts with an uppercase letter and is ASCII letters; typed casing is kept).
+
+- A capital first letter means English is being typed, so the head must be a known word. `Composer::split_acronym_run` lowercases the run and calls `english_split::split_by` with `known_head_only`: only the dev-word / learned / 4+ letter dictionary head branch, not the unknown consonant-ending head or the relaxed (l q v x) branch. The split must reach past the last uppercase letter.
+- No split when the lowercased run is itself an English word (`is_english_word_raw`: `Customer`, `History`, `Nowhere`, `Tomorrow` stay typed). `Insignia`, `Smother`, `Whatnot` stay typed because no known head cuts them.
+- A pending final `n` is judged finished, as the lowercase path does: `Rustden` -> Rustでん.
+- Rides the acronym fold (`fold_acronym`): head `Literal`, tail kana segments, Mixed typing, so underline, Enter, Space, live, punctuation and kana before it (`kyouhaRustwokaku` -> きょうはRustをかく, live 今日はRustを書く) behave as for `URLmo`. An all-caps head is tried first and keeps the acronym rule. `has_folded_acronym` also accepts such a `Literal` of 2+ letters.
+- When the head ends in exactly one uppercase letter after a lowercase one, that letter starts a new word, so no split right after it (`PowerShell`, `UserShell`, `PowerShe` stay typed). Two or more trailing capitals still split (`MySQLwo`, `MacOSde`, `NestJSde`, `OpenAIno`).
+- Guards as for acronyms: not after an English letter or kana ending in an ASCII letter (`macOSde`). `TokyoURLmo` is unchanged because the second pass tries `TokyoURL` as one head and `tokyourl` is not a known word; `OpenAPIde` splits through that same pass. Kana before it splits however short: `moRustde` -> もRustで.
+- `IPhonewo`, `VSCodede` do not split: the leading uppercase run (`IP`, `VSC`) is taken as an acronym head first and `split_acronym` refuses it.
+- A head that starts lowercase is out of scope: `iPhonewo` -> いPhoneを (the lowercase `i` is kana い, then `Phone` is a known word; not pinned in `scenarios.txt`).
+- Backspace pops kana one at a time, like the lowercase split (`Rustde<bs>` -> Rust), not one key as for an acronym (`unfold_acronym` is skipped for it in `backspace`).
+
+**Known limits**
+- Rare unlisted compounds whose head is a known word split even when typed alone, as the lowercase path does (`Pipewood`, `Greenwood` -> Greenをおd, `Skidded`, `Evernote` -> Everのて); about 0.6% of 3,000 sampled dictionary words.
+- `VitaminCde` does not split (the `C` starts a new word, see above).
+- The head must be in the word lists: `TypeScript` splits, `IPhone`, `MacBook` do not unless their lowercase form is a known word.
+- A head that is a dev word splits like the lowercase one even when it is also an English word: `Iamhere` -> Iamへれ (`iam` is a dev word, as `iamhere` -> iamへれ).
+- Live keeps a 2-kana or shorter tail hiragana (`LIVE_MIN_KANA`, the acronym rule): `<live>Rustdewo` -> Rustでを where `rustdewo` gives rust出を.
+- Live, after Backspace in a tail holding ー typed with `-` (`Rustdepa-sa-wokaku<bs><bs>`): the rest shows hiragana, and keys typed after it stay letters (`...<bs><bs>ku` -> Rustでぱーさーをku), as for `APIdepa-sa-wokaku<bs><bs>ku`; the lowercase split re-converts.
+- A Japanese word with a capital first letter (`Inputto`, `Jointo`) stays typed English, as before.
 
 ## Acronym + noun
 

@@ -60,3 +60,5 @@ enterXa<enter>	enterXa
 # 英語分割を表示している間に大文字を打つと、見えていたかなを残して大文字を続ける。
 artifactnikA<enter>	artifactにkA
 artifactnikAa<enter>	artifactにkAa
+# 先頭が小文字の語 (iPhone) は、小文字の i がかなの い になり、あとの Phone が語として分かれる。iPhoneを にはならない。
+<live>iPhonewo<enter>	いPhoneを
