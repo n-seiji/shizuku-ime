@@ -12,8 +12,9 @@ keys pressed so far, and returns the next keys (or a `Stop`). The moves, live co
     2 and 3 for each token;
  5. a single token with no candidate: F7 (katakana) or F6 (hiragana) when that is the target.
 
-A candidate is taken only if the text also leaves a rest of the target that the tokens not yet read
-can spell (`accepts(..., end)`): one that ends before the reading does is refused.
+A candidate is taken only if it can render the whole reading of the chunk (`covers_reading`:
+`を` for をきて would drop きて on commit) and the text also leaves a rest of the target that the tokens not yet read
+can spell (`accepts(..., end)`): one that leaves kana the reading no longer has (思 for オモイ) is refused.
 
 "Continues the target" is a prefix test: committed + text must be the start of a gold sentence
 (the whole gold for the last chunk), numerals written either way. The simulator does not say which reading a candidate
@@ -121,6 +122,37 @@ def accepts(task: Task, text: str, final: bool, end: int | None = None) -> bool:
         _continues(g, text, False) and _rest_fits(_remainders(g, text), rest)
         for g in task.golds
     )
+
+
+def _is_kana(c: str) -> bool:
+    # ヶ / ヵ (3ヶ月) are read か / が / こ, so they count as other characters, not kana
+    return "ぁ" <= c <= "ゔ" or "ァ" <= c <= "ヴ" or c == "ー"
+
+
+def covers_reading(candidate: str, reading: str) -> bool:
+    """Whether `candidate` can be a rendering of the whole `reading`, not a part of it. Each kana
+    of the candidate stands for itself (hiragana and katakana equal, ー as typed); each run of
+    other characters (kanji, digits, letters, symbols) stands for one or more reading characters.
+    Picking a candidate that covers only the start of the reading drops the rest on commit.
+    A kanji run of the wrong length passes (を着 for ヲキテ): the length of a run is not known."""
+    cand, read = hira(candidate), hira(reading)
+    runs: list[str] = []  # a kana character, or "" for a run of other characters
+    for i, c in enumerate(cand):
+        if _is_kana(c):
+            runs.append(c)
+        elif i == 0 or _is_kana(cand[i - 1]):
+            runs.append("")
+    reach = {0}  # reading positions a match of the pattern so far can end at
+    for run in runs:
+        nxt: set[int] = set()
+        for at in reach:
+            if run:
+                if at < len(read) and read[at] == run:
+                    nxt.add(at + 1)
+            else:
+                nxt.update(range(at + 1, len(read) + 1))
+        reach = nxt
+    return bool(runs) and len(read) in reach
 
 
 def _remainders(gold: str, text: str) -> list[str]:
@@ -249,8 +281,11 @@ def decide(task: Task, memory: Memory, screen: Screen) -> Decision | Stop:
         return Stop("unreachable:composition vanished", memory)
     end = memory.pos + memory.typed
     final = end == len(task.tokens)
+    reading = "".join(task.tokens[memory.pos : end])
     if not memory.listed:
-        if accepts(task, screen.committed + screen.marked, final, end):
+        if covers_reading(screen.marked, reading) and accepts(
+            task, screen.committed + screen.marked, final, end
+        ):
             return Decision("<enter>", "enter", memory)
         if (
             screen.marked and screen.marked.isascii()
@@ -258,6 +293,8 @@ def decide(task: Task, memory: Memory, screen: Screen) -> Decision | Stop:
             return _fallback(task, memory, screen, final, end)
         return Decision("<space>", "list", replace(memory, listed=True))
     for rank, candidate in enumerate(screen.candidates, 1):
-        if accepts(task, screen.committed + candidate, final, end):
+        if covers_reading(candidate, reading) and accepts(
+            task, screen.committed + candidate, final, end
+        ):
             return Decision(pick_keys(rank), f"pick {rank}", memory)
     return _fallback(task, memory, screen, final, end)
