@@ -718,11 +718,37 @@ PCmadesu<enter>	PCまです
 <live>kOSde<enter>	kOSde
 <live>kyou1OSde<enter>	今日1OSde
 <live>iOSde<enter>	いOSで
-# 先頭だけ大文字の語と大文字 1 文字のあとの小文字は今のまま。
-<live>Rustde<enter>	Rustde
-<live>Slackwo<enter>	Slackwo
+# 大文字 1 文字 + 小文字の語も、小文字の英語分割 (rustde → rustで) で分けられる頭なら、打った大文字のまま助詞をかなにする。
+Rustde<enter>	Rustで
+<live>Rustde<enter>	Rustで
+<live>Slackwo<enter>	Slackを
+<live>Rustdepa-sa-wokakinaoshita<enter>	Rustでパーサーを書き直した
+<live>kyouhaRustwokaku<enter>	今日はRustを書く
+Rustde<bs><enter>	Rust
+Rustde<bs><bs><enter>	Rus
+Rustde<bs>wo<enter>	Rustを
+Rustd<enter>	Rustd
+Rustde<space><space><enter>	Rust出
+Rustwo,<enter>	Rustを、
+Rustdekakimasen<enter>	Rustでかきません
+# かなが 1 区切りだけ手前にあっても分ける。
+<live>moRustde<enter>	もRustで
+# 小文字で分けない語と、頭が知られた語でない綴りは、先頭が大文字でも今のまま (小文字では custom は英語のまま、insignia はかなまじりになる)。
+Made<enter>	Made
+Rustdesk<enter>	Rustdesk
+Nodemon<enter>	Nodemon
+Custom<enter>	Custom
+<live>History<enter>	History
+Insignia<enter>	Insignia
+# 大文字が途中にある語 (GitHub, TypeScript) も、小文字にした全体が語として知られた頭なら分ける。
+<live>GitHubnipururikuesutowodasita<enter>	GitHubにプルリクエストを出した
+<live>TypeScriptno<enter>	TypeScriptの
+# 小文字のあとの大文字 1 つ (PowerShell の S) は次の語の始まりなので、直後では切らない。大文字が 2 つ以上続く頭 (MySQL) は分ける。
+PowerShell<enter>	PowerShell
+MySQLwo<enter>	MySQLを
+# 英字のあとの大文字 (Tokyo の o のあとの URL、I のあとの P) は今のまま。
+<live>TokyoURLmo<enter>	TokyoURLmo
 <live>IPhonewo<enter>	IPhonewo
-<live>iPhonewo<enter>	いPhonewo
 <live>Xwo<enter>	Xwo
 # 略語のあとの助詞に続く句読点は和文になる。続けて打つと確定してから始まる。
 <live>URLmo,<enter>	URLも、
