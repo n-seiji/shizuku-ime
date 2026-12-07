@@ -2990,6 +2990,7 @@ fn acronym_composer(live: bool) -> (AcronymComposer, Log) {
         ("を", "を"),
         ("をたたく", "を叩く"),
         ("をもっていって", "を持っていって"),
+        ("を3かいよぶ", "を3回呼ぶ"),
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), vec![v.to_string()]))
@@ -3189,9 +3190,10 @@ fn 数字を含む略語のあとの助詞はかなになり_途中でも表示�
 }
 
 /// `type_cased` に数字を足したもの: Literal / Mixed の間の数字は英字の続き、それ以外ではローマ字側 (かな) の数字。
+/// ただし頭 + かな (Mixed でかなで終わる) の続きの数字は、Session と同じにかなの続き (`digit_continues_kana`)。
 fn type_cased_digits(c: &mut AcronymComposer, keys: &str) {
     for ch in keys.chars() {
-        if ch.is_ascii_digit() && matches!(c.phase(), Phase::Literal | Phase::Mixed) {
+        if ch.is_ascii_digit() && matches!(c.phase(), Phase::Literal | Phase::Mixed) && !c.digit_continues_kana() {
             c.push_literal(&ch.to_string());
         } else if ch.is_ascii_digit() {
             c.flush_romaji();
@@ -3211,6 +3213,139 @@ fn 数字を含む略語でも数字で始まる頭や小文字まじりと英�
             assert_eq!(c.preedit(), keys, "{keys} live={live}");
             assert_acronym_wysiwyg(&c);
         }
+    }
+}
+
+// 頭 (英単語・略語・大文字で始まる語) + 助詞のあとの数字は、かなだけの組成と同じにかなの続き。数字のあとの小文字もローマ字としてかなになる。
+
+#[test]
+fn 頭と助詞のあとの数字とその続きは_かなだけの組成と同じにかなになる() {
+    for (keys, shown) in [
+        ("APIwo3kaiyobu", "APIを3かいよぶ"),
+        ("URLmo3mai", "URLも3まい"),
+        ("Rustde3kaiyobu", "Rustで3かいよぶ"),
+        ("kyouhaPRdesu2kai", "きょうはPRです2かい"),
+        ("APIwo10kai", "APIを10かい"),
+        ("APIwo2026nen", "APIを2026ねん"),
+    ] {
+        let mut typed = String::new();
+        for ch in keys.chars() {
+            typed.push(ch);
+            let (mut c, _) = acronym_composer(false);
+            type_cased_digits(&mut c, &typed);
+            assert_acronym_wysiwyg(&c);
+        }
+        let (mut c, _) = acronym_composer(false);
+        type_cased_digits(&mut c, keys);
+        assert_eq!(c.preedit(), shown, "{keys}");
+        assert_eq!(commit_text(&mut c), shown, "{keys}");
+    }
+}
+
+#[test]
+fn live変換中は頭と助詞のあとの数字の続きも_かなだけの組成と同じに変換する() {
+    let (mut c, _) = acronym_composer(true);
+    type_cased_digits(&mut c, "APIwo3kaiyobu");
+    assert_eq!(c.preedit(), "APIを3回呼ぶ");
+    assert_acronym_wysiwyg(&c);
+    assert_eq!(commit_text(&mut c), "APIを3回呼ぶ");
+}
+
+#[test]
+fn 頭と助詞のあとの数字とその続きを1単位ずつ消すと_まっすぐ打った結果と同じになり_続きを打ち直せる() {
+    for live in [false, true] {
+        for (keys, back, kept) in [
+            ("APIwo3", 1, "APIwo"),
+            ("APIwo3kaiyobu", 1, "APIwo3kaiyo"),
+            ("APIwo3kaiyobu", 2, "APIwo3kai"),
+            ("APIwo3kaiyobu", 4, "APIwo3"),
+            ("APIwo3kaiyobu", 5, "APIwo"),
+            ("Rustde3kaiyobu", 2, "Rustde3kai"),
+            ("Rustde3ka", 2, "Rustde"),
+            ("APIwo10", 1, "APIwo1"),
+            ("APIwo10kai", 2, "APIwo10"),
+            ("APIwo10kai", 3, "APIwo1"),
+            ("kyouhaAPIwo3kaiyobu", 3, "kyouhaAPIwo3ka"),
+        ] {
+            let (mut c, _) = acronym_composer(live);
+            type_cased_digits(&mut c, keys);
+            for _ in 0..back {
+                assert!(c.backspace());
+            }
+            let (mut d, _) = acronym_composer(live);
+            type_cased_digits(&mut d, kept);
+            assert_eq!(c.preedit(), d.preedit(), "{keys} -{back} live={live}");
+            assert_eq!(c.phase(), d.phase(), "{keys} -{back} live={live}");
+            assert_eq!(c.commit_preview(), d.commit_preview(), "{keys} -{back} live={live}");
+            // 消した続きを打ち直すと、まっすぐ打った結果と同じ。
+            type_cased_digits(&mut c, &keys[kept.len()..]);
+            let (mut e, _) = acronym_composer(live);
+            type_cased_digits(&mut e, keys);
+            assert_eq!(c.preedit(), e.preedit(), "{keys} -{back} retyped live={live}");
+            assert_eq!(c.commit_preview(), e.commit_preview(), "{keys} -{back} retyped live={live}");
+            assert_acronym_wysiwyg(&c);
+        }
+    }
+}
+
+/// `type_cased_digits` に、かなの続きの記号 (`.` `,` `:` `/` `-`) を足したもの。
+fn type_cased_symbols(c: &mut AcronymComposer, keys: &str) {
+    for ch in keys.chars() {
+        if matches!(ch, '.' | ',' | ':' | '/' | '-') {
+            c.flush_romaji();
+            c.type_text(&ch.to_string());
+        } else {
+            type_cased_digits(c, &ch.to_string());
+        }
+    }
+}
+
+#[test]
+fn 数字と数字のあいだの記号は_打ったままの半角に戻り_かなだけの組成でも頭のあとでも同じ() {
+    for (keys, shown) in [
+        ("kyouha3.5", "きょうは3.5"),
+        ("APIwo3.5", "APIを3.5"),
+        ("kyouha1,000", "きょうは1,000"),
+        ("APIwo1,000", "APIを1,000"),
+        ("kyouha3:00", "きょうは3:00"),
+        ("APIwo3:00", "APIを3:00"),
+        ("kyouha3.5.2", "きょうは3.5.2"),
+        // 数字が続かない記号は和文のまま。
+        ("kyouha3.", "きょうは3。"),
+        ("APIwo3.", "APIを3。"),
+        ("kyouha3.sore", "きょうは3。それ"),
+        ("kyouha3/4", "きょうは3/4"),
+        ("APIwo3-4", "APIを3-4"),
+        ("kyouha1-3", "きょうは1-3"),
+        ("kyouha3-ban", "きょうは3ーばん"),
+        ("kyouha.5", "きょうは。5"),
+    ] {
+        for live in [false, true] {
+            let (mut c, _) = acronym_composer(live);
+            type_cased_symbols(&mut c, keys);
+            if !live {
+                assert_eq!(c.preedit(), shown, "{keys}");
+            }
+            assert_acronym_wysiwyg(&c);
+        }
+    }
+}
+
+#[test]
+fn 半角に戻した記号の数字を消すと_打ち直したときと同じ和文に戻る() {
+    for (keys, back, kept) in [("kyouha3.5", 1, "kyouha3."), ("APIwo3.5", 1, "APIwo3."), ("APIwo3:00", 2, "APIwo3:"), ("APIwo1,000", 3, "APIwo1,"), ("APIwo1-3", 1, "APIwo1-"), ("kyouha3/4", 1, "kyouha3/")] {
+        let (mut c, _) = acronym_composer(false);
+        type_cased_symbols(&mut c, keys);
+        for _ in 0..back {
+            assert!(c.backspace());
+        }
+        let (mut d, _) = acronym_composer(false);
+        type_cased_symbols(&mut d, kept);
+        assert_eq!(c.preedit(), d.preedit(), "{keys} -{back}");
+        type_cased_symbols(&mut c, &keys[kept.len()..]);
+        let (mut e, _) = acronym_composer(false);
+        type_cased_symbols(&mut e, keys);
+        assert_eq!(c.preedit(), e.preedit(), "{keys} retyped");
     }
 }
 
@@ -3752,6 +3887,37 @@ fn 数字のあとの単位のような英字が変換できなくても_日本�
         assert_eq!(c.preedit(), shown, "{keys}");
         assert_eq!(c.commit_preview(), shown, "{keys}: Enter は下線と同じ文字列を確定する");
     }
+}
+
+/// 数字を確定した直後の組成 (Session は数字を確定してから組成を始める) に、記号と数字を打つ。記号はローマ字の続きではなく和文の記号として入る。
+fn typed_symbols_after_digits(keys: &str) -> Composer<MockEngine, FakeLexicon> {
+    let (mut c, log) = composer();
+    *log.digits_precede.borrow_mut() = true;
+    for ch in keys.chars() {
+        c.flush_romaji();
+        if ch.is_ascii_digit() || matches!(ch, '.' | ',' | ':' | '/' | '-') {
+            c.type_text(&ch.to_string());
+        } else {
+            c.type_romaji(&ch.to_string());
+        }
+    }
+    c
+}
+
+#[test]
+fn 確定した数字のあとの記号に数字が続くと_記号は打ったままの半角に戻る() {
+    for (keys, shown) in [("/1", "/1"), ("-1", "-1"), ("-1-2", "-1-2"), ("/1/2", "/1/2"), ("-", "ー"), ("/", "・")] {
+        let c = typed_symbols_after_digits(keys);
+        assert_eq!(c.preedit(), shown, "{keys}");
+        assert_eq!(c.commit_preview(), shown, "{keys}");
+    }
+}
+
+#[test]
+fn 確定した数字のあとの記号の数字を消すと_打ち直したときと同じ和文に戻る() {
+    let mut c = typed_symbols_after_digits("-1");
+    assert!(c.backspace());
+    assert_eq!(c.preedit(), "ー");
 }
 
 #[test]
