@@ -206,6 +206,24 @@ A dev-word head also splits before a dictionary noun (`devkankyou` -> dev環境,
 - If a later fold cannot be redone while an earlier one remains, `unfold_acronym` rebuilds candidates from the kept part plus the run; Backspace strips the char (`resync_after_backspace`).
 - Punctuation makes it `Typing::Kana`; Backspace treats it as English (`has_folded_acronym`) and refolds to `Mixed`.
 
+## Live counter after digits
+
+An exception to the live minimum of 2026-10-28 (a reading of 2 kana or fewer stays hiragana): directly after committed ASCII digits, a reading that starts the composition converts when it is 2 syllables and the first candidate the engine returns is [the digit word, one counter word]. `5hunn` -> 5分, `3niti` -> 3日, `1987nenn` -> 1987年, also with punctuation after (`3niti.` -> 3日。, `5hunn,` -> 5分、).
+
+- `Composer::counter_after_digits` (in `live_converts_from_start`) asks `CandidateEngine::counter_follows_digits(revision)`. The engine answers from the candidate it actually returned first (after judge, `promote_derived` and pruning), not from a pre-judge candidate: `counter_texts` collects, before `strip_digit_prefix` removes the digit word, the shown text of the whole-reading candidates made of the digit-only word and one word with `elem::CID_COUNTER` as lcid and rcid (a word with a particle on its right such as 時に is not one), ignoring trailing punctuation (`words_before_punct`); `convert_from` stores the revision when the first entry is one of them (kkc.md, Digits before the reading).
+- Why this test: any 2-kana noun is one word (the one-word test changed about 5,000 of 16,140 enumerated lines), and the digit word is the numeral for nouns too (`10ばに` = 10馬に, `3あお` = 3青), so `CID_NUMBER` on the digit word says nothing. The class of the word after the digits does.
+- Syllables, not kana: a small ゃゅょ / ぁぃぅぇぉ goes with the kana before it (`Composer::syllable_count`), so a single 拗音 (`3syu`) is one unit and `3syuukann` does not flicker through 3種. One syllable (か や は つ) never converts: it cannot be told from a particle or list marker. A reading must start with a kana; `put_hiragana_first`, `converts_before`, the kana-then-literal path, the pin check and any tail after a head keep the plain rule. Underline, `display`, `commit_tail` and Enter use the one test.
+- A first candidate that is not an engine candidate (symbol / emoji slot) never converts; loanword units are engine candidates (`3kiro` -> 3キロ, `3doru` -> 3ドル).
+- Enumeration 2026-12-07 (every 2-syllable pair of the romaji table + 51 single 拗音/外来音, numbers 3 / 10 / 2026 = 16140 inputs, live + Enter, clean main vs this branch). Changed lines judge off / on: 426 / 401 (counters 80 / 84, other kanji 248 / 234, katakana 95 / 80, kana 0 / 1, letters 3 / 2); with `.` appended 439 / 412. No digit changed. The "other kanji" are dictionary words of the counter class (字 便 文 段 版 本 組 箱 鉢 針 皿 玉 枠 室 節 層 棟 家 山 夜 例 席 ...), units (ドル ミリ トン ポンド ペソ メガ ギガ ...) and a few oddities (つべ, mev, 号機). 家 山 夜 are in that class (3家 3山 3夜).
+- Limits:
+  - Sound-changed counters stay hiragana in live, judge on or off: `Npunn` (分/プン is in class 560, a general class; 青 is in it too), `1piki` / `6piki` / `10piki`, `1pai` / `6pai` / `8pai`, `1penn`. Space gives 分 for `Npunn`. `3biki` is hiragana even on Space; `3bonn` is hiragana on Space without a judge (with the judge Space lists 本 first, but 本/ボン is class 1285, not the counter class, so live stays 3ぼん).
+  - `Nyaku` -> N役 without a judge for every number; with the judge N役 for N = 10, 11, 12, 20, 25, 100, 2026 (also `2yaku.`) and hiragana for 0-9 (Space's first is 訳, not a counter). Never N約. `Ntubu` -> N粒 is a counter by the dictionary. `3tume` / `3tumo` / `3tuno` are not counters and stay hiragana (Space gives the engine order, with the dictionary words `Nつ…` for 1-9). `3zini` stays 3じに with the judge (時に has a particle on its right).
+  - Odd outputs a user may hit at the end of a sentence (dictionary counter-class words): with the judge `Nnann` / `Nnann?` -> N男 / N男？, `Nnai` -> N内, `10toru` -> 10トル, `2026koto` -> 2026言, `10hei` -> 10坪, `Npuri` -> N振り; without a judge `10nano` -> 10ナノ, `3eko` -> 3会古, `3kazi` -> 3ヵ寺.
+  - A typo-corrected counter converts too (`counter_texts` does not exclude corrected full candidates): 3ばめ -> 3番目, 10ごき -> 10号機, 10のと -> 10ノット; it equals Space's first candidate.
+  - Typing a letter or digit right after a converted counter shows the kana again until the next conversion (`<live>3niti` 3日 -> `5` -> 3にち5 -> `hunn` -> 3日5分; `A` -> 3にちA); the committed text is right.
+  - Backspace after a converted 2-syllable counter removes the whole 日 (`<live>3niti<bs>` leaves 3).
+  - Digits typed inside the composition (`a10zi` stays あ10じ) and non-kana starts (`3D`, `5km`) are untouched.
+
 ## Digit keys in the panel
 
 - Digits pick 1-9 only while the panel cannot have scrolled (`Composer::digits_pick`); from #10 they are swallowed until the cursor is on #1.

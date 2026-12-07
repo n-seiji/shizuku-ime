@@ -282,18 +282,20 @@ pub struct RustEngine {
     english_app: bool,
     /// 直近の変換の revision と、返した候補ごとの `Candidate.data`。`words` が読む。
     last: Option<(u64, Vec<Vec<Rc<elem::Elem>>>)>,
+    /// 直近の変換が数字経路で、返した第 1 候補が数字 + 助数詞 1 語だけのとき、その revision。`counter_follows_digits` が読む。
+    counter_revision: Option<u64>,
     /// 文脈の最後の語の右の連接 ID。変換の左端に置く。メモリ上だけで、ログにも書かない。
     tail: Option<elem::Rcid>,
 }
 
 impl RustEngine {
     pub fn new() -> Self {
-        Self { core: shared_core(), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, tail: None }
+        Self { core: shared_core(), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, tail: None }
     }
 
     #[cfg(test)]
     pub fn with_core(core: Rc<KkcCore>) -> Self {
-        Self { core: Some(core), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, tail: None }
+        Self { core: Some(core), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, tail: None }
     }
 
     /// 審判を差し替える (テスト用。実際の並べ替え経路を fake で通す)。
@@ -485,6 +487,17 @@ fn strip_one(mut c: result::Cand, digits: &str) -> Option<(result::Cand, bool)> 
     Some((c, fused))
 }
 
+/// 数字を頭に付けた変換のうち、数字だけの語と助数詞 (`elem::CID_COUNTER`、右の品詞も助数詞: 助詞が付いた 時に は除く) 1 語だけで読み全体を置く全文候補 (3 + 日、3 + 日 + 。) の、数字を外した表記。
+/// 助数詞のあとに語が続く候補 (10 + 部 + ば) は数え方ではない。数字の語が数 (`CID_NUMBER`) かは決め手にならない: 数字は名詞に続いても数になる (10 + ばに = 10馬に)。
+fn counter_texts(converted: &Converted, digits: &str) -> HashSet<String> {
+    let is_counter = |c: &result::Cand| match c.data.as_slice() {
+        [digit, rest @ ..] => digit.word == digits && digit.ruby == digits && matches!(words_before_punct(rest), [word] if word.lcid == elem::CID_COUNTER && word.rcid == elem::CID_COUNTER),
+        [] => false,
+    };
+    let shown = |c: &result::Cand| c.text.strip_prefix(digits).map(|text| text.replace('\u{1F}', ""));
+    converted.main.iter().filter(|c| c.source == result::Source::Full && is_counter(c)).filter_map(shown).collect()
+}
+
 const TRAILING_PUNCT: &str = "。、？！」』";
 
 fn body_before_punct(reading: &str) -> Option<&str> {
@@ -534,6 +547,7 @@ impl RustEngine {
     fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<elem::Rcid>) -> Vec<String> {
         let entries = self.convert_entries(hiragana, tail);
         let entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana));
+        self.counter_revision = entries.first().is_some_and(|e| e.counter).then_some(revision);
         let texts: Vec<String> = entries.iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect();
         self.last = Some((revision, entries.into_iter().map(|e| e.cand.data).collect()));
         texts
@@ -554,10 +568,13 @@ impl RustEngine {
         let left = tail.filter(|_| digits.is_empty());
         let mut converted = None;
         let mut has_digit_start_word = false;
+        let mut counters = HashSet::new();
         if !digits.is_empty() && hiragana.chars().next().is_some_and(variants::is_kana) {
             // 直前に確定した数字 (同じ行) は読みの前に付けて変換し、候補から外す (11がつは -> 11月は)。
             let prefixed = format!("{digits}{hiragana}");
             let c = core.convert_all_open_tail(&prefixed, open_from.map(|n| n + digits.chars().count()), None);
+            // 数字を取り除く前に、数字 + 助数詞 1 語の候補を控える (3 + 日)。3朝・3犬・3前 は助数詞でない。
+            counters = counter_texts(&c, digits);
             let (c, fused) = strip_digit_prefix(c, digits);
             has_digit_start_word = fused;
             converted = Some(c).filter(|c| !c.main.is_empty());
@@ -617,7 +634,14 @@ impl RustEngine {
             totals[i] = Some(total);
         }
         let mut top: Vec<Option<result::Cand>> = top.into_iter().map(Some).collect();
-        order.into_iter().filter_map(|i| Some(Entry { cand: top[i].take()?, judge_total: totals[i] })).collect()
+        order
+            .into_iter()
+            .filter_map(|i| {
+                let cand = top[i].take()?;
+                let counter = counters.contains(&cand.text.replace('\u{1F}', ""));
+                Some(Entry { cand, judge_total: totals[i], counter })
+            })
+            .collect()
     }
 }
 
@@ -626,6 +650,8 @@ impl RustEngine {
 struct Entry {
     cand: result::Cand,
     judge_total: Option<f64>,
+    /// 数字経路の、数字 + 助数詞 1 語だけの候補か (`counter_texts`)。
+    counter: bool,
 }
 
 /// 候補が読みそのまま (ひらがな、カタカナ) か。
@@ -720,6 +746,7 @@ impl CandidateEngine for RustEngine {
 
     fn cancel(&mut self) {
         self.last = None;
+        self.counter_revision = None;
     }
 
     fn set_context(&mut self, context: &str, tail: Option<elem::Rcid>, english_app: bool) {
@@ -727,6 +754,10 @@ impl CandidateEngine for RustEngine {
         self.context.push_str(context);
         self.tail = tail;
         self.english_app = english_app;
+    }
+
+    fn counter_follows_digits(&self, revision: u64) -> bool {
+        self.counter_revision == Some(revision)
     }
 
     fn has_reading(&self, hiragana: &str) -> bool {
@@ -836,6 +867,32 @@ mod tests {
         assert!(!c.contains(&"つ".to_string()), "{c:?}");
         let c = with_ctx("0", "じ").1;
         assert!(index_of(&c, "時") < index_of(&c, "ジ"), "{c:?}");
+    }
+
+    /// IME と同じ設定の engine で `reading` を変換し、返した第 1 候補が数字 + 助数詞かを聞く。
+    fn counter_first(context: &str, reading: &str, judge: Judge) -> bool {
+        let mut e = RustEngine::with_core(Rc::new(KkcCore::open_with_config(crate::config::get()).unwrap())).with_judge(judge);
+        e.set_context(context, None, false);
+        e.convert(1, reading);
+        e.counter_follows_digits(1)
+    }
+
+    #[test]
+    fn the_engine_says_when_it_shows_a_counter_after_the_digits() {
+        // 数字 + 助数詞 (3 + にち = 日) は true、名詞 (3 + あさ、10 + ばに = 10馬に) と数字が直前にないときは false。後ろの句読点は数えない。
+        for (context, reading) in [("3", "にち"), ("10", "ねん"), ("5", "ふん"), ("3", "いえ"), ("3", "にち。"), ("5", "ふん、")] {
+            assert!(counter_first(context, reading, no_judge), "{context}{reading}");
+        }
+        for (context, reading) in [("3", "あさ"), ("3", "いぬ"), ("10", "ばに"), ("", "にち"), ("3", "かも")] {
+            assert!(!counter_first(context, reading, no_judge), "{context}{reading}");
+        }
+        // 判断するのは、並べ替えのあとに返す第 1 候補。審判が助数詞でない候補を先頭にしたときは false。
+        assert!(!counter_first("3", "にち", reverse_judge));
+        // revision が違えば false。
+        let mut e = RustEngine::with_core(Rc::new(KkcCore::open_with_config(crate::config::get()).unwrap())).with_judge(no_judge);
+        e.set_context("3", None, false);
+        e.convert(1, "にち");
+        assert!(!e.counter_follows_digits(2));
     }
 
     #[test]
@@ -2054,7 +2111,7 @@ mod tests {
     fn entry(words: &[(&str, &str)], value: f32, source: result::Source, judge_total: Option<f64>) -> Entry {
         let text: String = words.iter().map(|w| w.0).collect();
         let data = words.iter().map(|w| word(w.0, w.1)).collect();
-        Entry { cand: result::Cand::new(text, value, data, source), judge_total }
+        Entry { cand: result::Cand::new(text, value, data, source), judge_total, counter: false }
     }
 
     fn texts(entries: &[Entry]) -> Vec<&str> {

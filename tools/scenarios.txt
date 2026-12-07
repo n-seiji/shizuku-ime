@@ -1453,3 +1453,20 @@ hogehoge2bar<space><enter>	ほげほげ2ばr
 3tu<space><enter>	3つ
 3tuno<space><enter>	3つの
 3tunoriyuu<space><enter>	3つの理由
+# live: 直前に確定した数字のすぐあとで、ちょうど 2 音節の読みは、エンジンが数字 + 助数詞 1 語を第 1 候補にしたとき (日・円・分・年) だけ、2 かな以下はひらがなのままという最小の例外として変換する。句読点が続いても同じ。名詞・語尾・助詞・1 音節 (あさ・かも・に・か) はひらがなのまま。
+# 10じ の 時 は審判があるときの第 1 候補 (審判なしの engine の順は 次) なので、ここには入れない。数字の直後でも、略語の頭のあとのかなには効かない。
+<live>3niti<enter>	3日
+<live>3niti.<enter>	3日。
+<live>5hunn,<enter>	5分、
+<live>2000enn<enter>	2000円
+<live>5hunn<enter>	5分
+<live>1987nenn<enter>	1987年
+<live>3kamo<enter>	3かも
+<live>10kana<enter>	10かな
+<live>3asa<enter>	3あさ
+<live>3syu<enter>	3しゅ
+<live>3ni<enter>	3に
+<live>3ka<enter>	3か
+<live>10GBha<enter>	10GBは
+<live>3tuno<enter>	3つの
+<live>3tunoriyuu<enter>	3つの理由

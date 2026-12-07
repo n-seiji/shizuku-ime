@@ -364,6 +364,8 @@ struct WordsEngine {
     after_head: Rc<RefCell<Vec<String>>>,
     /// `convert_after_english_head` に渡された読み (`after_head` にも `converted` にも入る)。
     english_head: Rc<RefCell<Vec<String>>>,
+    /// `counter_follows_digits` の答え (数字の後ろに助数詞を読んだものとして答える)。
+    digits_with_counter: bool,
 }
 
 fn pairs(words: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -414,6 +416,9 @@ impl CandidateEngine for WordsEngine {
         let (r, table) = self.last.as_ref()?;
         (self.has_words && *r == revision).then(|| table.get(index).cloned()).flatten()
     }
+    fn counter_follows_digits(&self, _revision: u64) -> bool {
+        self.digits_with_counter
+    }
     fn has_kanji_reading(&self, katakana: &str, kanji: char) -> bool {
         matches!((katakana, kanji), ("シャ", '社') | ("セイ", '生') | ("ケン", '件'))
     }
@@ -463,6 +468,27 @@ fn pinned_sensei() -> WordsComposer {
 
 fn assert_wysiwyg(c: &WordsComposer) {
     assert_eq!(c.preedit(), c.commit_preview());
+}
+
+#[test]
+fn 数字の直後の2音節はエンジンが数字の後ろに助数詞を読んだときだけliveで変換する() {
+    let shown = |digits_with_counter: bool, units: &[(&str, &str)]| {
+        let mut c = words_composer();
+        c.engine_mut().digits_with_counter = digits_with_counter;
+        type_units(&mut c, units);
+        assert_wysiwyg(&c);
+        c.display().into_owned()
+    };
+    let niti = [("ni", "に"), ("ti", "ち")];
+    // 数字の後ろに助数詞を読んだときは変換する。名詞 (3 + あさ) や、数字が直前にないときは、ほかの 2 かなと同じにひらがなのまま。
+    assert_eq!(shown(true, &niti), "変にち");
+    assert_eq!(shown(false, &niti), "にち");
+    // 1 音節は、数と読んでも変換しない。
+    assert_eq!(shown(true, &[("ka", "か")]), "か");
+    // 拗音・外来音 (しゅ) は 1 音節で、2 かなと数えない (語の途中で 3種 に変えない)。
+    assert_eq!(shown(true, &[("syu", "しゅ")]), "しゅ");
+    // 3 かなは今までどおり。
+    assert_eq!(shown(false, &[("ni", "に"), ("ti", "ち"), ("ka", "か")]), "変にちか");
 }
 
 #[test]
