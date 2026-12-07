@@ -22,6 +22,8 @@ struct Log {
     symbols: Rc<RefCell<Vec<(String, Vec<String>)>>>,
     /// `prefers_text` に渡された (text, over)。
     asked: Rc<RefCell<Vec<(String, String)>>>,
+    /// `digits_precede` の答え (直前に確定した文字列の末尾が数字)。
+    digits_precede: Rc<RefCell<bool>>,
 }
 
 struct MockEngine {
@@ -64,6 +66,9 @@ impl CandidateEngine for MockEngine {
     fn prefers_text(&mut self, text: &str, over: &str) -> bool {
         self.log.asked.borrow_mut().push((text.to_string(), over.to_string()));
         *self.log.prefers.borrow()
+    }
+    fn digits_precede(&self) -> bool {
+        *self.log.digits_precede.borrow()
     }
 }
 
@@ -3757,6 +3762,81 @@ fn 数字のあとの英字が変換できなくても_打鍵の途中のどこ�
             assert_eq!(c.preedit(), c.commit_preview(), "{}", &keys[..end]);
         }
     }
+}
+
+/// 数字を確定した直後 (engine の文脈の末尾が数字) の組成に、小文字を打つ。数字は組成に入らない (Session は数字を確定してから組成を始める)。
+fn typed_after_digits(keys: &str) -> Composer<MockEngine, FakeLexicon> {
+    let (mut c, log) = composer();
+    *log.digits_precede.borrow_mut() = true;
+    for ch in keys.chars() {
+        c.type_romaji(&ch.to_string());
+    }
+    c
+}
+
+#[test]
+fn 数字の直後でも_単位のあとがきれいなかなでない打鍵と_表にない子音は英語のまま() {
+    // 単位のあとに子音が残る (msec の c、cmkit の t) 間と、外来語の切れ端になる続き (file の ふぃぇ、line の ぃ) は英字のまま。表示と確定は同じ。
+    // 表にない先頭の子音 (5g + 回線) は、かなが続いても単位にしない。
+    for keys in ["msec", "mbit", "kbyte", "cmkit", "mbfile", "pxline", "gkaisenn"] {
+        let c = typed_after_digits(keys);
+        assert_eq!(c.preedit(), keys, "{keys}");
+        assert_eq!(c.commit_preview(), keys, "{keys}");
+    }
+}
+
+#[test]
+fn 数字の直後の単位はそこでローマ字を終え_続く英字を新しいローマ字として読む() {
+    for unit in romaji_converter::UNITS {
+        // oru: 英語分割が単位の途中で切る (rp + もる) ものも含む。
+        for (tail, kana) in [("aru", "ある"), ("oru", "おる"), ("ni", "に"), ("kitta", "きった")] {
+            let keys = format!("{unit}{tail}");
+            let c = typed_after_digits(&keys);
+            assert_eq!(c.preedit(), format!("{unit}{kana}"), "{keys}");
+            assert_eq!(c.commit_preview(), c.preedit(), "{keys}");
+        }
+    }
+    // 数字がなければ、ただの英字のまま。
+    let (mut c, _) = composer();
+    for ch in "cmaru".chars() {
+        c.type_romaji(&ch.to_string());
+    }
+    assert_eq!(c.commit_preview(), "cmaru");
+}
+
+#[test]
+fn 数字の直後の数え方や月はそのままかなに読み_単位の表と取り違えない() {
+    for (keys, kana) in [("mai", "まい"), ("gatu", "がつ"), ("kai", "かい"), ("mann", "まん"), ("kiro", "きろ")] {
+        let c = typed_after_digits(keys);
+        assert_eq!(c.commit_preview(), kana, "{keys}");
+    }
+}
+
+#[test]
+fn 数字の直後の単位は長い単位の途中でも打ち進められ_backspaceで1文字ずつ戻る() {
+    // kb のあとに ps を打って kbps になれる (続きがかなにならない間は単位で切らない)。
+    let c = typed_after_digits("kbps");
+    assert_eq!(c.commit_preview(), "kbps");
+    let mut c = typed_after_digits("cmaru");
+    assert_eq!(c.preedit(), "cmある");
+    // Session と同じに、未確定のローマ字があればそれを先に消す。
+    for expected in ["cmあ", "cm", "c"] {
+        if c.has_romaji() {
+            c.backspace_romaji();
+        } else {
+            assert!(c.backspace());
+        }
+        assert_eq!(c.preedit(), expected);
+        assert_eq!(c.commit_preview(), expected);
+    }
+    // 戻した単位の続きは、単位の末尾の子音と組にならない (cm + aru は c + まる にならない)。
+    let mut c = typed_after_digits("cmaru");
+    c.backspace();
+    c.backspace();
+    for ch in "aru".chars() {
+        c.type_romaji(&ch.to_string());
+    }
+    assert_eq!(c.preedit(), "cmある");
 }
 
 #[test]

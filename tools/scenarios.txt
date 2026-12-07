@@ -1307,6 +1307,39 @@ kyou5kmhasitta.<enter>	きょう5kmはしった。
 a11y<space><enter>	a11y \n
 kyouha60fps<enter>	きょうは60fps
 <live>kyouhakm<enter>	kyouhakm
+# 数字の直後に打つ単位 (小文字) は、そこでローマ字を終える (表は romaji_converter::UNITS): 10cmaru は cm + ある。続きが日本語なら単位の英字は日本語の組成のまま (10cmkitta)。
+<live>10cmkitta<enter>	10cm切った
+<live>10cmaru<enter>	10cmある
+<live>3kgaru<enter>	3kgある
+<live>kyouha3kgaru<enter>	今日は3kgある
+<live>haba10pxni<enter>	幅10pxに
+<live>10mmaru<enter>	10mmある
+<live>30mshodo<enter>	30msほど
+<live>10cmkitta.<enter>	10cm切った。
+<live>10cmkitta<space><enter>	10cm切った
+10cmaru<space><enter>	10cmある
+# 英語分割は単位の途中で切らない (rp + もる)。
+<live>10rpmoru<enter>	10rpmおる
+<live>10ppmoru<enter>	10ppmおる
+# Backspace で戻した単位は、続きの母音と組にならない (cm + aru)。
+<live>10cmaru<bs><bs>aru<enter>	10cmある
+<live>10cmk<bs>aru<enter>	10cmある
+<live>kyouha3kgk<bs>aru<enter>	今日は3kgある
+# 単位の表にない先頭の子音 (単位 1 文字や英単語) は、かなが続いても今までどおり英語。かなが続かない・あとにも子音が残る・続きが外来語の切れ端になる (file の ふぃぇ)・数え方も今までどおり。
+<live>5gkaisenn<enter>	5gkaisenn
+<live>3stage<enter>	3stage
+<live>3dmodel<enter>	3dmodel
+<live>5msec<enter>	5msec
+<live>3mbit<enter>	3mbit
+<live>3kbyte<enter>	3kbyte
+<live>5mbfile<enter>	5mbfile
+<live>1pxline<enter>	1pxline
+<live>10cm<enter>	10cm
+<live>10kbps<enter>	10kbps
+<live>3mai<enter>	3枚
+<live>3gatu<enter>	3月
+<live>10kai<enter>	10回
+<live>3mann<enter>	3まん
 kyouhakm<enter>	kyouhakm
 
 # 略語のあとの - は長音 ー として読み、続きが辞書の名詞 (ユーザー, サーバー, パラメータ。見出しが 3 かな以上) になるときだけ分ける。live は読みが 2 かな以下 (長音は数えない) ならひらがなのまま (Space で変換)。先頭の -、英語のハイフン語、範囲 (2-5) は今までどおり。

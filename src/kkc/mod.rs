@@ -760,6 +760,10 @@ impl CandidateEngine for RustEngine {
         self.counter_revision == Some(revision)
     }
 
+    fn digits_precede(&self) -> bool {
+        !crate::context::trailing_digits(&self.context).is_empty()
+    }
+
     fn has_reading(&self, hiragana: &str) -> bool {
         self.core.as_ref().is_some_and(|core| core.has_reading(hiragana))
     }
