@@ -288,6 +288,10 @@ An exception to the live minimum of 2026-10-28 (a reading of 2 kana or fewer sta
   - Backspace after a converted 2-syllable counter removes the whole 日 (`<live>3niti<bs>` leaves 3).
   - Digits typed inside the composition (`a10zi` stays あ10じ) and non-kana starts (`3D`, `5km`) are untouched.
 
+## Clause swaps after Space
+
+`begin_conversion` builds the list as before (engine, kana fallback, raw, loanwords, emoji, symbols), then appends `CandidateEngine::swapped_candidates(generation, shown)` (see kkc.md, Clause swap): sentences that differ from the engine's first candidate in one clause. They are `Source::Engine(EngineRank(index))` with an index past `convert`'s candidates, so `words` / `committed_tail` serve them. Appended last, no earlier candidate (not even the raw letters) changes place. Only for a list from the reading (Composing / Reverted, no kept list); live typing never asks.
+
 ## Digit keys in the panel
 
 - Digits pick 1-9 only while the panel cannot have scrolled (`Composer::digits_pick`); from #10 they are swallowed until the cursor is on #1.
