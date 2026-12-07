@@ -1449,3 +1449,7 @@ devsa-ba-hogehogeks.<enter>	devsa-ばーほげほげks。
 # 受け入れている挙動を固定する (変更ではない): かなが 4 単位以上続いたあとの括弧の中の英字は、子音がかなのまま残る。
 kyouhaiitenki(dev)<enter>	きょうはいいてんき（でv）
 hogehoge2bar<space><enter>	ほげほげ2ばr
+# 辞書に 3つ / 3つの のように数字から始まる語があるときは、その語から数字を除いた つ / つの を、数字と語を分けた ツ より先に出す (Space の候補)。
+3tu<space><enter>	3つ
+3tuno<space><enter>	3つの
+3tunoriyuu<space><enter>	3つの理由
