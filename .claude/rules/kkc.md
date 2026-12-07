@@ -45,6 +45,32 @@ paths:
 - `promote_derived` lifts the first verb form (new or full: 見なそう) above the judge when the top is not one; several: judge order (no judge: ない order). Only full slots move, so `EngineRank` indices hold.
 - `Composer::claim_slot`: an emoji or loanword takes its slot, removing a later engine copy (`EngineRank` lives on each candidate, so engine indices do not shift). Tail: engine order, unjudged; `last` matches, so `words` works.
 
+## Clause swap (IME only)
+
+`src/kkc/swap.rs`, built when the candidate list opens (Space), not per key: a sentence whose one clause is wrong and whose right combination is not among the listed whole sentences got no list entry (the user retyped). The best candidate's clause is replaced by the same-range clause of another whole sentence.
+
+- Live typing does nothing extra. `convert_from` only keeps `RustEngine.swap` (`swap::Base`: the first returned candidate, the lattice's whole-sentence paths `Converted::pool` (moved, not copied; parity output unchanged, `compare.rs` ignores the field), the start id). The digit path keeps none.
+- `CandidateEngine::swapped_candidates(revision, shown)`, called by `Composer::begin_conversion` (only for a list from the reading itself: Composing / Reverted, not a kept list), builds, judges and returns `(index, text)`. It appends each swap's elements to `last`, so the index continues after `convert`'s candidates and `words` / `committed_tail` work for a picked swap (`Source::Engine(EngineRank(index))`). Called again for the same revision, it returns the same candidates. It returns nothing unless `shown` contains the first candidate verbatim (head + engine text, arrow replacement, ...), the revision is the last one, and the judge answers.
+- Base T: the first candidate `convert` returned (judge-first: judged and promoted). Clauses: `elem::is_clause(prev.rcid, node.lcid)` on `Cand.data`, range in kana from `ruby_len`. For each other pool path and each of its clauses with the same range and different text as a clause of T: T with it replaced. One swap only.
+- General conditions: a clause counts only if it holds kana or kanji (a symbol / punctuation / ASCII / digit clause is neither counted for "at least two clauses" nor swapped nor a replacement: `kyou@` adds nothing); duplicates by `swap::key` = NFKC (３回 = 3回, so 今日は３回呼ぶ is not new); no typo-corrected path; `SWAP_MAX` (4) best engine values go to the judge.
+- Value: `T.value + path_value(new) - path_value(T)` (`result::path_value`: element values + connection costs from the start id + clause mm costs = the lattice's `Cand.value`, test `a_swapped_value_is_the_lattice_value_of_the_same_path`).
+- Judge: T and the swaps in one call, only to order the swaps (highest total first). No judge: no swaps. Cost: one call on Space (26 of 30 sentences; median 1.5 ms, max 7.2), none while typing. No threshold on the total: a gap of 12 against T left 4 better typist sentences of 10 and still let 5 unnatural entries of 6 through (see Measured).
+- The composer appends them after everything else in the list (engine, kana fallback, raw, loanwords, emoji, symbols), so the old list is a prefix of the new one (test `clause_swaps_are_appended_after_the_whole_list_and_move_nothing`, composer-level; 300 lists, judge on and off: 0 violations). Digit picks and Space counts of old candidates do not change.
+- The judge ms the simulator prints accumulates until read (`judge::take_last_ms`).
+
+Measured (dev corpus, 922 sentences, judge on; old = main at fe924d3; typist = `fix__typist-partial-pick`, old 3979):
+- Dogfood whole-sentence clauses (1675): retype 177 -> 166, rank 272 -> 283, match 1202 -> 1202, score 9747 -> 9398.
+- Typist dev extra keys 3979 -> 3839 (-140, CI of the score difference [-0.0040, -0.0007]); better 10, worse 0, same 912.
+- Variants tried (typist extra keys; better sentences; worse 0 in all): a judge gap of 12 against T: 3944 (4); gap 20: 3900 (8); gap 30: 3839 (10), the same as no gap. `SWAP_MAX` 8 with gap 12: 3887 (7). The first version (swaps built per key, `SWAP_MAX` 8, `prune_implausible` gaps): 3856 (9).
+- Candidate list (300 readings + Space: 180 scenario words, 120 typed everyday sentences): swaps in 86 lists, 305 entries (1.02 per list); the old list is a prefix of the new one in all 300, judge on and off (off: no swaps). By hand on the gap-20 sample (53 entries) about a fifth were natural alternatives (御 / ご, 言う / いう notation); the rest read wrong.
+- Live typing (60 sentences, 1368 judged keys, two rounds): judged-key median 8.2 / 8.1-8.2 ms (old / new), p95 9.8 / 9.8. The first version (per key) was median 10.1-10.9, p95 17-18 on 200 sentences.
+- Checks: the six `mise` checks without a judge, and `scenarios`, `characterization`, `learning_scenarios` with the judge, are unchanged.
+
+**Known limits**
+- Most swaps are not natural sentences (about four in five). Neither the engine value nor the judge total separates them from a real alternative, so they are bounded only by `SWAP_MAX` and by sitting after everything else. They skip `prune_implausible` and `MAX_SHOWN`: a list can be 4 entries longer than before.
+- One swap, same-range clauses only; 166 of 1675 clauses stay retype.
+- A swap sits at the end of the list: reached by Space presses (rank 10 and later) or the arrows.
+
 ## Pruning implausible composites
 
 `prune_implausible` drops composites (2+ words, a trailing `。、？！」』` run not counted: `words_before_punct`) far behind the best Full.
