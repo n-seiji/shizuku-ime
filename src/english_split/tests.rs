@@ -1,5 +1,17 @@
 use super::*;
 
+fn split(
+    raw: &str,
+    finished: bool,
+    knows: impl Fn(&str) -> bool,
+    is_dictionary_word: impl Fn(&str) -> bool,
+    is_word_prefix: impl Fn(&str) -> bool,
+    is_japanese_reading: impl Fn(&str) -> bool,
+    is_dev_word: impl Fn(&str) -> bool,
+) -> Option<Split> {
+    split_by(raw, SplitMode { finished, known_head_only: false }, knows, is_dictionary_word, is_word_prefix, is_japanese_reading, is_dev_word)
+}
+
 fn shown(raw: &str) -> Option<String> {
     split(raw, false, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display())
 }
@@ -49,6 +61,119 @@ fn 打ちかけの子音があっても日本語は分けない() {
     assert_eq!(shown("saikinnhaz"), None);
     assert_eq!(shown("sakihodohanasitakenndesug"), None);
     assert_eq!(shown("kittok"), None);
+}
+
+#[test]
+fn かなが_4_単位以上続いたあとの子音で終わる語は辞書に無くても英単語の頭にしない() {
+    assert_eq!(shown("kyouhaiitenkidesuneksdesu"), None);
+    assert_eq!(shown("hogehogehoeksdesu"), None);
+    // 4 単位に満たなければ今までどおり分ける。
+    assert_eq!(shown("hogeksdesu").as_deref(), Some("hogeksです"));
+}
+
+const KNOWN: [&str; 14] = [
+    "maintain", "repository", "query", "generate", "rebase", "commit", "run", "data", "source", "read", "only", "auto", "complete", "git",
+];
+
+fn known_form(typed: &str) -> bool {
+    is_known_form(typed, |w| KNOWN.contains(&w))
+}
+
+#[test]
+fn 知られた語とその活用形と複合語は知られた形と見なす() {
+    for typed in [
+        "gits", "maintainers", "maintaining", "maintained", "maintainer", "repositories", "queries", "queried",
+        "generating", "generated", "rebasing", "rebaser",
+        "committed", "committing", "committer", "running",
+        "datasource", "readonly", "autocomplete", "datasources", "autocompleted",
+    ] {
+        assert!(known_form(typed), "{typed}");
+    }
+}
+
+#[test]
+fn 知られた語に見えない打鍵列は知られた形と見なさない() {
+    for typed in ["", "s", "hogehogehoeks", "kyouhaiitenkidesuneks", "gitx", "gitsx", "datax", "dataso", "queryies", "ing", "ies"] {
+        assert!(!known_form(typed), "{typed}");
+    }
+    // 複合語の部分は 4 文字以上 (git + read は 3 文字の git があるので対象外)。
+    assert!(!known_form("gitread"));
+}
+
+/// 問い合わせの回数と、問い合わせた語のいちばん長い長さを数える語の判定。
+struct Counting {
+    calls: std::cell::Cell<usize>,
+    longest: std::cell::Cell<usize>,
+}
+
+impl Counting {
+    fn new() -> Self {
+        Self { calls: std::cell::Cell::new(0), longest: std::cell::Cell::new(0) }
+    }
+    fn ask(&self, word: &str) -> bool {
+        self.calls.set(self.calls.get() + 1);
+        self.longest.set(self.longest.get().max(word.len()));
+        false
+    }
+}
+
+#[test]
+fn 知られた語の形の上限より長い打鍵列は_語の判定に問い合わせずに否定する() {
+    let too_long = "a".repeat(KNOWN_FORM_MAX_LEN + 1);
+    assert!(!is_known_form(&too_long, |_| panic!("語の判定に問い合わせてはいけない")));
+    // 上限ちょうどは問い合わせる (複合語の頭の部分を引く)。
+    let counting = Counting::new();
+    assert!(!is_known_form(&"a".repeat(KNOWN_FORM_MAX_LEN), |w| counting.ask(w)));
+    assert!(counting.calls.get() > 0);
+}
+
+#[test]
+fn 知られた語の形の上限は_最長の語2つの複合語に最長の語尾が付いた形まで通す() {
+    let (a, b) = ("a".repeat(WORD_MAX_LEN), "b".repeat(WORD_MAX_LEN));
+    let typed = format!("{a}{b}ers");
+    assert_eq!(typed.len(), KNOWN_FORM_MAX_LEN);
+    assert!(is_known_form(&typed, |w| w == a || w == b));
+    assert!(!is_known_form(&format!("{typed}s"), |w| w == a || w == b));
+}
+
+#[test]
+fn 知られた語の形の問い合わせは_打鍵列が長くなっても増えず_上限より長い語を引かない() {
+    let phrase = "kyouhaiitenkidesune";
+    let counted = |len: usize| {
+        let counting = Counting::new();
+        let typed: String = phrase.repeat(len / phrase.len() + 1).chars().take(len).collect();
+        assert!(!is_known_form_with_tail(&typed, |w| counting.ask(w)), "len {len}");
+        assert!(!is_known_form(&typed, |w| counting.ask(w)), "len {len}");
+        assert!(counting.longest.get() <= KNOWN_FORM_MAX_LEN, "len {len}: {}", counting.longest.get());
+        counting.calls.get()
+    };
+    let at_cap = counted(KNOWN_FORM_MAX_LEN + 2);
+    assert!(at_cap > 0);
+    for len in [200, 1000, 5000] {
+        assert_eq!(counted(len), at_cap, "len {len}");
+    }
+}
+
+#[test]
+fn 知られた語の形の上限は_表と開発用語の一覧と覚える語の最長以上() {
+    let table = crate::loanword::parse(include_str!("../../resources/loanwords.tsv"));
+    let longest_table = crate::loanword::words(&table).into_iter().map(str::len).max().unwrap_or(0);
+    let longest_dev = crate::loanword::parse_words(include_str!("../../resources/dev_words.txt")).iter().map(String::len).max().unwrap_or(0);
+    assert!(longest_table > 0 && longest_dev > 0, "データが読めていない");
+    assert!(longest_table.max(longest_dev) <= WORD_MAX_LEN, "table {longest_table} dev {longest_dev}");
+    assert!(crate::english_memory::is_memorable(&"a".repeat(WORD_MAX_LEN)));
+    assert!(!crate::english_memory::is_memorable(&"a".repeat(WORD_MAX_LEN + 1)));
+    assert_eq!(longest(&SUFFIXES), 3);
+}
+
+#[test]
+fn かなの単位は_ascii_のまま残ったかなと外来語の切れ端の手前まで数える() {
+    let clean_units = |raw: &str| clean_run(convert(raw, true).0.iter().map(|(_, kana)| kana.as_str()));
+    assert_eq!(clean_units("hogehogehoeks"), 6);
+    assert_eq!(clean_units("kyouhaiitenki"), 8);
+    assert_eq!(clean_units("hogeks"), 2);
+    assert_eq!(clean_units("ceilingfan"), 2, "せい の次の ぃ で止まる");
+    assert_eq!(clean_units("katta"), 3, "kat の っ も 1 単位");
 }
 
 #[test]
@@ -330,7 +455,7 @@ fn 小さいかなや外来の字を含む続きは分けない() {
 
 /// 語彙を持たない (どの綴りも英単語でない) まま、略語 + 続きを分けた表示。
 fn acronym(head: &str, tail: &str) -> Option<String> {
-    split_acronym(head, tail, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display())
+    split_acronym(head, tail, false, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display())
 }
 
 #[test]
@@ -341,6 +466,60 @@ fn 略語のあとの助詞をかなにする() {
     assert_eq!(acronym("API", "wotataku").as_deref(), Some("APIをたたく"));
     assert_eq!(acronym("PR", "desu").as_deref(), Some("PRです"));
     assert_eq!(acronym("PC", "womotteitte").as_deref(), Some("PCをもっていって"));
+}
+
+#[test]
+fn 数字で終わる大文字始まりの語は頭として助詞をかなにする() {
+    for head in ["Vue3", "IPv6", "Python3", "Windows11", "OAuth2", "Base64", "Tokyo2020", "K8s"] {
+        assert!(is_versioned_word(head) && !is_acronym(head), "{head}");
+        assert_eq!(acronym(head, "wo").map(|s| s.replace(head, "")).as_deref(), Some("を"), "{head}");
+    }
+    assert_eq!(acronym("IPv6", "nitaiousuru").as_deref(), Some("IPv6にたいおうする"));
+    // 大文字だけの語、数字で終わらない語、小文字始まり、記号まじりは対象外。
+    for head in ["Rust", "vue3", "iPhone15", "Vue-3", "3D", ""] {
+        assert!(!is_versioned_word(head), "{head}");
+    }
+    // 続きが英単語や助詞でない綴りなら切らない。
+    for tail in ["s", "starts", "bucket"] {
+        assert_eq!(acronym("Phase2", tail), None, "{tail}");
+    }
+}
+
+#[test]
+fn 数字のあとの単位の頭は大文字_1_文字か単位の表の語() {
+    for head in ["K", "W", "GB", "MB", "Hz", "Gb", "FPS"] {
+        assert!(is_unit_head(head), "{head}");
+    }
+    for head in ["OS", "G7", "IP", "Rust", "k", "kb", ""] {
+        assert!(!is_unit_head(head), "{head}");
+    }
+    let after_digits = |head: &str, tail: &str| split_acronym(head, tail, true, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
+    assert_eq!(after_digits("K", "wo").as_deref(), Some("Kを"));
+    assert_eq!(after_digits("Hz", "no").as_deref(), Some("Hzの"));
+    assert_eq!(after_digits("OS", "de").as_deref(), Some("OSで"));
+    // 大文字 1 文字は助詞で始まるときだけ。名詞 (いんが、いっと) は続く語の頭の 1 文字とも読めるので分けない。
+    let nouns = |k: &str| split_acronym("W", "inga", true, |_| false, |kana| kana == k, |_| false, |_| false, |_| false).map(|s| s.display());
+    assert_eq!(nouns("いんが"), None);
+    assert_eq!(split_acronym("GB", "inga", true, |_| false, |kana| kana == "いんが", |_| false, |_| false, |_| false).map(|s| s.display()).as_deref(), Some("GBいんが"));
+    // 数字のあとでなければ、1 文字や単位は頭にしない。
+    assert_eq!(acronym("K", "wo"), None);
+    assert_eq!(acronym("Hz", "no"), None);
+    // 大文字 1 文字 (H) に続く小文字が単位の表の語 (hz) になるときだけ、その長さ。
+    assert_eq!(unit_tail_len("H", "zno"), 1);
+    assert_eq!(unit_tail_len("G", "bno"), 1);
+    assert_eq!(unit_tail_len("K", "cal"), 3);
+    assert_eq!(unit_tail_len("H", "no"), 0);
+    assert_eq!(unit_tail_len("G", "kitta"), 0);
+    assert_eq!(unit_tail_len("OS", "z"), 0);
+}
+
+#[test]
+fn 略語でない頭も_打ちかけの子音を残して分ける() {
+    let any = |head: &str, tail: &str, after: bool| split_acronym(head, tail, after, |_| false, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
+    // 打つたびに下線が打鍵とかなを行き来しないよう、略語 (URLもk) と同じに扱う。
+    assert_eq!(any("Vue3", "wok", false).as_deref(), Some("Vue3をk"));
+    assert_eq!(any("K", "hat", true).as_deref(), Some("Kはt"));
+    assert_eq!(any("URL", "mok", false).as_deref(), Some("URLもk"));
 }
 
 #[test]
@@ -358,6 +537,12 @@ fn 略語のあとが助詞で始まらないか_かなにしきれなければ�
 }
 
 #[test]
+fn 大文字で始まる英字だけの語() {
+    assert!(is_capitalized("R") && is_capitalized("Rust") && is_capitalized("GitHub"));
+    assert!(!is_capitalized("") && !is_capitalized("rust") && !is_capitalized("iPhone") && !is_capitalized("Rust1") && !is_capitalized("R-"));
+}
+
+#[test]
 fn 略語は大文字2文字以上だけ() {
     assert!(is_acronym("PC") && is_acronym("HTTP"));
     assert!(!is_acronym("X") && !is_acronym("Url") && !is_acronym("pc") && !is_acronym("4K") && !is_acronym("3D") && !is_acronym("IPv6") && !is_acronym("Web3") && !is_acronym("77"));
@@ -371,7 +556,7 @@ fn 略語は大文字2文字以上だけ() {
 #[test]
 fn 続き全体が英単語なら略語でも切らない() {
     let words = |w: &str| matches!(w, "mode" | "node" | "today" | "token");
-    let shown = |tail: &str| split_acronym("PC", tail, words, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
+    let shown = |tail: &str| split_acronym("PC", tail, false, words, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
     assert_eq!(shown("mo").as_deref(), Some("PCも"));
     assert_eq!(shown("mod").as_deref(), Some("PCもd"), "語の途中はかな表示");
     assert_eq!(shown("mode"), None);
@@ -384,7 +569,7 @@ fn 続き全体が英単語なら略語でも切らない() {
 #[test]
 fn 英単語でもある助詞の組み合わせは歯止めより分けるほうを優先する() {
     let words = |w: &str| matches!(w, "demo" | "made" | "site" | "kara" | "tomo" | "toka" | "node" | "mode");
-    let shown = |tail: &str| split_acronym("PC", tail, words, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
+    let shown = |tail: &str| split_acronym("PC", tail, false, words, |_| false, |_| false, |_| false, |_| false).map(|s| s.display());
     assert_eq!(shown("demo").as_deref(), Some("PCでも"));
     assert_eq!(shown("made").as_deref(), Some("PCまで"));
     assert_eq!(shown("site").as_deref(), Some("PCして"));
@@ -397,7 +582,7 @@ fn 英単語でもある助詞の組み合わせは歯止めより分けるほ�
 
 #[test]
 fn 略語を小文字にした全体が英単語なら切らない() {
-    let r = split_acronym("NO", "de", |w| w == "node", |_| false, |_| false, |_| false, |_| false);
+    let r = split_acronym("NO", "de", false, |w| w == "node", |_| false, |_| false, |_| false, |_| false);
     assert_eq!(r, None);
 }
 
@@ -411,6 +596,7 @@ fn acronym_noun_with(head: &str, tail: &str, readings: &[&str], words: &[&str], 
     split_acronym(
         head,
         tail,
+        false,
         |w| words.contains(&w),
         |k| readings.contains(&k),
         |w| words.contains(&w),
@@ -491,8 +677,8 @@ fn 数字を含む略語のあとの助詞や名詞もかなにする() {
     assert_eq!(acronym("EC2", "wotukau").as_deref(), Some("EC2をつかう"));
     assert_eq!(acronym("H2O", "wo").as_deref(), Some("H2Oを"));
     assert_eq!(acronym("G20", "mo").as_deref(), Some("G20も"));
-    // 数字で始まる頭、小文字まじり、数字だけは略語ではない。
-    for head in ["4K", "3D", "IPv6", "Web3", "77", "iOS17"] {
+    // 数字だけ、数字で終わらない語、小文字で始まる語は頭にならない。
+    for head in ["4K", "3D", "77", "iOS17", "Rust", "3Dx"] {
         assert_eq!(acronym(head, "no"), None, "{head}");
     }
     let readings = ["さくせい"];

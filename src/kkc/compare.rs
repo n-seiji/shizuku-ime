@@ -325,7 +325,7 @@ pub fn run(args: &[String]) -> i32 {
 
     for row in rows.iter().take(limit) {
         let t0 = Instant::now();
-        let Converted { main, first_clause } = core.convert_all(&row.reading);
+        let Converted { main, first_clause, .. } = core.convert_all(&row.reading);
         elapsed += t0.elapsed();
         let g = gview(&row.main);
         let r = rview(&main);

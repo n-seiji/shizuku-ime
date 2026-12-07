@@ -58,11 +58,23 @@ description = "固定の入力 (tools/dogfood/seed.tsv) をライブ変換+審�
 depends = ["build"]
 run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/dogfood/run.py tools/dogfood/seed.tsv --judge required --text"
 
+[tasks.dogfood-numbers]
+env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
+description = "数まわりの手書き 72 文 (tools/dogfood/numbers.tsv: 単位、英単語のあとの数、助数詞、小数と桁区切り、時刻と日付、範囲と分数、番号、数字入りの英単語) を 1 文ずつ打ち切って流す。測り方と結果の置き場所は `mise run dogfood` と同じ"
+depends = ["build"]
+run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/dogfood/run.py tools/dogfood/numbers.tsv --judge required --text"
+
 [tasks.typist]
 env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
 description = "自動タイピスト。tools/dogfood/seed.tsv の各文をライブ変換で打ち、下線が目標の続きなら Enter、違えば Space で一覧から選び、無ければ Backspace で消して 1 トークンずつ打ち直し、最後はカタカナ/ひらがな変換、という決まった手順で目標の文になるまで直し、余分な打鍵数 ÷ 最小打鍵数を出す (LLM は使わない)。結果はリポジトリの外 ($SHIZUKU_TYPIST_DIR、既定 ~/.local/share/shizuku-typist/)。ジャッジ無しは `mise run typist -- --judge off`"
 depends = ["build"]
 run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/typist/run.py tools/dogfood/seed.tsv --text"
+
+[tasks.typist-everyday]
+env = { SHIZUKU_DICTIONARY = "{{config_root}}/dictionary" }
+description = "自動タイピストを手書きの 283 文 (tools/typist/everyday.tsv: チャット、敬語、英語まじりの開発文、数、カタカナ語、固有名詞、疑問文、長文、断片、日常、業務) で流す。打ち方と結果の置き場所は `mise run typist` と同じ"
+depends = ["build"]
+run = "SHIZUKU_JUDGE_DIR=\"${SHIZUKU_JUDGE_DIR:-{{config_root}}/resources/judge}\" uv run --script tools/typist/run.py tools/typist/everyday.tsv --text"
 
 [tasks.corpus-fetch]
 description = "タイピスト用コーパスの取得。Wikipedia / Wikinews (2022-11 前) / 青空文庫 / 国会会議録 / Tatoeba から人の書いた文を集め (既定の 5 つ。`-- --sources` で fetch.py の ROUND2 も選べる)、$SHIZUKU_TYPIST_DIR/corpus (既定 ~/.local/share/shizuku-typist/corpus、リポジトリの外) に sentences.tsv と MANIFEST.md を書く。応答は全てキャッシュし 1 秒以上空けて取りに行く。次は corpus-verify"

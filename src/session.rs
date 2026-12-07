@@ -198,12 +198,20 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         }
         // 数字を含む開発用語 (md5) は、数字で組成を区切らない (区切ると Enter が素通しの改行になる)。
         let continues_word = matches!(key, Key::Digit(_)) && self.composer.digit_continues_dev_word(text);
-        let continues_kana = (key == Key::Hyphen && self.composer.hyphen_continues_kana()) || (key == Key::Punct && self.composer.punct_continues_kana());
+        // 頭 (英単語・略語) + かなのあとの数字も句読点と同じに、かなだけの組成と同じ数字として足す。英字の区切りにすると、続くローマ字がかなにならず打鍵のまま残る (`APIwo3kaiyobu`)。
+        let continues_kana = (key == Key::Hyphen && self.composer.hyphen_continues_kana()) || (key == Key::Punct && self.composer.punct_continues_kana())
+            || (matches!(key, Key::Digit(_)) && self.composer.digit_continues_kana())
+            // 数字のあとかなに戻した組成は、記号 (: /) もかなだけの組成と同じ。小文字の頭は、記号の flush で英語分割が Mixed に組み直されるので、ここで読みへ続ける。
+            || (key == Key::Mark && self.composer.kana_after_digit() && self.composer.digit_continues_kana());
         let action = if continues_kana || continues_word {
             Action::TypeText
         } else {
             match keymap::action_for(phase, key) {
-                Action::TypeRomaji | Action::TypeLiteral | Action::TypeText if self.composer.closed_by_punct_after_english_head() => Action::CommitThenRestart,
+                Action::TypeRomaji | Action::TypeLiteral | Action::TypeText
+                    if self.composer.closed_by_punct_after_english_head() && !(matches!(key, Key::Digit(_)) && self.composer.symbol_after_digit()) =>
+                {
+                    Action::CommitThenRestart
+                }
                 action => action,
             }
         };

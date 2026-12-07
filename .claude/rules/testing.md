@@ -26,8 +26,9 @@ Rule: the underline is what Enter commits.
 - Dev word with digits after the first letter (`base64`, `utf8`): English only on a whole match (`base6` -> ばせ6).
 - A digit continuing it joins the English composition (`Composer::digit_continues_dev_word`). Without that the digit would commit the word and Enter would pass through as a newline. `git1`: `git` + `1`.
 - Otherwise a trailing consonant follows the kana (`kyout` -> きょうt); no kana (`k`, `kk`): raw.
+- A stray consonant in the middle stays kana too once 4+ clean units precede it (`hogehogehoeks` -> ほげほげほえks); with fewer, or a known form (`merges`), it is English. See composer.md "Stray consonant after Japanese text".
 - Enter: leftover ASCII kana (`km`) makes it English only if the underline is (`Composer::settle`, `enter`; `is_english_charset`, as `is_typing_english`): `kyouha5km` -> 今日は5km, `min(x`; `kyouhakm` raw.
-- Space, digit, symbol flushes: any leftover ASCII kana -> English (`min(x` + `)`, `a11y<space>`).
+- Space, digit, symbol flushes: leftover ASCII kana -> English (`min(x` + `)`, `a11y<space>`), unless 4+ clean units precede it (`hogehoge(x)` -> ほげほげ（x）) or, for typing with a digit or symbol, kana follows the leftover letters (`kyouha5kmhasitta.` -> 今日は5km走った。; only a trailing ASCII kana counts, `Composer::ends_with_ascii_kana`).
 - Space flushes a pending consonant, commits lowercase-only raw (`kyout<space>` -> `kyout `); not in the oracle.
 
 ## Judge bench
@@ -39,6 +40,8 @@ Rule: the underline is what Enter commits.
 ## Dogfood
 
 `mise run dogfood`: `tools/dogfood/seed.tsv` through the real key path, live, judge on.
+
+`mise run dogfood-numbers`: `tools/dogfood/numbers.tsv` the same way: 72 hand-written sentences around numbers, each typed whole with one Enter. The typist commits every 1 to 3 tokens, so a unit, a counter after an English head or a symbol between digits never sits in one composition there; this file is where those are measured.
 - 30 `whole` (one sentence, one Enter; the 2026-11-15 prototype's, to reproduce it), 11 `chunk` (Enter every 1-3 tokens; covers all 30), 3 `punct` (Enter after 、。？！).
 - Clause score = extra keys. 0: a gold, or numerals only differ (十時 / 10時; kana for kanji does not count; use `a|b`).
 - Else retype to the clause, Space: 1 gold by Space, 2 digit key, rank from 10, reading keys + 1 if unlisted (`retype`) or no list (`nolist`, English start). `cut`: chunk committed early, rank estimated.
@@ -51,6 +54,7 @@ Rule: the underline is what Enter commits.
 `mise run typist`: an automatic typist (`tools/typist/`, no LLM) types each sentence in live conversion and corrects it the way a person would. Score = total extra keys / total minimal keys.
 
 - Details (moves, scoring, corpus tools, comparing runs): `tools/typist/README.md`.
+- `mise run typist-everyday`: the same typist on `tools/typist/everyday.tsv`, 283 hand-written sentences in 11 kinds (chat, polite mail, developer text with English words, numbers, katakana words, proper nouns, questions, long, fragments, daily, work).
 - Results go to `$SHIZUKU_TYPIST_DIR` (`~/.local/share/shizuku-typist/`), never the repo. Converted text only with `--text`; the typed keys (which spell the reading) are always recorded. Corpus text is never committed.
 - `tools/imeeval/` is the code shared with dogfood (kana, simulator launcher, run store, numeral notation), imported with `tools/` on the path.
 - `SHIZUKU_BIN` points every `imeeval` user at another binary. The launcher drops every other `SHIZUKU_*` variable, so a knob such as `SHIZUKU_TYPO=off` needs a wrapper script that execs the binary.

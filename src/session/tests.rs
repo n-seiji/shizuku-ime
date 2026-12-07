@@ -53,7 +53,7 @@ fn typed_english(keys: &str) -> (Vec<String>, String) {
 
 fn dev_session() -> Session<NullEngine, FakeLexicon, FakeMemory> {
     let lexicon = FakeLexicon::default()
-        .with_dev_word(|w| matches!(w, "git" | "dev" | "api" | "stg" | "k8s"))
+        .with_dev_word(|w| matches!(w, "git" | "dev" | "api" | "stg" | "k8s" | "rust"))
         .with_english_word(|w| matches!(w, "merge" | "commit"));
     let memory = lexicon.memory();
     Session::new(Composer::new(NullEngine, lexicon), memory, ConversionMode::Space)
@@ -85,6 +85,50 @@ fn 英単語とかなに分けたあとの_ハイフンは長音になり_下線
         ("gitwo-", "gitをー"),
         ("URLmo-", "URLもー"),
     ] {
+        let (shown, out) = typed_dev(keys);
+        assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+        assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+    }
+}
+
+#[test]
+fn 英単語のあとの助詞に数字が続いても_続きはかなだけの組成と同じにかなになる() {
+    // 小文字の分割、略語の組み替え、大文字で始まる語は同じ規則。下線と確定が同じ。
+    for (keys, want) in [
+        ("gitwo3kaiyobu", "gitを3かいよぶ"),
+        ("gitde2kai", "gitで2かい"),
+        ("URLmo3mai", "URLも3まい"),
+        ("APIwo10kai", "APIを10かい"),
+        ("Rustde3kaiyobu", "Rustで3かいよぶ"),
+        ("kyouhaURLmo3mai", "きょうはURLも3まい"),
+        ("gitwo3.", "gitを3。"),
+        ("URLmo3,", "URLも3、"),
+    ] {
+        let (shown, out) = typed_dev(keys);
+        assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+        assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+    }
+}
+
+#[test]
+fn 頭と助詞のあとの数字と数字のあいだの記号は半角のままで_数字が続かない記号は和文() {
+    for (keys, want) in [
+        ("gitwo3.5kai", "gitを3.5かい"),
+        ("URLmo1,000mai", "URLも1,000まい"),
+        ("APIwo3:00ni", "APIを3:00に"),
+        ("gitwo3.", "gitを3。"),
+        ("gitwo3/4", "gitを3/4"),
+        ("gitwo3-4", "gitを3-4"),
+    ] {
+        let (shown, out) = typed_dev(keys);
+        assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
+        assert_eq!(out, want, "{keys}: Enter で確定する文字列");
+    }
+}
+
+#[test]
+fn 助詞のあとが数字だけや大文字なら今まで通り() {
+    for (keys, want) in [("gitwo3", "gitを3"), ("URLmo10", "URLも10"), ("URLmoD", "URLもD")] {
         let (shown, out) = typed_dev(keys);
         assert_eq!(shown, want, "{keys}: Enter の前に見えている文字列");
         assert_eq!(out, want, "{keys}: Enter で確定する文字列");

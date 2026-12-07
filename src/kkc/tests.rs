@@ -1,10 +1,18 @@
 use super::*;
+use std::cell::Cell;
 
 fn with_ctx(context: &str, reading: &str) -> (RustEngine, Vec<String>) {
     let mut e = RustEngine::with_core(Rc::new(KkcCore::open().unwrap())).with_judge(no_judge);
     e.set_context(context, None, false);
     let c = e.convert(1, reading);
     (e, c)
+}
+
+/// IME と同じ設定 (打ち間違いの補正あり) の engine。
+fn with_ime_ctx(context: &str, reading: &str) -> Vec<String> {
+    let mut e = RustEngine::with_core(Rc::new(KkcCore::open_with_config(crate::config::get()).unwrap())).with_judge(no_judge);
+    e.set_context(context, None, false);
+    e.convert(1, reading)
 }
 
 #[test]
@@ -22,6 +30,62 @@ fn digits_before_the_reading_help_the_engine_and_are_not_in_candidates() {
     assert!(with_ctx("15", "じ").1.iter().all(|t| !t.is_empty()));
     // 読みそのままとカタカナは数字経路でも選べる。
     assert!(c.contains(&"がつは".to_string()) && c.contains(&"ガツハ".to_string()), "{c:?}");
+}
+
+#[test]
+fn a_dictionary_word_that_starts_with_the_digits_is_kept_without_them() {
+    // 辞書の 3つ / 3つの は 1 語で数字から始まる。数字を除いた つ / つの が、数字と語を分けた 3 + ツ より先に来る。
+    let (e, c) = with_ctx("3", "つ");
+    assert_eq!(c[0], "つ", "{c:?}");
+    // 数字から始まる語の候補が多くても、読みそのままとカタカナは候補に残る。
+    let c = with_ime_ctx("3", "ついじょう");
+    assert!(c.contains(&"ついじょう".to_string()) && c.contains(&"ツイジョウ".to_string()), "{c:?}");
+    assert_eq!(e.words(1, 0).unwrap(), vec![("つ".to_string(), "ツ".to_string())]);
+    assert_eq!(with_ctx("3", "つの").1[0], "つの");
+    assert_eq!(with_ctx("9", "つ").1[0], "つ");
+    // 全文の候補だけ: 読みの一部だけの つ (3つ + め の 3つ) や、辞書にない 0ジ を先頭に残さない。
+    let c = with_ctx("3", "つめ").1;
+    assert_eq!(c[0], "つ目", "{c:?}");
+    assert!(!c.contains(&"つ".to_string()), "{c:?}");
+    let c = with_ctx("0", "じ").1;
+    assert!(index_of(&c, "時") < index_of(&c, "ジ"), "{c:?}");
+}
+
+/// IME と同じ設定の engine で `reading` を変換し、返した第 1 候補が数字 + 助数詞かを聞く。
+fn counter_first(context: &str, reading: &str, judge: Judge) -> bool {
+    let mut e = RustEngine::with_core(Rc::new(KkcCore::open_with_config(crate::config::get()).unwrap())).with_judge(judge);
+    e.set_context(context, None, false);
+    e.convert(1, reading);
+    e.counter_follows_digits(1)
+}
+
+#[test]
+fn the_engine_says_when_it_shows_a_counter_after_the_digits() {
+    // 数字 + 助数詞 (3 + にち = 日) は true、名詞 (3 + あさ、10 + ばに = 10馬に) と数字が直前にないときは false。後ろの句読点は数えない。
+    for (context, reading) in [("3", "にち"), ("10", "ねん"), ("5", "ふん"), ("3", "いえ"), ("3", "にち。"), ("5", "ふん、")] {
+        assert!(counter_first(context, reading, no_judge), "{context}{reading}");
+    }
+    for (context, reading) in [("3", "あさ"), ("3", "いぬ"), ("10", "ばに"), ("", "にち"), ("3", "かも")] {
+        assert!(!counter_first(context, reading, no_judge), "{context}{reading}");
+    }
+    // 助数詞のあとに助詞が付く (3 + 度 + に、3 + 時に の 1 語) 第 1 候補も数え方。助詞でない語が続く、助詞だけ (3 + に)、助数詞でない名詞 + 助詞 (10 + 馬 + に) は違う。
+    for (context, reading) in [("3", "どに"), ("3", "いに"), ("3", "じに"), ("3", "どに。")] {
+        assert!(counter_first(context, reading, no_judge), "{context}{reading}");
+    }
+    for (context, reading) in [("3", "ひに"), ("3", "とに")] {
+        assert!(!counter_first(context, reading, no_judge), "{context}{reading}");
+    }
+    // 時に は 1 語 (左が助数詞、右が助詞)。審判が先頭にしたときに数え方になる。
+    assert!(counter_first("3", "じに", prefer_toki_ni));
+    // 読み全体が助詞 1 語にもなる かも は、審判が 日も を先頭にしても数え方としない。
+    assert!(!counter_first("10", "かも", prefer_ka_mo));
+    // 判断するのは、並べ替えのあとに返す第 1 候補。審判が助数詞でない候補を先頭にしたときは false。
+    assert!(!counter_first("3", "にち", reverse_judge));
+    // revision が違えば false。
+    let mut e = RustEngine::with_core(Rc::new(KkcCore::open_with_config(crate::config::get()).unwrap())).with_judge(no_judge);
+    e.set_context("3", None, false);
+    e.convert(1, "にち");
+    assert!(!e.counter_follows_digits(2));
 }
 
 #[test]
@@ -160,6 +224,20 @@ fn reverse_judge(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judg
 
 fn no_judge(_context: &str, _texts: &[&str], _scores: &[f32]) -> Option<Judged> {
     None
+}
+
+/// text で終わる候補を先頭にする審判。無ければ並べ替えない。
+fn prefer(texts: &[&str], text: &str) -> Option<Judged> {
+    let first = texts.iter().position(|t| t.replace('\u{1F}', "").ends_with(text))?;
+    Some(order_only(std::iter::once(first).chain((0..texts.len()).filter(|&i| i != first)).collect()))
+}
+
+fn prefer_toki_ni(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
+    prefer(texts, "時に")
+}
+
+fn prefer_ka_mo(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
+    prefer(texts, "日も")
 }
 
 fn broken_judge(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
@@ -565,6 +643,135 @@ fn head_len(core: &Rc<KkcCore>, reading: &str) -> usize {
     let mut top: Vec<result::Cand> = converted.main[..converted.main.len().min(TOP_N)].to_vec();
     add_variants(core, &mut top, &dict::to_katakana(reading), "", None);
     top.len()
+}
+
+thread_local! {
+    static SWAP_CALL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// `SWAP_CALL` が立っている間 (候補一覧を開く呼び出し) は答えない審判。それ以外は `order_only_identity`。差し替えがない一覧を作るのに使う。
+fn no_answer_for_swaps(context: &str, texts: &[&str], scores: &[f32]) -> Option<Judged> {
+    if SWAP_CALL.with(Cell::get) { None } else { order_only_identity(context, texts, scores) }
+}
+
+const SWAP_KEYS: &str = "kouendekodomotachigaasondeiru";
+const SWAP_READING: &str = "こうえんでこどもたちがあそんでいる";
+
+/// `keys` を打って Space を押したときの一覧の表記。`swaps_off` で、差し替えを作らない同じ一覧になる。
+fn list_after_space(core: &Rc<KkcCore>, judge: Judge, keys: &str, swaps_off: bool) -> (ComposerOver, Vec<String>) {
+    let mut c = ComposerOver::new(RustEngine::with_core(core.clone()).with_judge(judge), crate::deps::FakeLexicon::default());
+    c.set_live(true);
+    type_keys(&mut c, keys);
+    SWAP_CALL.with(|f| f.set(swaps_off));
+    assert!(c.begin_conversion());
+    SWAP_CALL.with(|f| f.set(false));
+    let texts = c.candidates().iter().map(|x| x.text.clone()).collect();
+    (c, texts)
+}
+
+#[test]
+fn clause_swaps_are_appended_after_the_whole_list_and_move_nothing() {
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    let (_, old) = list_after_space(&core, no_answer_for_swaps, SWAP_KEYS, true);
+    let (_, new) = list_after_space(&core, no_answer_for_swaps, SWAP_KEYS, false);
+    assert!(new.len() > old.len(), "差し替えた候補が入る: {new:?}");
+    assert_eq!(new[..old.len()], old[..], "元の一覧が先頭にそのまま残る (raw の英字も動かない)");
+    assert!(new[old.len()..].iter().any(|t| t.starts_with("講演で")), "{new:?}");
+    assert!(old.contains(&SWAP_KEYS.to_string()) || old.iter().any(|t| t.is_ascii()), "前提: raw が一覧にある: {old:?}");
+    let distinct: HashSet<&String> = new.iter().collect();
+    assert_eq!(distinct.len(), new.len());
+}
+
+#[test]
+fn a_swapped_candidate_selected_from_the_list_commits_the_shown_text() {
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    let (_, old) = list_after_space(&core, no_answer_for_swaps, SWAP_KEYS, true);
+    for i in old.len()..old.len() + 3 {
+        let (mut c, list) = list_after_space(&core, no_answer_for_swaps, SWAP_KEYS, false);
+        let Some(want) = list.get(i).cloned() else { break };
+        assert!(c.select_candidate(i));
+        let done = c.commit();
+        assert_eq!(done.text, want);
+        assert!(done.tail.is_some(), "{want}: 最後の語の連接 ID が取れる");
+    }
+}
+
+#[test]
+fn the_engine_returns_swaps_with_words_that_join_to_the_reading() {
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    let mut e = RustEngine::with_core(core).with_judge(order_only_identity);
+    let shown = e.convert(7, SWAP_READING);
+    let swaps = e.swapped_candidates(7, &shown);
+    assert!(!swaps.is_empty());
+    assert_eq!(e.swapped_candidates(7, &shown), swaps, "開き直しても同じ候補で、`last` に重ならない");
+    let katakana = dict::to_katakana(SWAP_READING);
+    for (index, text) in &swaps {
+        assert!(*index >= shown.len());
+        let words = e.words(7, *index).unwrap();
+        assert_eq!(&words.iter().map(|(w, _)| w.as_str()).collect::<String>().replace('\u{1F}', ""), text);
+        assert_eq!(words.iter().map(|(_, r)| r.as_str()).collect::<String>(), katakana);
+        assert!(e.committed_tail(7, *index, text).is_some());
+    }
+    assert!(e.swapped_candidates(8, &shown).is_empty(), "古い revision");
+    e.convert(9, SWAP_READING);
+    assert!(e.swapped_candidates(9, &shown[1..]).is_empty(), "第 1 候補が一覧にない");
+}
+
+#[test]
+fn typing_builds_no_swaps_and_asks_the_judge_once_per_conversion() {
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    thread_local! {
+        static CALLS: Cell<u32> = const { Cell::new(0) };
+    }
+    fn counting(context: &str, texts: &[&str], scores: &[f32]) -> Option<Judged> {
+        CALLS.with(|c| c.set(c.get() + 1));
+        order_only_identity(context, texts, scores)
+    }
+    let mut e = RustEngine::with_core(core).with_judge(counting);
+    CALLS.with(|c| c.set(0));
+    let shown = e.convert(1, SWAP_READING);
+    assert_eq!(CALLS.with(Cell::get), 1);
+    e.swapped_candidates(1, &[]);
+    assert_eq!(CALLS.with(Cell::get), 1, "一覧に第 1 候補がなければ審判は呼ばない");
+    e.convert(2, SWAP_READING);
+    assert!(!e.swapped_candidates(2, &shown).is_empty());
+    e.swapped_candidates(2, &shown);
+    assert_eq!(CALLS.with(Cell::get), 3, "一覧を開くと 1 回だけ増え、開き直しでは増えない");
+}
+
+#[test]
+fn with_the_real_judge_a_swap_leaves_symbols_ascii_and_digits_as_they_were() {
+    if !crate::judge::has_test_model() {
+        eprintln!("skip: no judge model in resources/judge");
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    for reading in ["きょう@", "きょう,あ", "きょうはPRです。", "きょうはJPYをよむ", "きょうは3かいよぶ"] {
+        let mut e = RustEngine::with_core(core.clone()).with_judge(crate::judge::rerank_test_model);
+        let shown = e.convert(1, reading);
+        // 記号と英字は第 1 候補のまま残る (数字は漢数字の文節に替わりうるので除く)。全角半角だけが違う候補は足さない。
+        let rest = |t: &str| swap::key(t).chars().filter(|c| !('\u{3041}'..='\u{30FF}').contains(c) && !('\u{4E00}'..='\u{9FFF}').contains(c) && !c.is_ascii_digit()).collect::<String>();
+        let keys: HashSet<String> = shown.iter().map(|t| swap::key(t)).collect();
+        for (_, text) in e.swapped_candidates(1, &shown) {
+            assert_eq!(rest(&text), rest(&shown[0]), "{reading}");
+            assert!(!keys.contains(&swap::key(&text)), "{reading}");
+        }
+    }
+}
+
+#[test]
+fn a_swapped_value_is_the_lattice_value_of_the_same_path() {
+    let core = KkcCore::open_with_typo(typo::rule::ALL).unwrap();
+    for reading in ["こうえんでこどもたちがあそんでいる。", "ろぐをみてもげんいんがわからなかった", "せいひんのほしょうきかんはいちねんです"] {
+        for left in [None, Some(elem::Rcid(1283))] {
+            let converted = core.convert_all_open_tail(reading, None, left);
+            assert!(!converted.pool.is_empty());
+            for c in &converted.pool {
+                let v = result::path_value(&core.dict, left.map_or(0, |l| l.0), &c.data);
+                assert!((v - c.value).abs() < 1e-3, "{reading}: {v} != {}", c.value);
+            }
+        }
+    }
 }
 
 #[test]
@@ -1231,6 +1438,7 @@ fn 審判がないとき_補正した候補は先頭に出る場合を除いて�
     assert_eq!(ranked, vec![0, 1]);
     assert_eq!(demoted, vec![2, 3]);
 }
+
 
 #[test]
 fn 一語で読み全体を覆う同音語は遠くても全部残す() {

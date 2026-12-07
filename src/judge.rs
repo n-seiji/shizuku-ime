@@ -912,7 +912,7 @@ pub fn locked() -> Option<(usize, bool)> {
     LOCKED.get().copied()
 }
 
-/// 直近の `rerank` にかかった時間 (ms)。取り出すと消える。
+/// 前に取り出してから `rerank` にかかった時間 (ms) の合計。取り出すと消える (1 回のキーで審判を 2 回呼んでも、片方で上書きしない)。
 pub fn take_last_ms() -> Option<f64> {
     LAST_MS.with(Cell::take)
 }
@@ -1025,7 +1025,7 @@ fn score_texts(context: &str, texts: &[&str]) -> Option<(Vec<f64>, Vec<bool>)> {
         }
     };
     let ms = t0.elapsed().as_secs_f64() * 1e3;
-    LAST_MS.with(|c| c.set(Some(ms)));
+    LAST_MS.with(|c| c.set(Some(c.get().unwrap_or(0.0) + ms)));
     let unk = unknown.iter().filter(|&&u| u).count();
     crate::trace::record("judge", &format!("ms={ms:.1} n={} rows={rows} unk={unk}", texts.len()));
     Some((scores, unknown))

@@ -1,4 +1,4 @@
-use super::{Candidate, CandidateEngine, Composer, Phase, Selection, Source, Stage, Typing, SYMBOL_WORD_MAX};
+use super::{Candidate, CandidateEngine, Composer, EngineRank, Phase, Selection, Source, Stage, Typing, SYMBOL_WORD_MAX};
 use crate::deps::Lexicon;
 use crate::translit;
 
@@ -30,6 +30,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             // 英語を打っている間は変換していない。候補を求められたときに読みを変換する。
             self.reading.list = self.convert_reading();
         }
+        let from_reading = kept.is_none() && matches!(phase, Phase::Composing | Phase::Reverted);
         let mut list = kept.unwrap_or_else(|| self.reading.list.clone());
         if phase == Phase::Mixed && !list.iter().any(|c| c.text == self.hiragana) {
             // 表示中のかな混じりを第 1 候補にし、raw はその直後に並べる。
@@ -46,6 +47,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.insert_symbol_word_candidates(&mut list, phase);
         // 英単語でない raw は絵文字の位置に影響しないよう、最後に末尾へ足す。
         self.insert_raw_candidate(&mut list, phase, false);
+        // 文節を差し替えた候補は、ここまでに作った一覧の後ろに足す (前の候補の番号を動かさない)。
+        if from_reading {
+            let shown: Vec<String> = list.iter().map(|c| c.text.clone()).collect();
+            let swapped = self.engine.swapped_candidates(self.reading.generation, &shown);
+            list.extend(swapped.into_iter().map(|(index, text)| Candidate { text, source: Source::Engine(EngineRank(index)) }));
+        }
         if list.is_empty() {
             return false;
         }

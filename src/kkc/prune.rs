@@ -7,10 +7,12 @@ use super::{elem, result, TRAILING_PUNCT};
 pub(super) struct Entry {
     pub(super) cand: result::Cand,
     pub(super) judge_total: Option<f64>,
+    /// 数字経路の、数字 + 助数詞 1 語だけの候補か (`counter_texts`)。
+    pub(super) counter: bool,
 }
 
 /// 候補が読みそのまま (ひらがな、カタカナ) か。
-fn is_reading_text(text: &str, hiragana: &str, katakana: &str) -> bool {
+pub(super) fn is_reading_text(text: &str, hiragana: &str, katakana: &str) -> bool {
     let text = text.replace('\u{1F}', "");
     text == hiragana || text == katakana
 }
@@ -27,7 +29,7 @@ const PRUNE_VALUE_GAP: f64 = 15.0;
 const SHORT_RUBY: usize = 2;
 
 /// 末尾の `。、？！」』` (`append_punct` が足した語) を除いた語。
-fn words_before_punct(data: &[Rc<elem::Elem>]) -> &[Rc<elem::Elem>] {
+pub(super) fn words_before_punct(data: &[Rc<elem::Elem>]) -> &[Rc<elem::Elem>] {
     let n = data.iter().rposition(|e| !e.ruby.chars().all(|c| TRAILING_PUNCT.contains(c))).map_or(0, |p| p + 1);
     &data[..n]
 }
@@ -94,7 +96,7 @@ mod tests {
     fn entry(words: &[(&str, &str)], value: f32, source: result::Source, judge_total: Option<f64>) -> Entry {
         let text: String = words.iter().map(|w| w.0).collect();
         let data = words.iter().map(|w| word(w.0, w.1)).collect();
-        Entry { cand: result::Cand::new(text, value, data, source), judge_total }
+        Entry { cand: result::Cand::new(text, value, data, source), judge_total, counter: false }
     }
 
     fn texts(entries: &[Entry]) -> Vec<&str> {

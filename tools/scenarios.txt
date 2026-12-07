@@ -718,11 +718,37 @@ PCmadesu<enter>	PCまです
 <live>kOSde<enter>	kOSde
 <live>kyou1OSde<enter>	今日1OSde
 <live>iOSde<enter>	いOSで
-# 先頭だけ大文字の語と大文字 1 文字のあとの小文字は今のまま。
-<live>Rustde<enter>	Rustde
-<live>Slackwo<enter>	Slackwo
+# 大文字 1 文字 + 小文字の語も、小文字の英語分割 (rustde → rustで) で分けられる頭なら、打った大文字のまま助詞をかなにする。
+Rustde<enter>	Rustで
+<live>Rustde<enter>	Rustで
+<live>Slackwo<enter>	Slackを
+<live>Rustdepa-sa-wokakinaoshita<enter>	Rustでパーサーを書き直した
+<live>kyouhaRustwokaku<enter>	今日はRustを書く
+Rustde<bs><enter>	Rust
+Rustde<bs><bs><enter>	Rus
+Rustde<bs>wo<enter>	Rustを
+Rustd<enter>	Rustd
+Rustde<space><space><enter>	Rust出
+Rustwo,<enter>	Rustを、
+Rustdekakimasen<enter>	Rustでかきません
+# かなが 1 区切りだけ手前にあっても分ける。
+<live>moRustde<enter>	もRustで
+# 小文字で分けない語と、頭が知られた語でない綴りは、先頭が大文字でも今のまま (小文字では custom は英語のまま、insignia はかなまじりになる)。
+Made<enter>	Made
+Rustdesk<enter>	Rustdesk
+Nodemon<enter>	Nodemon
+Custom<enter>	Custom
+<live>History<enter>	History
+Insignia<enter>	Insignia
+# 大文字が途中にある語 (GitHub, TypeScript) も、小文字にした全体が語として知られた頭なら分ける。
+<live>GitHubnipururikuesutowodasita<enter>	GitHubにプルリクエストを出した
+<live>TypeScriptno<enter>	TypeScriptの
+# 小文字のあとの大文字 1 つ (PowerShell の S) は次の語の始まりなので、直後では切らない。大文字が 2 つ以上続く頭 (MySQL) は分ける。
+PowerShell<enter>	PowerShell
+MySQLwo<enter>	MySQLを
+# 英字のあとの大文字 (Tokyo の o のあとの URL、I のあとの P) は今のまま。
+<live>TokyoURLmo<enter>	TokyoURLmo
 <live>IPhonewo<enter>	IPhonewo
-<live>iPhonewo<enter>	いPhonewo
 <live>Xwo<enter>	Xwo
 # 略語のあとの助詞に続く句読点は和文になる。続けて打つと確定してから始まる。
 <live>URLmo,<enter>	URLも、
@@ -784,7 +810,8 @@ URLmo,<enter>	URLも、
 <live>USBmemorin<enter>	USBmemorin
 CIkankyou<space><enter>	CI環境
 CIkankyou<enter>	CIかんきょう
-# 数字を含む大文字の略語 (大文字で始まり、大文字と数字だけ、2 文字以上: G7, MP3, EC2, UTF8, H2O) も同じに扱う。数字で始まる頭 (4K) や小文字まじり (IPv6, Web3)、続きが英単語や助詞・名詞で始まらないもの、かなが数字で終わるあと (kyou7G7no) は今までどおり。
+# 数字を含む大文字の略語 (大文字で始まり、大文字と数字だけ、2 文字以上: G7, MP3, EC2, UTF8, H2O) も同じに扱う。続きが英単語や助詞・名詞で始まらないもの、かなが数字で終わるあと (kyou7G7no) は今までどおり。
+# 数字で始まる頭 (4K) と小文字まじりの語 (IPv6, Web3) は、あとの「数字を含む語」「数字のあとの単位」の節。
 <live>G7no<enter>	G7の
 <live>G7nokaigi<enter>	G7の会議
 <live>MP3de<enter>	MP3で
@@ -809,7 +836,7 @@ CIkankyou<enter>	CIかんきょう
 <live>A11y<enter>	A11y
 <live>E2e<enter>	E2e
 <live>K8s<enter>	K8s
-<live>K8sni<enter>	K8sni
+<live>K8sni<enter>	K8sに
 <live>X11forwarding<enter>	X11forwarding
 <live>V8engine<enter>	V8engine
 <live>S3bucket<enter>	S3bucket
@@ -822,15 +849,84 @@ CIkankyou<enter>	CIかんきょう
 <live>MD5hash<enter>	MD5hash
 <live>R2D2<enter>	R2D2
 <live>Tokyo2020no<enter>	Tokyo2020no
-<live>IPv6ni<enter>	IPv6ni
-<live>Web3no<enter>	Web3no
-<live>4Kno<enter>	4Kno
-<live>3Dno<enter>	3Dno
+<live>IPv6ni<enter>	IPv6に
+<live>Web3no<enter>	Web3の
+<live>4Kno<enter>	4Kの
+<live>3Dno<enter>	3Dの
 <live>kyou7G7no<enter>	今日7G7no
 <live>kyou1OSde<enter>	今日1OSde
 <live>k8sni<enter>	k8sに
 <live>s3wo<enter>	s3を
 <live>ec2de<enter>	ec2で
+# 大文字で始まり数字を含む語 (Vue3, IPv6, Windows11, OAuth2, K8s) のあとの助詞や名詞は、略語 (G7) と同じにかなになる。数字が語の終わりを示す。
+# 数字の前の英字が語として知られているときだけ (大文字で始まる Rust と同じ)。知らない綴り (Foo2, Xyzzy3)、続きが英単語 (Vue3note)、手前に ASCII が残るあと (macOS15, APItoipv6wo)、数字で終わらない続き (Log4j の j) は今までどおり。
+<live>Vue3wo<enter>	Vue3を
+<live>Vue3wotukau<enter>	Vue3を使う
+<live>Vue3wotukau<space><enter>	Vue3を使う
+<live>Vue3wotukau.<enter>	Vue3を使う。
+<live>IPv6nitaiousuru<enter>	IPv6に対応する
+<live>Python3desu<enter>	Python3です
+<live>Windows11ga<enter>	Windows11が
+<live>Base64de<enter>	Base64で
+<live>OAuth2wo<enter>	OAuth2を
+<live>K8sde<enter>	K8sで
+<live>kyouhaVue3wotukau<enter>	今日はVue3を使う
+<live>APItoVue3wotukau<enter>	APIとVue3を使う
+Vue3wotukau<enter>	Vue3をつかう
+<live>Vue3wotukau<bs><bs><bs><bs><enter>	Vue3をt
+<live>Vue3wotukau<bs><bs><bs><enter>	Vue3をつ
+<live>Vue3wo<bs><enter>	Vue3w
+<live>Vue3wo<bs><bs><bs><enter>	Vue
+<live>K8sni<bs><enter>	K8sn
+<live>K8sni<bs><bs><enter>	K8s
+<live>Foo2wo<enter>	Foo2wo
+<live>Xyzzy3ni<enter>	Xyzzy3ni
+<live>Tokyo2020no<enter>	Tokyo2020no
+<live>Vue3note<enter>	Vue3note
+<live>Phase2starts<enter>	Phase2starts
+<live>Mac2024model<enter>	Mac2024model
+<live>Windows11Pro<enter>	Windows11Pro
+<live>IPv6only<enter>	IPv6only
+<live>Python3.12<enter>	Python3.12\n
+<live>Web3.0<enter>	Web3.0\n
+<live>Vue3<enter>	Vue3
+<live>Win11<enter>	Win11
+<live>Log4jni<enter>	Log4jni
+<live>macOS15de<enter>	まcOS15de
+# 数字のあとの単位 (大文字 1 文字 K W、GB、Hz) は、数字が確定済みでも組成の中でも、助詞や名詞が続けばかなになる。数字のない大文字や、単位でない頭 (1OS)、続きが英単語 (4Kmodel) は今までどおり。
+# 助詞でも名詞でもない続き (16GBaru) は、略語 (2GBaru) と同じく英字のまま。
+<live>16GBno<enter>	16GBの
+<live>16Hzno<enter>	16Hzの
+# 単位の続きになる文字 (Km の m、Kg の g) は助詞の頭でもあるので、延ばさずに分けられるなら延ばさない。
+<live>4Kmo<enter>	4Kも
+<live>4Kga<enter>	4Kが
+<live>4Kmonita-wo<enter>	4Kモニターを
+<live>10Kmmo<enter>	10Kmも
+<live>16Hzno.<enter>	16Hzの。
+<live>16Hzno<bs><enter>	16Hzn
+<live>16Hzno<bs><bs><enter>	16Hz
+<live>youryouha16GBno<enter>	容量は16GBの
+<live>youryouha16Hzni<enter>	容量は16Hzに
+<live>youryouha16Wdesu<enter>	容量は16Wです
+<live>youryouha4Kwo<enter>	容量は4Kを
+<live>5Gga<enter>	5Gが
+<live>4Kizyou<enter>	4Kizyou
+<live>16Wno<space><esc><enter>	16Wの
+<live>16GBaru<enter>	16GBaru
+<live>16GBizyou<enter>	16GB以上
+<live>16Hzkitta<enter>	16Hz切った
+<live>Kwo<enter>	Kwo
+<live>kyouhaKwo<enter>	今日はKwo
+<live>kyouha1OSde<enter>	今日は1OSde
+<live>4Kmodel<enter>	4Kmodel
+<live>3Dmodel<enter>	3Dmodel
+# 大文字 1 文字の単位は、続きが助詞で始まるときだけ (名詞は続く語の頭の 1 文字とも読める)。数字のあとでも知られた頭の大文字で始まる語は、大文字で始まる語の規則のまま。
+<live>3Winga<enter>	3Winga
+<live>3Gitto<enter>	3Gitto
+<live>3Rustde<enter>	3Rustで
+<live>2024Slackwo<enter>	2024Slackを
+<live>10GitHubni<enter>	10GitHubに
+<live>kyouha3Rustde<enter>	今日は3Rustde
 # 固定したあとに大文字から始まる英字が続いても、固定は保ち、見えている固定と残りの後ろに英字を付ける (読み全体を変換し直さない)。Space は固定を外して読み全体を変換し直す (英字は残る)。
 <live>kugiwoutu<bs>A<enter>	釘を打A
 <live>kyouha<bs>OK<enter>	今日OK
@@ -1272,8 +1368,48 @@ meritto<space><enter>	メリット
 kyouha5km<enter>	きょうは5km
 kyouha5kmhasiru<enter>	きょうは5kmはしる
 kyou5km<enter>	きょう5km
+# 単位の英字 (km) のあとにかなが続く組成は、句読点を打っても日本語のまま、句読点も 。、 になる (子音の手前のかなが 4 単位に満たなくても)。末尾に残った子音 (min(x の x、a11y の y) だけが英語の合図で、その `)` やスペースは今までどおり英語。
+<live>kyouha5kmhasitta.<enter>	今日は5km走った。
+<live>mata,kyouha5kmhasitta.<enter>	また、今日は5km走った。
+<live>asa5kmhasitta,<enter>	朝5km走った、
+<live>kyouha5kmhasitta<space><enter>	今日は5km走った
+kyou5kmhasitta.<enter>	きょう5kmはしった。
+a11y<space><enter>	a11y \n
 kyouha60fps<enter>	きょうは60fps
 <live>kyouhakm<enter>	kyouhakm
+# 数字の直後に打つ単位 (小文字) は、そこでローマ字を終える (表は romaji_converter::UNITS): 10cmaru は cm + ある。続きが日本語なら単位の英字は日本語の組成のまま (10cmkitta)。
+<live>10cmkitta<enter>	10cm切った
+<live>10cmaru<enter>	10cmある
+<live>3kgaru<enter>	3kgある
+<live>kyouha3kgaru<enter>	今日は3kgある
+<live>haba10pxni<enter>	幅10pxに
+<live>10mmaru<enter>	10mmある
+<live>30mshodo<enter>	30msほど
+<live>10cmkitta.<enter>	10cm切った。
+<live>10cmkitta<space><enter>	10cm切った
+10cmaru<space><enter>	10cmある
+# 英語分割は単位の途中で切らない (rp + もる)。
+<live>10rpmoru<enter>	10rpmおる
+<live>10ppmoru<enter>	10ppmおる
+# Backspace で戻した単位は、続きの母音と組にならない (cm + aru)。
+<live>10cmaru<bs><bs>aru<enter>	10cmある
+<live>10cmk<bs>aru<enter>	10cmある
+<live>kyouha3kgk<bs>aru<enter>	今日は3kgある
+# 単位の表にない先頭の子音 (単位 1 文字や英単語) は、かなが続いても今までどおり英語。かなが続かない・あとにも子音が残る・続きが外来語の切れ端になる (file の ふぃぇ)・数え方も今までどおり。
+<live>5gkaisenn<enter>	5gkaisenn
+<live>3stage<enter>	3stage
+<live>3dmodel<enter>	3dmodel
+<live>3kbyte<enter>	3kbyte
+# 単位のあとの打ちかけの子音は待つ (下線が子音のたびに英字へ戻らない)。
+<live>10cmkit<enter>	10cmきt
+<live>5mbfile<enter>	5mbfile
+<live>1pxline<enter>	1pxline
+<live>10cm<enter>	10cm
+<live>10kbps<enter>	10kbps
+<live>3mai<enter>	3枚
+<live>3gatu<enter>	3月
+<live>10kai<enter>	10回
+<live>3mann<enter>	3まん
 kyouhakm<enter>	kyouhakm
 
 # 略語のあとの - は長音 ー として読み、続きが辞書の名詞 (ユーザー, サーバー, パラメータ。見出しが 3 かな以上) になるときだけ分ける。live は読みが 2 かな以下 (長音は数えない) ならひらがなのまま (Space で変換)。先頭の -、英語のハイフン語、範囲 (2-5) は今までどおり。
@@ -1339,3 +1475,199 @@ APIyu-za-gakyo<bs>ou<enter>	APIゆーざーがきょう
 <live>DBsa-ba-hyo<bs>ouji<space><enter>	DBサーバー表示
 PCyu-za--<live><enter>	PCyu-za--
 <live>PCyu-za--<space-mode><enter>	PCyu-za--
+# かなに変換できない子音 (打ち間違い) の手前でかなが 4 単位以上続いたときは、英語にせずかなのまま、子音を打った位置に残す。知られた語・活用形・複合語・辞書や開発用語の途中は英語のまま。3 単位以内の打ち間違いは今までどおり英語。
+hogehogehoeks<enter>	ほげほげほえks
+hogehogehoeks<space><enter>	保げほげほ得ks
+hogehogehoeks<bs><bs><enter>	ほげほげほえ
+<live>kyouhaiitenkidesuneks<enter>	強はいい天気ですねks
+<live>kyouhaiitenkidesuneksdesu<enter>	強はいい天気ですねksです
+<live>kyouhaiitenkidesuneks<bs><bs><enter>	強はいい天気ですね
+merges<enter>	merges
+lockfile<enter>	lockfile
+kubectl<enter>	kubectl
+tmuxwo<enter>	tmuxを
+hogeksdesu<enter>	hogeksです
+appointment<enter>	appointment
+appointm<enter>	appointm
+terraform<enter>	terraform
+parameters<enter>	parameters
+<live>parameters<enter>	parameters
+parametersdesu<enter>	parametersです
+commandswo<enter>	commandsを
+maintainers<enter>	maintainers
+maintainerwo<enter>	maintainerを
+# 開発用語の語 (maintain) の頭が別の開発用語 (main) でも、live の下線 (語そのもの) と Enter・commitComposition の確定が同じ。以前は live だけ mainたいん で確定した (分割が英語の判定を飛ばしていた)。
+maintain<enter>	maintain
+maintainwo<enter>	maintainを
+<live>maintain<enter>	maintain
+<live>maintain<commit-all>	maintain
+<live>maintainers<enter>	maintainers
+<live>maintainwo<enter>	maintainを
+tokenizers<enter>	tokenizers
+readonlydesu<enter>	readonlyです
+datasource<enter>	datasource
+autocomplete<enter>	autocomplete
+repositoriesdesu<enter>	repositoriesです
+<live>queriesga<enter>	queriesが
+categoriesga<enter>	categoriesが
+binariesga<enter>	binariesが
+memoriesga<enter>	memoriesが
+dependenciesga<enter>	dependenciesが
+generatingdesu<enter>	generatingです
+rebasingdesu<enter>	rebasingです
+managingdesu<enter>	managingです
+<live>committedga<enter>	committedが
+<live>commandg<enter>	commandg
+<live>commandga<enter>	commandが
+parameterni<enter>	parameterに
+documentg<enter>	documentg
+hogehogehoeks<bs>a<enter>	ほげほげほえか
+<live>kyouhaiitenkidesuneks<bs>a<enter>	強はいい天気ですねか
+<live>kyouhaiitenkidesuneka<enter>	強はいい天気ですねか
+tokenizatx<bs>ion<enter>	tokenization
+<live>anacondk<bs>aga<enter>	アナコンダが
+<live>anacondaga<enter>	アナコンダが
+ra-mennwotabetaiks<enter>	らーめんをたべたいks
+sa-ba-gaotitaks<enter>	さーばーがおちたks
+de-tawohozonnsitaks<enter>	でーたをほぞんしたks
+commandka<enter>	commandka
+<live>commandka<enter>	commandka
+appendsu<enter>	appendsu
+<live>appendsu<enter>	appendsu
+opensearchw<enter>	opensearchw
+commandnado<enter>	commandnado
+<live>parameterdake<enter>	parameterdake
+hogehogehoeksnado<enter>	ほげほげほえksなど
+# 打ち間違いの規則 (小文字だけのかなの組成で、4 単位以上のあとの子音をかなのまま残す) と、略語・開発用語の頭・数字付きの語・頭のあとの - との組み合わせ。頭の付く組成にはこの規則は及ばない: 未確定の子音 1 つ (k) までは頭 + かな + k のまま、2 つ目の子音が付く組み合わせ (URLmohogehogeks) は今までどおり打鍵のまま。- でかなが続いた組成 (APIsa-ba-、gitwo-) と、打ち間違いのあとの略語はかなのまま。下線と Enter の確定は、どれも同じ文字列。
+URLmohogehogek<enter>	URLもほげほげk
+<live>URLmohogehogek<enter>	URLもほげほげk
+URLmohogehogeks<bs>a<enter>	URLもほげほげか
+devkankyouhogek<enter>	devかんきょうほげk
+k8snihogehogek<enter>	k8sにほげほげk
+APIsa-ba-hogeks<enter>	APIさーばーほげks
+<live>APIsa-ba-hogeks<enter>	APIサーバーほげks
+gitwo-hogehogeks<enter>	gitをーほげほげks
+hogehogehoeksURL<enter>	ほげほげほえksURL
+devsa-ba-hogehogeks.<enter>	devsa-ばーほげほげks。
+# 受け入れている挙動を固定する (変更ではない): かなが 4 単位以上続いたあとの括弧の中の英字は、子音がかなのまま残る。
+kyouhaiitenki(dev)<enter>	きょうはいいてんき（でv）
+hogehoge2bar<space><enter>	ほげほげ2ばr
+
+# 英単語・略語・大文字で始まる語の頭 + 助詞のあとの数字は、かなだけの組成と同じ数字として足し、数字のあとのローマ字もかなになる (live で 今日は3回呼ぶ と同じに 回呼ぶ まで変換する)。下線と Enter の確定は同じ文字列。助詞のあとの数字は、続く英字 (3days) も日本語の続きとして読む。かなだけの組成と同じ (kyouwo3days -> 強を3だys)。
+<live>APIwo3kaiyobu<enter>	APIを3回呼ぶ
+<live>gitde2kaikomittosita<enter>	gitで2回コミットした
+<live>PRwo2kaiokutta<enter>	PRを2回送った
+<live>testwo10kaimawasu<enter>	testを10回回す
+<live>URLmo3mai<enter>	URLも3枚
+<live>CIga2kaiotita<enter>	CIが2回落ちた
+<live>Rustde3kaiyobu<enter>	Rustで3回呼ぶ
+<live>kyouhaAPIwo3kaiyobu<enter>	今日はAPIを3回呼ぶ
+<live>APIwo2026nenn<enter>	APIを2026年
+APIwo3kaiyobu<enter>	APIを3かいよぶ
+gitwo3kaiyobu<space><enter>	gitを3回呼ぶ
+URLmo3mai<space><enter>	URLも3枚
+<live>APIwo3kaiyobu<space><enter>	APIを3回呼ぶ
+<live>kyouha3kaiyobu<enter>	今日は3回呼ぶ
+<live>sa-ba-ga3daiaru<enter>	サーバーが3台ある
+# 数字だけ・句読点・未確定の子音・live の切り替え。
+<live>APIwo3<enter>	APIを3
+<live>APIwo3.<enter>	APIを3。
+<live>APIwo3kaiyobu.<enter>	APIを3回呼ぶ。
+<live>APIwo3hogehogek<enter>	APIを3ほげほげk
+<live>APIwo3kaiURLmo<enter>	APIを3かいURLも
+<live>APIwo3kaiyobu<live><enter>	APIを3回呼ぶ
+APIwo3kaiyobu<live><enter>	APIを3回呼ぶ
+# 数字や数字のあとのかなを消しても、まっすぐ打った結果と同じ (数字を消せば Mixed に戻り、続きの小文字は助詞の続きとして判定し直す)。
+<live>gitwo3kaiyobu<bs><bs><enter>	gitを3回
+<live>gitwo3kaiyobu<bs><bs><bs><bs><bs><enter>	gitを
+<live>gitwo3kaiyobu<bs><bs><bs><bs><bs>3kaiyobu<enter>	gitを3回呼ぶ
+<live>APIwo3kai<bs><bs>mai<enter>	APIを3枚
+APIwo3kai<bs><bs>mai<enter>	APIを3まい
+<live>kyouhaAPIwo3kaiyobu<bs><bs><enter>	今日はAPIを3回
+# 数字の前に英字が続く語 (python3, ipv6, utf8) は、手前のかなの終わりに ASCII が残るあと (APItoipv6wo) と、数字の範囲 (1-3) は今までどおり。
+<live>Python3dekaku<enter>	Python3で書く
+<live>APItoipv6wo<enter>	APItoipv6wo
+<live>gitdeutf8ni<enter>	gitdeutf8に
+<live>S3niageru<enter>	S3にあげる
+<live>IPv6ni<enter>	IPv6に
+<live>gitno1-3<enter>	gitの1-3
+
+# 数字と数字のあいだの . , : / - は、打ったままの半角に戻る (数字から打った組成 3.5倍 と同じ。数字のあとの長音や中黒は区切りでしかない)。かなだけの組成も頭のあとも同じ。数字が続かない記号は 。 ・ ー のまま、数字を消すと戻る。
+<live>kyouha3.5baini<enter>	今日は3.5倍に
+<live>APIwo3.5baini<enter>	APIを3.5倍に
+<live>gitde3.5baini<enter>	gitで3.5倍に
+<live>kyouha1,000kaiyobu<enter>	今日は1,000回呼ぶ
+<live>APIwo1,000kaiyobu<enter>	APIを1,000回呼ぶ
+<live>Rustde1,000kaiyobu<enter>	Rustで1,000回呼ぶ
+<live>kyouha3:00ni<enter>	今日は3:00に
+<live>APIwo3:00ni<enter>	APIを3:00に
+<live>gitwo3:00ni<enter>	gitを3:00に
+kyouha3.5baini<enter>	きょうは3.5ばいに
+APIwo3.5baini<enter>	APIを3.5ばいに
+<live>kyouha3.<enter>	今日は3。
+<live>APIwo3.<enter>	APIを3。
+<live>kyouha3.sore<enter>	今日は3。それ
+<live>APIwo3.sore<enter>	APIを3。それ
+<live>kyouha3.5<bs><enter>	今日は3。
+<live>APIwo3.5<bs><enter>	APIを3。
+<live>APIwo3.5<bs><bs><enter>	APIを3
+<live>APIwo3.5<bs>6<enter>	APIを3.6
+APIwo3.5<bs>kai<enter>	APIを3。かい
+<live>kyouha3/4kai<enter>	今日は3/4回
+<live>APIno3/4wo<enter>	APIの3/4を
+<live>gitwo3/4kai<enter>	gitを3/4回
+<live>kyouha3-4kai<enter>	今日は3-4回
+<live>APIwo3-4kai<enter>	APIを3-4回
+<live>APIwo3.5.2<enter>	APIを3.5.2
+<live>kyouha.5<enter>	今日は。5
+<live>kyouno3/4wo<enter>	今日の3/4を
+<live>kyouha3-ban<enter>	今日は3ー版
+<live>APIwo3-ban<enter>	APIを3ー版
+
+# 辞書に 3つ / 3つの のように数字から始まる語があるときは、その語から数字を除いた つ / つの を、数字と語を分けた ツ より先に出す (Space の候補)。
+3tu<space><enter>	3つ
+3tuno<space><enter>	3つの
+3tunoriyuu<space><enter>	3つの理由
+# live: 直前に確定した数字のすぐあとで、ちょうど 2 音節の読みは、エンジンが数字 + 助数詞 1 語を第 1 候補にしたとき (日・円・分・年) だけ、2 かな以下はひらがなのままという最小の例外として変換する。句読点が続いても同じ。名詞・語尾・助詞・1 音節 (あさ・かも・に・か) はひらがなのまま。
+# 10じ の 時 は審判があるときの第 1 候補 (審判なしの engine の順は 次) なので、ここには入れない。数字の直後でも、略語の頭のあとのかなには効かない。
+<live>3niti<enter>	3日
+<live>3niti.<enter>	3日。
+<live>5hunn,<enter>	5分、
+<live>2000enn<enter>	2000円
+<live>5hunn<enter>	5分
+<live>1987nenn<enter>	1987年
+# 助数詞 + 助詞 (1 音節ずつ) も、第 1 候補が数字 + 助数詞 + 助詞 (3 + 度 + に、3 + 時に の 1 語) なら変換する。助詞でも終助詞 (て ぞ) と助数詞でない名詞 (ひに) は付けない。1 音節だけは変換しない。
+<live>3doni<enter>	3度に
+<live>3ini<enter>	3位に
+<live>3koni<enter>	3個に
+<live>3doni.<enter>	3度に。
+<live>3dono<enter>	3度の
+<live>3zi<enter>	3じ
+<live>3do<enter>	3ど
+<live>3hini<enter>	3ひに
+<live>3dote<enter>	3どて
+<live>3kamo<enter>	3かも
+<live>10kana<enter>	10かな
+<live>3asa<enter>	3あさ
+<live>3syu<enter>	3しゅ
+<live>3ni<enter>	3に
+<live>3ka<enter>	3か
+<live>10GBha<enter>	10GBは
+<live>3tuno<enter>	3つの
+<live>3tunoriyuu<enter>	3つの理由
+
+# 数字を確定したあと (数字から打つ) の記号も同じ: 組成がその記号 1 つで始まり、直前が数字のとき、数字が続くと打ったままの半角に戻る。日付・電話番号・範囲の記号が混ざらない。数字が続かない - は ー のまま。
+<live>2026/12/07ni<enter>	2026/12/07に
+2026/12/07ni<enter>	2026/12/07に
+<live>2026-12-07<enter>	2026-12-07
+<live>03-1234-5678<enter>	03-1234-5678
+<live>1-3-5<enter>	1-3-5
+<live>1/2/3<enter>	1/2/3
+<live>3/4wo<enter>	3/4を
+<live>3-4kai<enter>	3-4かい
+3-4kai<enter>	3-4かい
+<live>3-ban<enter>	3ーばん
+<live>3-<enter>	3ー
+<live>3-4<bs><enter>	3ー
+<live>12:30<enter>	12:30\n
+<live>3.5baini<enter>	3.5倍に

@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use super::dict::Dictionary;
-use super::elem::{canonical_key, Elem, CID_PROPER_NOUN, MID_BOS_EOS, MID_GENERAL};
+use super::elem::{canonical_key, include_mm_value_calculation, is_clause, Elem, CID_PROPER_NOUN, MID_BOS_EOS, MID_GENERAL};
 use super::lattice::{CandidateData, Lattice};
 use super::wise::to_hiragana;
 
@@ -83,6 +83,32 @@ fn process_clause_candidate(dict: &Dictionary, data: &CandidateData) -> Cand {
     let text: String = data.clauses.iter().map(|(c, _)| c.text.as_str()).collect();
     let (_, last_value) = data.clauses.last().expect("clauses は始点の文節を必ず持つ");
     Cand::new(text, *last_value + mm_value, data.data.clone(), Source::Full)
+}
+
+/// 語の列 `data` を文章全体の候補にしたときの value。ラティスの経路の合計 (語の value + 連接コスト) に文節ごとの意味連接コストを足す。
+/// `process_clause_candidate` と同じ値になる (経路が同じなら)。語を差し替えた列を、ラティスを引き直さずに採点するのに使う。
+/// `start_rcid` は左端の連接 ID (文頭は BOS の 0、直前の語があればその rcid)。文節の切り方は `Lattice::reg_candidate_data` と同じ。
+pub(super) fn path_value(dict: &Dictionary, start_rcid: usize, data: &[Rc<Elem>]) -> f32 {
+    let mut total = 0.0f32;
+    let mut prev_rcid = start_rcid;
+    let mut mm_value = 0.0f32;
+    let mut prev_mid = MID_BOS_EOS;
+    let mut mid = MID_BOS_EOS;
+    for (i, e) in data.iter().enumerate() {
+        total += e.value() + dict.cc(prev_rcid, e.lcid);
+        if i == 0 || !is_clause(prev_rcid, e.lcid) {
+            if (mid == MID_BOS_EOS && e.mid != MID_BOS_EOS) || include_mm_value_calculation(e) {
+                mid = e.mid;
+            }
+        } else {
+            mm_value += dict.mm(prev_mid, mid);
+            prev_mid = mid;
+            mid = if include_mm_value_calculation(e) { e.mid } else { MID_BOS_EOS };
+        }
+        prev_rcid = e.rcid;
+    }
+    mm_value += dict.mm(prev_mid, mid);
+    total + mm_value
 }
 
 /// 第 1 文節だけの候補
@@ -283,6 +309,9 @@ fn ensure_reading_match(result: &mut Vec<Cand>, whole_sentence: &[Cand], reading
 pub struct Converted {
     pub main: Vec<Cand>,
     pub first_clause: Vec<Cand>,
+    /// 全文変換の候補を、`full_count` で切る前の全件 (同じ表記は 1 件)。順は経路が EOS に着いた順。
+    /// `main` の全文候補はこの上位で、文節の差し替え (`swap`) だけが下位まで読む。
+    pub pool: Vec<Cand>,
 }
 
 /// 文章全体を変換した候補の既定の件数 (azooKey と同じ)
@@ -315,7 +344,7 @@ pub fn process(dict: &Dictionary, lattice: &Lattice, reading_katakana: &str, ful
     let empty_seen: HashSet<String> = HashSet::new();
     if clause_result.is_empty() {
         let candidates = get_unique(additional_candidates(reading_katakana), &empty_seen);
-        return Converted { main: candidates.clone(), first_clause: candidates };
+        return Converted { main: candidates.clone(), first_clause: candidates, pool: Vec::new() };
     }
 
     // 文章全体を変換した場合の候補上位 `full_count` 件
@@ -358,7 +387,7 @@ pub fn process(dict: &Dictionary, lattice: &Lattice, reading_katakana: &str, ful
     ensure_reading_match(&mut result, &whole_sentence_unique, reading_katakana);
     result.extend(first_clause_candidates);
     result.extend(word_candidates);
-    Converted { main: result, first_clause: first_clause_results }
+    Converted { main: result, first_clause: first_clause_results, pool: whole_sentence_unique }
 }
 
 #[cfg(test)]
