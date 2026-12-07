@@ -4100,12 +4100,18 @@ fn typed_after_digits(keys: &str) -> Composer<MockEngine, FakeLexicon> {
 
 #[test]
 fn 数字の直後でも_単位のあとがきれいなかなでない打鍵と_表にない子音は英語のまま() {
-    // 単位のあとに子音が残る (msec の c、cmkit の t) 間と、外来語の切れ端になる続き (file の ふぃぇ、line の ぃ) は英字のまま。表示と確定は同じ。
+    // かなにならずに残った英字 (kbyte の y) と、外来語の切れ端になる続き (file の ふぃぇ、line の ぃ) は英字のまま。表示と確定は同じ。
     // 表にない先頭の子音 (5g + 回線) は、かなが続いても単位にしない。
-    for keys in ["msec", "mbit", "kbyte", "cmkit", "mbfile", "pxline", "gkaisenn"] {
+    for keys in ["kbyte", "mbfile", "pxline", "gkaisenn"] {
         let c = typed_after_digits(keys);
         assert_eq!(c.preedit(), keys, "{keys}");
         assert_eq!(c.commit_preview(), keys, "{keys}");
+    }
+    // 打ちかけの子音は待つ (cmきt): 子音を打つたびに下線が英字へ戻らない。その代わり msec は msえc。
+    for (keys, shown) in [("cmkit", "cmきt"), ("cmkitt", "cmきっt"), ("msec", "msえc")] {
+        let c = typed_after_digits(keys);
+        assert_eq!(c.preedit(), shown, "{keys}");
+        assert_eq!(c.commit_preview(), shown, "{keys}");
     }
 }
 

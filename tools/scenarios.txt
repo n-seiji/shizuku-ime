@@ -1399,9 +1399,9 @@ kyouha60fps<enter>	きょうは60fps
 <live>5gkaisenn<enter>	5gkaisenn
 <live>3stage<enter>	3stage
 <live>3dmodel<enter>	3dmodel
-<live>5msec<enter>	5msec
-<live>3mbit<enter>	3mbit
 <live>3kbyte<enter>	3kbyte
+# 単位のあとの打ちかけの子音は待つ (下線が子音のたびに英字へ戻らない)。
+<live>10cmkit<enter>	10cmきt
 <live>5mbfile<enter>	5mbfile
 <live>1pxline<enter>	1pxline
 <live>10cm<enter>	10cm

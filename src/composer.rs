@@ -1103,9 +1103,10 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 数字を確定した直後の組成が、単位表の単位 (`end_unit_after_digits` が終えた cm) で始まり、そのあとにきれいなかな (`clean_run` が最後まで数える。外来語の切れ端 ぃ ぇ を含まない) だけが続くか。
     /// 続くかな (kitta) があれば、単位の英字は英語の合図ではない。表にない先頭の子音 (5g, 3stage) は当てはまらない。
-    /// 単位のあとに子音が残る組成 (5msec の c) は当てはまらず、未確定の子音の間も英字のまま (n だけは ん になるので除く)。
+    /// 打ちかけの子音 (10cmkit の t) は待つ: 子音のたびに下線が英字へ戻らないよう、略語のあと (PCはt) と同じに扱う。その代わり 5msec は 5msえc になる。
+    /// かなにならずに残った英字 (3kbyte の y) があれば当てはまらない。
     fn unit_then_kana(&self) -> bool {
-        if !self.engine.digits_precede() || !(self.romaji.buffer().is_empty() || self.romaji.buffer() == PENDING_N) {
+        if !self.engine.digits_precede() {
             return false;
         }
         let run = self.segments.iter().take_while(|s| s.has_ascii_kana()).count();
