@@ -12,6 +12,7 @@ pub mod lattice;
 pub mod live_backspace;
 pub mod louds;
 pub mod result;
+mod implausible;
 pub mod swap;
 pub mod typo;
 pub mod variants;
@@ -561,9 +562,9 @@ impl RustEngine {
     /// 全文候補 (Full) だけを審判で並べ替え、それぞれ元の枠に入れ直す。審判が使えなければ engine の順。
     /// `last` も同じ並びで持つので、添字と語の情報はずれない。
     /// `tail` は読みの左隣の語の右の連接 ID。None なら文頭から変換する。
-    fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<elem::Rcid>) -> Vec<String> {
+    fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<elem::Rcid>, after_english_head: bool) -> Vec<String> {
         let (entries, pool, start_rcid) = self.convert_inner(hiragana, tail);
-        let entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana));
+        let entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana), after_english_head);
         self.counter_revision = entries.first().is_some_and(|e| e.counter).then_some(revision);
         // 文節の差し替え (`swap`) は候補一覧を開くときだけ作る。ここでは、先頭と全経路を持っておくだけ (キーごとに増える仕事はない)。
         self.swap = entries
@@ -691,8 +692,18 @@ fn is_reading_text(text: &str, hiragana: &str, katakana: &str) -> bool {
     text == hiragana || text == katakana
 }
 
-/// 表示順の先頭からこの件数は落とさない (審判が最上位に置いたものと、その次点)
+/// 表示順の先頭からこの件数は、広い差 (`PRUNE_TOP_JUDGE_GAP`) の短い語の差し替えでなければ落とさない (審判が最上位に置いたものと、その次点)。先頭の 1 件は常に残す
 const PRUNE_KEEP: usize = 3;
+/// 文節の差し替えは、審判の合計が差し替え前の先頭の候補よりこれ以上低いものを出さない (手で付けた 356 の一覧で、差が 30 以上の差し替えは 148 件中、自然なもの G が 6 件、残りは不自然)。
+const SWAP_JUDGE_GAP: f64 = 30.0;
+/// 差し替えた文節に、先頭の候補にない短い語 (`short_words`) があるときの差。短い語の差し替えは同音の 1 字に替えただけの候補が多いので狭い。
+const SWAP_SHORT_JUDGE_GAP: f64 = 22.0;
+/// 2 位・3 位 (`PRUNE_KEEP` の内側) の、短い語を差し替えた候補を落とす差。それより内側の候補は 12 では 3 割の自然な表記違いを失うので広くとる。
+const PRUNE_TOP_JUDGE_GAP: f64 = 22.0;
+/// 助詞の位置に 1 音の語を書いた候補 (`implausible::writes_function_as_content`) を落とすのは、審判の合計が先頭よりこれ以上低いときだけ。
+const SLOT_JUDGE_GAP: f64 = 12.0;
+/// 漢字 1 字の語 2 つに割った候補 (`implausible::splits_word_into_kanji`) も同じ。
+const PAIR_JUDGE_GAP: f64 = 20.0;
 /// 審判の合計が最良の全文候補よりこれ以上低い、短い漢字語を含む合成候補は落とす (対数尤度の差 12 は、確からしさが 16 万分の 1)
 const PRUNE_JUDGE_GAP: f64 = 12.0;
 /// 短い漢字語を含まない合成候補 (内容語がどれも 3 音以上) は、稀な語でも実在することが多い (較正します、鍼灸連絡して) ので、もっと離れるまで残す
@@ -701,16 +712,18 @@ const PRUNE_JUDGE_GAP_LONG: f64 = 35.0;
 const PRUNE_VALUE_GAP: f64 = 15.0;
 /// 読みがこの音数以下の漢字・数字の語は「短い語」。同音の語を差し替えただけの候補 (賈詡にします、偈っしょ、八畝第) はこれを含む
 const SHORT_RUBY: usize = 2;
-
 /// 末尾の `。、？！」』` (`append_punct` が足した語) を除いた語。
 fn words_before_punct(data: &[Rc<elem::Elem>]) -> &[Rc<elem::Elem>] {
     let n = data.iter().rposition(|e| !e.ruby.chars().all(|c| TRAILING_PUNCT.contains(c))).map_or(0, |p| p + 1);
     &data[..n]
 }
 
-/// 読みが 2 音以下で、表記が漢字・数字・英字・カタカナを含む語 (ひらがなだけの語と記号は含まない。し・ます・を・にします のような機能語や 、 は短い語ではない)。
+/// 読みが 2 音以下で、表記が漢字・数字・英字・カタカナを含む語、または 2 拍以下 (拗音は前の字と合わせて 1 拍) で読む漢字 1 字の語 (ひらがなだけの語と記号は含まない。し・ます・を・にします のような機能語や 、 は短い語ではない)。
+/// 拍で数える 1 字の語は音読み (強 供 教) を含み、3 拍の訓読み (兎 うさぎ、迎 むかえ、頭 あたま) を含まない。
 fn is_short_word(e: &elem::Elem) -> bool {
-    e.ruby_len <= SHORT_RUBY && e.word.chars().any(char::is_alphanumeric) && !e.word.chars().all(|c| matches!(c, '\u{3041}'..='\u{309F}'))
+    let kana_only = e.word.chars().all(elem::is_hiragana);
+    let morae = e.ruby.chars().filter(|c| !matches!(c, 'ャ' | 'ュ' | 'ョ')).count();
+    (e.ruby_len <= SHORT_RUBY && e.word.chars().any(char::is_alphanumeric) && !kana_only) || (e.word_len == 1 && morae <= SHORT_RUBY && e.word.chars().all(elem::is_kanji))
 }
 
 /// 短い語の (読みの先頭からの音数, 表記)。同じ位置に同じ語があるかで、最良の候補と見比べる。
@@ -728,25 +741,46 @@ fn short_words(words: &[Rc<elem::Elem>]) -> Vec<(usize, &str)> {
 
 /// 明らかに違う候補を表示から外す。外すのは句読点を除いて 2 語以上でできた合成候補だけで、次は残す。
 /// 先頭の `PRUNE_KEEP` 件、1 語で読み全体を覆う候補 (同音語の一覧は読みが 1 語のときの正解そのもの。`kaku.` の 各。 も同じ)、`Additional`、読みそのままのひらがな・カタカナ (出どころが全文でも `Additional` でも。`append_tail` は同じ表示の複製を捨てるので、ひらがなが全文候補として残っていることがある)。
+/// 先頭の候補と形を比べて落とすもの (結合文字の濁点、助詞の位置に書いた 1 音の内容語、漢字 1 字の語を並べて割った語) は `implausible`。2 位・3 位は、短い語を差し替えて審判の合計が `PRUNE_TOP_JUDGE_GAP` 離れたものだけ落とす。
 /// 審判の合計が使える候補は最良の全文候補と比べる。差の上限は、最良の候補にない短い語 (同じ位置に同じ語がない。`ほんをこうせいします` の 本 は最良にもあるので数えない) を含めば `PRUNE_JUDGE_GAP`、含まなければ `PRUNE_JUDGE_GAP_LONG`。
 /// 審判が動いたのに合計を持たない合成候補 (tail の語句候補、先頭の FirstClause) は、そういう短い語を含まず engine の value が `PRUNE_VALUE_GAP` 以内のものだけ残す。
 /// 審判が動かなかったとき (読み込み中・失敗) は、すべて engine の value を `PRUNE_VALUE_GAP` で比べる。
-fn prune_implausible(entries: Vec<Entry>, hiragana: &str, katakana: &str) -> Vec<Entry> {
+fn prune_implausible(entries: Vec<Entry>, hiragana: &str, katakana: &str, after_english_head: bool) -> Vec<Entry> {
     let full = || entries.iter().filter(|e| e.cand.source == result::Source::Full);
     let best_total = full().filter_map(|e| e.judge_total).fold(f64::NEG_INFINITY, f64::max);
     let judged = best_total.is_finite();
     let best_value = full().map(|e| f64::from(e.cand.value)).fold(f64::NEG_INFINITY, f64::max);
     let best = full().filter(|e| e.judge_total.is_some()).max_by(|a, b| a.judge_total.partial_cmp(&b.judge_total).unwrap_or(std::cmp::Ordering::Equal)).or_else(|| full().next());
     let best_short = best.map(|e| short_words(words_before_punct(&e.cand.data))).unwrap_or_default();
+    let first = entries.first().filter(|e| e.cand.source == result::Source::Full).map(|e| e.cand.data.as_slice());
     let keep: Vec<bool> = entries
         .iter()
         .enumerate()
         .map(|(i, e)| {
             let words = words_before_punct(&e.cand.data);
-            if i < PRUNE_KEEP || words.len() <= 1 || e.cand.source == result::Source::Additional || is_reading_text(&e.cand.text, hiragana, katakana) {
+            let plain = e.cand.source == result::Source::Additional || is_reading_text(&e.cand.text, hiragana, katakana);
+            if i > 0 {
+                // 結合文字の濁点・半濁点が付いた候補 (の゙) は、辞書の異体で誰も書かない。
+                if e.cand.text.contains(['\u{3099}', '\u{309A}']) {
+                    return false;
+                }
+                // 先頭の候補と形を比べる (`implausible`): 順位によらず落とす。1 語の一覧 (の -> 野 乃) は、英単語のあとの助詞 (Git野) のときだけ。
+                // 審判の合計が先頭に近いもの (田舎出の人、西川) は、実在の語のことが多いので残す。合計のない候補は形だけで決める。
+                let total_gap = e.judge_total.map(|t| best_total - t);
+                let slot = |f: &[Rc<elem::Elem>]| (words.len() > 1 || after_english_head) && total_gap.is_none_or(|g| g >= SLOT_JUDGE_GAP) && implausible::writes_function_as_content(&e.cand.data, f);
+                let split = |f: &[Rc<elem::Elem>]| total_gap.is_none_or(|g| g >= PAIR_JUDGE_GAP) && implausible::splits_word_into_kanji(&e.cand.data, f);
+                if !plain && first.is_some_and(|f| slot(f) || split(f)) {
+                    return false;
+                }
+            }
+            if words.len() <= 1 || plain {
                 return true;
             }
             let swapped = short_words(words).iter().any(|w| !best_short.contains(w));
+            if i < PRUNE_KEEP {
+                // 2 位・3 位は、短い語を差し替えただけで審判の合計が大きく離れたものだけ落とす。
+                return i == 0 || !swapped || e.judge_total.is_none_or(|total| total >= best_total - PRUNE_TOP_JUDGE_GAP);
+            }
             let near_value = f64::from(e.cand.value) >= best_value - PRUNE_VALUE_GAP;
             match e.judge_total {
                 Some(total) => total >= best_total - if swapped { PRUNE_JUDGE_GAP } else { PRUNE_JUDGE_GAP_LONG },
@@ -761,18 +795,18 @@ fn prune_implausible(entries: Vec<Entry>, hiragana: &str, katakana: &str) -> Vec
 impl CandidateEngine for RustEngine {
     /// 組成の先頭の読み。直前に確定した語 (`set_context` の連接 ID) の続きとして変換する。
     fn convert(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
-        self.convert_from(revision, hiragana, self.tail)
+        self.convert_from(revision, hiragana, self.tail, false)
     }
 
     /// 英単語や固定した語のあとの読み。直前に確定した語の続きではないので、連接 ID を使わず文頭から変換する。
     fn convert_after_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
-        self.convert_from(revision, hiragana, None)
+        self.convert_from(revision, hiragana, None, false)
     }
 
     /// 英単語のあとの読み。英単語を名詞と見なし、その右の連接 ID (`KkcCore::suru_noun_rcid`) の続きとして変換する (merge + した → mergeした)。引けなければ `convert_after_head` と同じ。
     fn convert_after_english_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
         let left = self.core.as_ref().and_then(|core| core.suru_noun_rcid());
-        self.convert_from(revision, hiragana, left)
+        self.convert_from(revision, hiragana, left, true)
     }
 
     fn cancel(&mut self) {
@@ -783,7 +817,7 @@ impl CandidateEngine for RustEngine {
 
     /// 直近の変換 (`revision`) の先頭の 1 文節を別の全文経路の文節に替えた候補を、`last` の後ろに足して (添字, 表記) で返す。候補一覧を開くときだけ呼ぶ。
     /// `shown` は一覧に入れる表記の全部で、先頭の候補 (直近の変換が返した第 1 候補) を含まなければ何も返さない (英単語が前に付く、矢印の置き換えなど、一覧が変換結果そのままでないとき)。
-    /// 重複は `swap::key` (全角半角を揃える) で見る。並びは審判の合計の高い順。合計の差では絞らない (不自然な候補と正しい候補を分けられず、効果だけが減った)。審判が使えなければ何も返さない。
+    /// 重複は `swap::key` (全角半角を揃える) で見る。並びは審判の合計の高い順。合計が先頭より `SWAP_JUDGE_GAP` (短い語を差し替えたものは `SWAP_SHORT_JUDGE_GAP`) 以上低いもの、助詞の位置の 1 音の語や漢字 1 字の語 2 つに割ったもの (`implausible`) は出さない。審判が使えなければ何も返さない。
     fn swapped_candidates(&mut self, revision: u64, shown: &[String]) -> Vec<(usize, String)> {
         let (Some(core), Some(base), Some((last_revision, data))) = (&self.core, self.swap.as_mut(), self.last.as_mut()) else {
             return Vec::new();
@@ -807,7 +841,21 @@ impl CandidateEngine for RustEngine {
                 scores.extend(cands.iter().map(|c| c.value));
                 let judged = (self.judge)(&self.context, &refs, &scores).filter(|j| is_permutation(&j.order, texts.len()) && j.totals.len() == texts.len());
                 if let Some(j) = judged {
-                    let mut keep: Vec<(f64, result::Cand)> = cands.into_iter().zip(j.totals[1..].iter().copied()).map(|(c, t)| (t, c)).collect();
+                    let floor = j.totals[0] - SWAP_JUDGE_GAP;
+                    let short_floor = j.totals[0] - SWAP_SHORT_JUDGE_GAP;
+                    let best_short = short_words(words_before_punct(&base.best.data));
+                    let mut keep: Vec<(f64, result::Cand)> = cands
+                        .into_iter()
+                        .zip(j.totals[1..].iter().copied())
+                        .filter(|(c, t)| *t >= floor && (*t >= short_floor || !short_words(words_before_punct(&c.data)).iter().any(|w| !best_short.contains(w))))
+                        .filter(|(c, t)| {
+                            let gap = j.totals[0] - t;
+                            let slot = gap >= SLOT_JUDGE_GAP && implausible::writes_function_as_content(&c.data, &base.best.data);
+                            let split = gap >= PAIR_JUDGE_GAP && implausible::splits_word_into_kanji(&c.data, &base.best.data);
+                            !slot && !split
+                        })
+                        .map(|(c, t)| (t, c))
+                        .collect();
                     keep.sort_by(|a, b| b.0.total_cmp(&a.0));
                     for (_, cand) in keep {
                         made.push((data.len(), cand.text.replace('\u{1F}', "")));
@@ -1351,7 +1399,8 @@ mod tests {
         let base = core.convert_all("いっとうがし");
         let n_full = base.main.iter().take(TOP_N).filter(|c| c.source == result::Source::Full).count();
         let mut e = RustEngine::with_core(core.clone()).with_judge(no_judge);
-        let cands = e.convert(1, "いっとうがし");
+        // 間引く前の並びで見る (間引きは別のテスト)
+        let cands: Vec<String> = e.convert_entries("いっとうがし", None).iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect();
         let shown_base: Vec<String> = base.main.iter().take(TOP_N).map(|c| c.text.replace('\u{1F}', "")).collect();
         let i = index_of(&cands, "一棟貸し");
         assert!(i >= n_full, "派生候補は元の全文候補より前に出ない");
@@ -1588,6 +1637,57 @@ mod tests {
             assert_eq!(done.text, want);
             assert!(done.tail.is_some(), "{want}: 最後の語の連接 ID が取れる");
         }
+    }
+
+    thread_local! {
+        static SWAP_GAP: Cell<f64> = const { Cell::new(0.0) };
+    }
+
+    /// 先頭を 0、差し替えを `SWAP_GAP` だけ低い合計で返す審判。差し替えを作る呼び出し (先頭 + 差し替えだけ) は `SWAP_CALL` で見分ける。
+    fn swaps_at_gap(context: &str, texts: &[&str], scores: &[f32]) -> Option<Judged> {
+        if !SWAP_CALL.with(Cell::get) {
+            return order_only_identity(context, texts, scores);
+        }
+        let totals = (0..texts.len()).map(|i| if i == 0 { 0.0 } else { -SWAP_GAP.with(Cell::get) }).collect();
+        Some(Judged { order: (0..texts.len()).collect(), totals })
+    }
+
+    /// 全差し替えを、先頭より `gap` 低い合計で作ったときの表記。
+    fn swaps_with_gap(core: &Rc<KkcCore>, gap: f64) -> Vec<String> {
+        let mut e = RustEngine::with_core(core.clone()).with_judge(swaps_at_gap);
+        let shown = e.convert(7, SWAP_READING);
+        SWAP_GAP.with(|g| g.set(gap));
+        SWAP_CALL.with(|f| f.set(true));
+        let swaps = e.swapped_candidates(7, &shown);
+        SWAP_CALL.with(|f| f.set(false));
+        swaps.into_iter().map(|(_, t)| t).collect()
+    }
+
+    #[test]
+    fn 差し替えは審判の合計が先頭より30離れたら出さず_短い語を替えたものは22で出さない() {
+        let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+        let near = swaps_with_gap(&core, 5.0);
+        assert!(near.iter().any(|t| t.contains('居')), "近ければ 居 (い) の差し替えも出る: {near:?}");
+        let mid = swaps_with_gap(&core, 25.0);
+        assert!(!mid.is_empty() && mid.iter().all(|t| near.contains(t)), "25 離れても短い語のない差し替えは出る: {mid:?}");
+        assert!(mid.iter().all(|t| !t.contains('居')), "短い語 居 を替えたものは 22 を超えたら出ない: {mid:?}");
+        assert!(swaps_with_gap(&core, 31.0).is_empty(), "30 を超えたら 1 件も出ない");
+    }
+
+    #[test]
+    fn 差し替えにも漢字1字の語を2つ並べた形の判定を審判の合計が20離れたときからかける() {
+        let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+        let swaps = |gap: f64| {
+            let mut e = RustEngine::with_core(core.clone()).with_judge(swaps_at_gap);
+            let shown = e.convert(7, "ほんばんのさーばーをさいきどうした");
+            SWAP_GAP.with(|g| g.set(gap));
+            SWAP_CALL.with(|f| f.set(true));
+            let made = e.swapped_candidates(7, &shown);
+            SWAP_CALL.with(|f| f.set(false));
+            made.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+        };
+        assert!(swaps(10.0).iter().any(|t| t.starts_with("本板のサーバー")), "10 離れなら 本|板 も出る");
+        assert!(swaps(21.0).iter().all(|t| !t.starts_with("本板") && !t.starts_with("本盤")), "21 離れた 本|板 は割った語として落ちる (短い語の 22 には届かない)");
     }
 
     #[test]
@@ -1993,15 +2093,14 @@ mod tests {
         assert!(main.len() > TOP_N);
         assert!(main[..TOP_N].iter().all(|c| c.source == result::Source::Full), "先頭 {TOP_N} 件は全文候補だけ");
         let mut e = RustEngine::with_core(core.clone()).with_judge(no_judge);
-        let shown = e.convert(1, reading);
+        // 間引く前の並びで見る (間引きは別のテスト)
+        let shown = e.convert_entries(reading, None);
         let head = head_len(&core, reading);
         assert!(shown.len() > head);
         let want = dict::to_katakana(reading);
-        for i in 0..shown.len() {
-            let ruby: String = e.words(1, i).unwrap().iter().map(|(_, r)| r.as_str()).collect();
-            if i >= head {
-                assert_eq!(ruby, want, "tail は読み全体を覆う");
-            }
+        for entry in &shown[head..] {
+            let ruby: String = entry.cand.data.iter().map(|e| e.ruby.as_str()).collect();
+            assert_eq!(ruby, want, "tail は読み全体を覆う");
         }
     }
 
@@ -2369,7 +2468,7 @@ mod tests {
             entry(&[("較正", "コウセイ"), ("し", "シ"), ("ます", "マス")], -28.0, Full, Some(-59.0)),
             entry(&[("較正", "コウセイ"), ("し", "シ"), ("ます", "マス")], -28.0, Full, Some(-66.5)),
         ]);
-        let shown = prune_implausible(list, "よみ", "ヨミ");
+        let shown = prune_implausible(list, "よみ", "ヨミ", false);
         assert_eq!(shown.iter().map(|e| e.judge_total).collect::<Vec<_>>(), [Some(-30.0), Some(-31.0), Some(-32.0), Some(-41.0), Some(-59.0)]);
     }
 
@@ -2383,6 +2482,12 @@ mod tests {
         assert!(!is_short_word(&word("し", "シ")), "ひらがなの機能語は短い語ではない");
         assert!(!is_short_word(&word("、", "、")), "記号は短い語ではない");
         assert!(!is_short_word(&word("換字", "カンジ")));
+        assert!(is_short_word(&word("強", "キョウ")), "漢字 1 字は 2 拍まで (拗音は 1 拍)");
+        assert!(!is_short_word(&word("兎", "ウサギ")), "訓読みの普通の語は短い語ではない");
+        assert!(!is_short_word(&word("迎", "ムカエ")));
+        assert!(is_short_word(&word("十", "ジュウ")), "漢数字も短い語 (五連絡 の 五 は ご の差し替え)");
+        assert!(!is_short_word(&word("強", "キョウジ")), "3 拍");
+        assert!(!is_short_word(&word("今日", "キョウ")), "2 字の語は 2 音まで");
     }
 
     #[test]
@@ -2392,22 +2497,22 @@ mod tests {
         let best = |w: &str| entry(&[(w, "ホン"), ("を", "ヲ"), ("構成", "コウセイ")], -10.0, Full, Some(-30.0));
         let mut same = list.clone();
         same[0] = best("本");
-        assert_eq!(prune_implausible(same, "よみ", "ヨミ").len(), 4, "本 は最良にもある");
+        assert_eq!(prune_implausible(same, "よみ", "ヨミ", false).len(), 4, "本 は最良にもある");
         let mut other = list;
         other[0] = best("品");
-        assert_eq!(prune_implausible(other, "よみ", "ヨミ").len(), 3, "本 は最良になく、29 離れている");
+        assert_eq!(prune_implausible(other, "よみ", "ヨミ", false).len(), 3, "本 は最良になく、29 離れている");
     }
 
     #[test]
-    fn 先頭の三件は遠くても落とさない() {
+    fn 先頭の三件は短い語の差し替えでなければ遠くても落とさない() {
         use result::Source::Full;
         let list = vec![
             entry(&[("審判", "シンパン"), ("の", "ノ")], -10.0, Full, Some(-30.0)),
-            entry(&[("遠", "エン"), ("い", "イ")], -40.0, Full, Some(-190.0)),
-            entry(&[("遠", "エ"), ("い", "イ")], -41.0, Full, Some(-191.0)),
-            entry(&[("遠", "エ"), ("い", "イ")], -42.0, Full, Some(-192.0)),
+            entry(&[("遠方", "エンポウ"), ("い", "イ")], -40.0, Full, Some(-190.0)),
+            entry(&[("遠方", "エンポウ"), ("い", "イ")], -41.0, Full, Some(-191.0)),
+            entry(&[("遠方", "エンポウ"), ("い", "イ")], -42.0, Full, Some(-192.0)),
         ];
-        assert_eq!(prune_implausible(list, "よみ", "ヨミ").len(), 3);
+        assert_eq!(prune_implausible(list, "よみ", "ヨミ", false).len(), 3);
     }
 
     #[test]
@@ -2420,7 +2525,7 @@ mod tests {
             entry(&[("軌間", "キカン"), ("が", "ガ"), ("。", "。")], -60.0, Full, Some(-99.0)),
             entry(&[("遠", "エ"), ("い", "イ"), ("。", "。")], -60.0, Full, Some(-99.0)),
         ]);
-        assert_eq!(texts(&prune_implausible(list, "かく。", "カク。"))[3..], ["各。", "斯く。", "郭！？"]);
+        assert_eq!(texts(&prune_implausible(list, "かく。", "カク。", false))[3..], ["各。", "斯く。", "郭！？"]);
     }
 
     #[test]
@@ -2432,7 +2537,7 @@ mod tests {
             entry(&[("遠所", "エンジョ"), ("です", "デス")], -11.0 - PRUNE_VALUE_GAP as f32 - 1.0, FirstClause, None),
             entry(&[("審判", "シンパン"), ("済み", "ズミ")], -40.0, Full, Some(-40.0)),
         ]);
-        let shown = prune_implausible(list, "よみ", "ヨミ");
+        let shown = prune_implausible(list, "よみ", "ヨミ", false);
         assert_eq!(texts(&shown)[3..], ["近所です", "審判済み"]);
     }
 
@@ -2447,7 +2552,7 @@ mod tests {
             entry(&[("遠", "エ"), ("い", "イ")], -25.5, Full, None),
             entry(&[("遠", "エ"), ("い", "イ")], -30.0, FirstClause, None),
         ];
-        assert_eq!(texts(&prune_implausible(list, "よみ", "ヨミ"))[3..], ["近い"]);
+        assert_eq!(texts(&prune_implausible(list, "よみ", "ヨミ", false))[3..], ["近い"]);
     }
 
     #[test]
@@ -2458,7 +2563,7 @@ mod tests {
             entry(&[("ヨ", "ヨ"), ("ミ", "ミ")], -60.0, FirstClause, None),
             entry(&[("読", "ヨ"), ("み", "ミ")], -60.0, Full, Some(-95.0)),
         ]);
-        assert_eq!(texts(&prune_implausible(list, "よみ", "ヨミ"))[3..], ["よみ", "ヨミ"]);
+        assert_eq!(texts(&prune_implausible(list, "よみ", "ヨミ", false))[3..], ["よみ", "ヨミ"]);
     }
 
     #[test]
@@ -2559,5 +2664,77 @@ mod tests {
                 assert!(!shown.iter().any(|t| t == bad), "{reading}: {bad} が残っている: {shown:?}");
             }
         }
+    }
+
+    /// 品詞 ID つきの `entry`。`words` は (表記, 読み, 左 ID, 右 ID)。
+    fn entry_ids(words: &[(&str, &str, usize, usize)], value: f32, source: result::Source, judge_total: Option<f64>) -> Entry {
+        let text: String = words.iter().map(|w| w.0).collect();
+        let data = words.iter().map(|w| Rc::new(elem::Elem::new(w.0.to_string(), w.1.to_string(), w.2, w.3, 0, -5.0))).collect();
+        Entry { cand: result::Cand::new(text, value, data, source), judge_total, counter: false }
+    }
+
+    #[test]
+    fn 先頭で助詞の位置に助詞の読みの短い内容語を書いた候補は順位によらず落とす() {
+        use result::Source::Full;
+        let list = vec![
+            entry_ids(&[("結果が", "ケッカガ", 1314, 148)], -10.0, Full, Some(-30.0)),
+            entry_ids(&[("結果", "ケッカ", 1314, 1314), ("画", "ガ", 1298, 1298)], -20.0, Full, Some(-45.0)),
+            entry_ids(&[("血管", "ケッカ", 1285, 1285), ("が", "ガ", 148, 148)], -21.0, Full, Some(-46.0)),
+        ];
+        let shown = prune_implausible(list, "けっかが", "ケッカガ", false);
+        assert_eq!(texts(&shown), ["結果が", "血管が"], "2 位でも 結果画 は落とす");
+    }
+
+    #[test]
+    fn 助詞の位置の語でも審判の合計が先頭に近ければ残す() {
+        use result::Source::Full;
+        let best = || entry_ids(&[("田舎", "イナカ", 1285, 1285), ("で", "デ", 149, 149), ("の人", "ノヒト", 368, 1285)], -10.0, Full, Some(-30.0));
+        let city = |total: f64| entry_ids(&[("田舎", "イナカ", 1285, 1285), ("出", "デ", 1285, 1285), ("の人", "ノヒト", 368, 1285)], -20.0, Full, Some(total));
+        assert_eq!(prune_implausible(vec![best(), city(-40.0)], "よみ", "ヨミ", false).len(), 2, "10 離れた 田舎出の人 は実在の語");
+        assert_eq!(prune_implausible(vec![best(), city(-43.0)], "よみ", "ヨミ", false).len(), 1, "13 離れたら落とす");
+    }
+
+    #[test]
+    fn 漢字を2つ並べた候補も審判の合計が20以上離れたときだけ落とす() {
+        use result::Source::Full;
+        let best = || entry_ids(&[("西川", "ニシカワ", 1285, 1285), ("です", "デス", 460, 460)], -10.0, Full, Some(-30.0));
+        let split = |total: f64| entry_ids(&[("西", "ニシ", 1285, 1285), ("川", "カワ", 1285, 1285), ("です", "デス", 460, 460)], -20.0, Full, Some(total));
+        assert_eq!(prune_implausible(vec![best(), split(-45.0)], "よみ", "ヨミ", false).len(), 2, "15 離れた 西|川 は残す");
+        assert_eq!(prune_implausible(vec![best(), split(-51.0)], "よみ", "ヨミ", false).len(), 1, "21 離れたら落とす");
+    }
+
+    #[test]
+    fn 英単語のあとの助詞は同音の一覧にしない_ただし英単語のあとでなければ残す() {
+        use result::Source::Full;
+        let list = || {
+            vec![
+                entry_ids(&[("の", "ノ", 368, 368)], -4.0, Full, Some(-22.0)),
+                entry_ids(&[("野", "ノ", 1285, 1285)], -13.0, Full, Some(-36.0)),
+                entry_ids(&[("乗", "ノ", 1285, 1285)], -16.0, Full, Some(-42.0)),
+            ]
+        };
+        assert_eq!(texts(&prune_implausible(list(), "の", "ノ", true)), ["の"], "Git野 Git乗 は誰も書かない");
+        assert_eq!(texts(&prune_implausible(list(), "の", "ノ", false)), ["の", "野", "乗"], "の だけを打ったときの同音語の一覧は残す");
+    }
+
+    #[test]
+    fn 結合文字の濁点が付いた候補は落とす() {
+        use result::Source::Word;
+        let list = with_head(vec![entry(&[("の\u{3099}", "ノ")], -20.0, Word, None), entry(&[("野", "ノ")], -21.0, Word, None)]);
+        assert_eq!(texts(&prune_implausible(list, "の", "ノ", false))[3..], ["野"]);
+    }
+
+    #[test]
+    fn 二位と三位は短い語の差し替えで審判の合計が22離れたときだけ落とす() {
+        use result::Source::Full;
+        let list = |total: f64| {
+            vec![
+                entry(&[("今日", "キョウ"), ("は", "ハ"), ("休み", "ヤスミ")], -10.0, Full, Some(-30.0)),
+                entry(&[("今日", "キョウ"), ("は", "ハ"), ("休", "ヤスミ")], -12.0, Full, Some(-32.0)),
+                entry(&[("強", "キョウ"), ("は", "ハ"), ("休み", "ヤスミ")], -20.0, Full, Some(total)),
+            ]
+        };
+        assert_eq!(prune_implausible(list(-51.0), "よみ", "ヨミ", false).len(), 3, "21 離れは残す");
+        assert_eq!(prune_implausible(list(-53.0), "よみ", "ヨミ", false).len(), 2, "23 離れで短い語の差し替え");
     }
 }
