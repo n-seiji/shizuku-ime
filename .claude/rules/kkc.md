@@ -54,7 +54,7 @@ paths:
 - Base T: the first candidate `convert` returned (judge-first: judged and promoted). Clauses: `elem::is_clause(prev.rcid, node.lcid)` on `Cand.data`, range in kana from `ruby_len`. For each other pool path and each of its clauses with the same range and different text as a clause of T: T with it replaced. One swap only.
 - General conditions: a clause counts only if it holds kana or kanji (a symbol / punctuation / ASCII / digit clause is neither counted for "at least two clauses" nor swapped nor a replacement: `kyou@` adds nothing); duplicates by `swap::key` = NFKC (３回 = 3回, so 今日は３回呼ぶ is not new); no typo-corrected path; `SWAP_MAX` (4) best engine values go to the judge.
 - Value: `T.value + path_value(new) - path_value(T)` (`result::path_value`: element values + connection costs from the start id + clause mm costs = the lattice's `Cand.value`, test `a_swapped_value_is_the_lattice_value_of_the_same_path`).
-- Judge: T and the swaps in one call, only to order the swaps (highest total first). No judge: no swaps. Cost: one call on Space (26 of 30 sentences; median 1.5 ms, max 7.2), none while typing. No threshold on the total: a gap of 12 against T left 4 better typist sentences of 10 and still let 5 unnatural entries of 6 through (see Measured).
+- Judge: T and the swaps in one call, only to order the swaps (highest total first). No judge: no swaps. Cost: one call on Space (26 of 30 sentences; median 1.5 ms, max 7.2), none while typing. Two floors on the total (`SWAP_JUDGE_GAP` 30; `SWAP_SHORT_JUDGE_GAP` 22 when the swapped clause holds a short word the first candidate lacks, `short_words`); see Junk measured below. A gap of 12 left 4 better typist sentences of 10 and still let 5 unnatural entries of 6 through (see Measured).
 - The composer appends them after everything else in the list (engine, kana fallback, raw, loanwords, emoji, symbols), so the old list is a prefix of the new one (test `clause_swaps_are_appended_after_the_whole_list_and_move_nothing`, composer-level; 300 lists, judge on and off: 0 violations). Digit picks and Space counts of old candidates do not change.
 - The judge ms the simulator prints accumulates until read (`judge::take_last_ms`).
 
@@ -67,7 +67,7 @@ Measured (dev corpus, 922 sentences, judge on; old = main at fe924d3; typist = `
 - Checks: the six `mise` checks without a judge, and `scenarios`, `characterization`, `learning_scenarios` with the judge, are unchanged.
 
 **Known limits**
-- Most swaps are not natural sentences (about four in five). Neither the engine value nor the judge total separates them from a real alternative, so they are bounded only by `SWAP_MAX` and by sitting after everything else. They skip `prune_implausible` and `MAX_SHOWN`: a list can be 4 entries longer than before.
+- Most swaps are not natural sentences (about four in five). The judge floors above (30 / 22) drop the far ones; what is left is bounded by `SWAP_MAX` and by sitting after everything else. They skip `prune_implausible` and `MAX_SHOWN` (a list can be 4 entries longer than before) but go through `implausible::writes_function_as_content` and `splits_word_into_kanji` against the first candidate.
 - One swap, same-range clauses only; 166 of 1675 clauses stay retype.
 - A swap sits at the end of the list: reached by Space presses (rank 10 and later) or the arrows.
 
@@ -75,9 +75,9 @@ Measured (dev corpus, 922 sentences, judge on; old = main at fe924d3; typist = `
 
 `prune_implausible` drops composites (2+ words, a trailing `。、？！」』` run not counted: `words_before_punct`) far behind the best Full.
 
-- Always kept: first `PRUNE_KEEP` (3); one-word (`kaku` keeps 32); `Additional`; the hiragana or katakana reading (`append_tail` drops its `Additional` twin; pruning it lost みず).
+- Always kept: the top; one-word (`kaku` keeps 32); `Additional` (but not the combining-mark rule below); the hiragana or katakana reading (`append_tail` drops its `Additional` twin; pruning it lost みず). Ranks 2 and 3 (`PRUNE_KEEP`) go only when they swap in a short word and the judge total is `PRUNE_TOP_JUDGE_GAP` (22) behind; the gap rules below do not apply to them.
 - Why not one gap: junk (賈詡にします) and rare real words (較正します) both sit 15 to 22 behind, at equal dictionary values (賈詡, 厚生 -12.1); the swapped word's reading length differs.
-- `is_short_word`: at most `SHORT_RUBY` (2) kana of reading, with a letter, kanji, digit or katakana, not hiragana-only (not ます, 、; katakana so 確認しマス is strict).
+- `is_short_word`: at most `SHORT_RUBY` (2) kana of reading, with a letter, kanji, digit or katakana, not hiragana-only (not ます, 、; katakana so 確認しマス is strict); or one kanji read in 2 morae or fewer (a contracted sound counts as one mora: 強 供 教 in 山田さんは強休みです; 3-mora kun readings such as 兎 迎 薬 are ordinary words and stay out).
 - A swap only if the best Full lacks it at that offset (`short_words`): shared 本 (ほんをこうせいします) is no swap.
 - Judged: `Judged.totals` from `judge::rerank` (engine + log-likelihood). Swap: drop beyond `PRUNE_JUDGE_GAP` (12); no swap: beyond `PRUNE_JUDGE_GAP_LONG` (35).
 - Corrected totals carry `JUDGE_EXTRA`: gap minus 8, competing mostly among themselves (intended).
@@ -95,8 +95,33 @@ Measured (577 typo words, sentences, seed chunks; judge on):
 - `SHIZUKU_SIM_TIMING` (1288 keys): median 7.0 -> 7.3 ms, judge keys 12.4 -> 12.3 ms (noise).
 
 **Known limits**
-- Not done: a 1-kanji 3-kana word as short (京は): average moved 0.1.
+- Not done: a 1-kanji word of 4 or more kana as short.
 - A FirstClause candidate in the head drops the rest of the reading on commit. Rare on long readings (15 Full slots push it to the tail filter); possible on short ones (cap 5).
+
+### Shape rules (`src/kkc/implausible.rs`)
+
+Compared with the first candidate (`entries[0]`, Full), for every entry but the top, in `prune_implausible` (before the `Additional` / reading-form exemption, so those are only exempt from the shape rules, not from the combining-mark rule) and, after the judge, for clause swaps. They read ids and the judge total only; no judge call is added.
+
+- Function slot (`writes_function_as_content`): the first candidate has a noun particle (`elem::is_noun_particle`: case particles が で と に へ を から より, binding particles は も and the classical や, the attributive の; adverbial particles まで ほど など, sentence-final and conjunctive particles are not in it) as a hiragana word, or as the hiragana tail of a content word (結果が, 画面の). The tail is all the trailing hiragana of the word, okurigana included (遊びに gives び + に), and the slot is at most `SLOT_RANGE_MAX` (2) kana. A word of the candidate inside the slot with `SLOT_WORD_MAX` (1) kana of reading and no hiragana in its surface is junk (結果画, 図書館出, 免許ノ, 契約之), unless the first candidate has the same word there, or its `lcid` is a noun suffix for person or place names (`NAME_SUFFIX_CIDS` 1302-1303) or a verb continuative form (`CID_VERB_STEM` 625: 母親似). It applies only when the judge total is `SLOT_JUDGE_GAP` (12) or more behind the first candidate, or the candidate has no total: 田舎出の人 (10.4 behind), 牛すじ煮 (10.5), 東大出の社員 (6.3), MIT出 (6.2) stay; the junk of the class (結果画, 免許ノ) is 15 or more behind.
+- What it leaves alone on purpose: 2-kana words (資料等, 5分程, 東京から大阪迄, 今後共); words with okurigana (貸し, 刷る, 合っ: 一棟貸し and 方法で合っ are real); slots of 3 or more kana (なそう, ありません: 翁草); か ない や (AI化, 無い, クレープ屋 are real: not noun particles). Suffix cids 1297-1305 as a whole (画 出 煮 派 are 1298, the id of the junk 結果画) cannot be excluded: that costs 77 J on the labeled lists; the judge gap does the separating.
+- A one-word list is judged by this rule only after an English head (`convert_after_english_head`: Git野 Git乗 Git之). The same list for `no` alone (野 乃) stays.
+- Kanji split (`splits_word_into_kanji`): two adjacent one-kanji words (at most `PAIR_WORD_MAX` (2) kana each; not numerals, counters (`CID_COUNTER`), person / place name suffixes or particle ids) at a range where the first candidate has no such pair: 本|板 for 本番, 変数|銘, 説|族が. 十|人, 年|第 (1921年第二) and 人|程 are not pairs; 翁|草 (3 kana) is not. It applies only when the judge total is `PAIR_JUDGE_GAP` (20) or more behind (or missing): the real compounds the dictionary only has as two words, 西川 (9.1 behind), 金物 (4.6), 山路 (14.5), 滝壺 (14.7), 手脚 (18.2), stay; excluding all suffix cids instead drops the rule from 45 J to 10.
+- Combining dakuten / handakuten in the text (`の゙`): dictionary variants nobody writes; dropped in any case, `Additional` included.
+- Not run on the digit path (`3ninnde`: the top is not Full there, so 人出 stays at rank 2).
+- With a carried clause (`Left context`) the candidates are already stripped of the clause (`strip_prefix`) before `prune_implausible` and the swap floors run, so word offsets start at the typed reading on both sides; totals come from the judge call with the clause as `lead` (context without it, candidate with it), the same for every entry, so the gaps compare like with like. The appended plain-conversion candidates have no total and are judged by shape only.
+
+Junk measured (356 fixed lists = 1 bunsetsu, 2 bunsetsu, whole sentence of 130 everyday sentences, judge on, every candidate labeled G good / O odd / J junk by hand; labels and tools outside the repo): J per list 2.42 -> 0.83 (J 861 -> 295), G 2183 -> 2166 (-17, 0.8%), O 668 -> 610, entries 10.43 -> 8.63 per list, gold in list 351 and gold on top 314 unchanged; the plain hiragana, katakana and raw forms stay in every list. Steps (J/list, cumulative): function slot (first version) 1.47; swap judge floor 30 1.16; combining marks and short kanji 1.00; kanji split 0.90; ranks 2-3 floor 0.84; narrowed slot 0.86; swap short-word floor 22 0.73; judge-gap conditions on the slot and split rules and `PRUNE_TOP_JUDGE_GAP` 20 -> 22 (review of real words: 田舎出の人 母親似 牛すじ煮 MIT出 西川 滝壺) 0.83. The thresholds were fitted on the same lists they are scored on. On the other half of the sentences (not used while fitting) the rules were checked separately by the reviewer.
+
+Real-candidate check on typist sentences (token-aligned chunk windows of the typist corpus, base binary vs this one, counting entries only the base list had that are a substring of the target sentence; 5 seeds x 2300 dev windows + 700 everyday windows, about 14800 removed entries, before the judge-gap conditions): 9 entries, 0.06%: 滝壺 and は憲章 / は凍死 style words that the dictionary only has as two one-kanji words, 省の関係者 (省 しょう, a ministry), 侘びしい感動 and 二モスクワ大学 (short-word gaps), しか置い and 平成十八年 (ranks 2-3 gap; a numeral variant of 平成18年). Found and fixed on the way: 浙江省都の (name suffix), 保育園に迎 / の兎の (3-mora kun readings), 資料等 (2-kana slot), 方法で合っ / 一棟貸し (okurigana). `mise run typist-everyday` (283 sentences): extra keys 203 -> 203, no sentence changed. Typist on the first 240 dev sentences (of 922): 889 -> 881, one sentence better, none worse. Both typist runs are from before the judge-gap conditions of the review round, which only keep more candidates.
+Latency: no judge call is added per key (the shape rules read ids only; the swap floors drop candidates before the judge sees them on Space, 777 -> 773 judge calls over 1224 keys of 40 whole sentences); judged-key median 17.0 / 16.9 ms (base, two runs) vs 16.7 / 16.6 ms. After the review round the shape rules for swaps run after the judge call, so the swap call judges up to `SWAP_MAX` (4) candidates again as before this branch.
+
+Tried and left out (offline, on the labeled lists): `PRUNE_KEEP` 1 (J -127 for G -27; 2: -81 for -16), short-word gap on swaps at 12 (J -94 for G -24), a long gap below 35 for composites without a short word (G -16 to -114 for J -31 to -100), a katakana word replacing a non-katakana word (G -44 for J -4: アタマ サイフ ナゴヤ are real notation), hiragana + katakana inside one word (G -10 for J -7: たヤツ イタい), a split of one word into 2+ words anywhere (G -45 for J -172), numerals or counters as non-short words (more J kept: 五連絡 for ご連絡, +2 J and 15 unlabeled).
+
+**Known limits of these rules**
+- About 295 J of 3071 entries remain (0.83 per list): one-kanji substitutions at ranks 2-3 within the gap (電気台が), junk whole-sentence composites with a small judge gap, typo-corrected candidates (`corr`), partial `Word` / `FirstClause` entries, and the slot / split junk that sits within its judge gap.
+- A pruned head candidate can come back as a clause swap (`swapped_candidates` only knows the shown texts): 4 of 356 lists.
+- The rules compare with the first candidate. When it is wrong at a slot (a rare noun read as particles), real alternatives with 1-kana words can be dropped; the okurigana, 2-kana, 3-kana, suffix-id and judge-gap guards exist for the cases found.
+- A numeral variant of a number written with digits (平成十八年 for 平成18年) at ranks 2-3 is dropped by the short-word gap: 年 counts as a short word.
 
 ## Trailing punctuation
 
