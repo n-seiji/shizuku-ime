@@ -10,6 +10,8 @@
 // <pick:N> 候補パネルで N 番目をクリック / <highlight:N> パネルのハイライトを N 番目へ /
 // <live> <space-mode> 変換モードをライブ変換 / スペース変換へ / <commit-all> 入力ソース切替などで組成を確定 / <click> クリックの mouseDown (組成を確定し、クリックはホストに渡す)。
 // Ctrl+文字 (<C-p> など) は組成中なら先に確定してからアプリへ素通しする。ただし <C-h> は Backspace、<C-m> は Enter として扱う。
+// <host:TEXT> ホストの文書の、カーソルより前がちょうど TEXT だとする (メンション補完・貼り付け・別の入力ソース・クリックでカーソルが動いたあと)。`\n` `\r` も使える。TEXT に `>` は書けない。
+// 以降 Shizuku が入れた文字と素通しの文字は、その後ろへ足される (Backspace は 1 文字削る)。使わないシナリオはホストを読めない (None)。`<host:>` は空の文書。
 // <sleep:N> N ミリ秒待つ (0 以上。背景の warm-up との前後関係を試す用)。
 //
 // 環境変数 `SHIZUKU_SIM_PRELOAD=1`: 起動時と同じに warm-up と審判の読み込みを背景で始める (既定は始めない)。
@@ -73,6 +75,8 @@ enum Step {
     SpaceMode,
     CommitAll,
     Click,
+    /// ホストの文書のカーソル前を、この文字列にする。
+    Host(String),
     /// N ミリ秒待つ。
     Sleep(u64),
 }
@@ -84,6 +88,7 @@ fn token_step(name: &str) -> Result<Step, String> {
     let step = match name.split_once(':') {
         Some(("pick", arg)) => Step::Pick(number(arg)?),
         Some(("highlight", arg)) => Step::Highlight(number(arg)?),
+        Some(("host", arg)) => Step::Host(unescape(arg)),
         Some(("sleep", arg)) => Step::Sleep(arg.parse().map_err(|_| format!("bad number in <{name}>"))?),
         _ => match name {
             "live" => Step::Live,
@@ -125,6 +130,10 @@ pub(crate) struct ClientState {
     pub committed: String,
     pub marked: String,
     pub bundle: Option<String>,
+    /// ホストの文書のカーソル前。None は読めないホスト。Some なら、入った文字が後ろへ足される。
+    pub host: Option<String>,
+    /// `text_before_cursor` が呼ばれた回数。
+    pub host_reads: usize,
 }
 
 impl TextClient for FakeClient {
@@ -132,6 +141,9 @@ impl TextClient for FakeClient {
         let mut state = self.0.borrow_mut();
         state.marked.clear();
         state.committed.push_str(text);
+        if let Some(host) = state.host.as_mut() {
+            host.push_str(text);
+        }
     }
 
     fn set_marked(&self, text: &str) {
@@ -140,6 +152,14 @@ impl TextClient for FakeClient {
 
     fn bundle_id(&self) -> Option<String> {
         self.0.borrow().bundle.clone()
+    }
+
+    fn text_before_cursor(&self, max_chars: usize) -> Option<String> {
+        let mut state = self.0.borrow_mut();
+        state.host_reads += 1;
+        let host = state.host.as_deref()?;
+        let skip = host.chars().count().saturating_sub(max_chars);
+        Some(host.chars().skip(skip).collect())
     }
 }
 
@@ -156,12 +176,29 @@ impl FakeClient {
         self.0.borrow_mut().bundle = Some(id.to_string());
     }
 
+    pub(crate) fn set_host(&self, text: &str) {
+        self.0.borrow_mut().host = Some(text.to_string());
+    }
+
+    #[cfg(test)]
+    pub(crate) fn host_reads(&self) -> usize {
+        self.0.borrow().host_reads
+    }
+
     fn push_committed(&self, ch: char) {
-        self.0.borrow_mut().committed.push(ch);
+        let mut state = self.0.borrow_mut();
+        state.committed.push(ch);
+        if let Some(host) = state.host.as_mut() {
+            host.push(ch);
+        }
     }
 
     fn pop_committed(&self) {
-        self.0.borrow_mut().committed.pop();
+        let mut state = self.0.borrow_mut();
+        state.committed.pop();
+        if let Some(host) = state.host.as_mut() {
+            host.pop();
+        }
     }
 }
 
@@ -327,6 +364,7 @@ impl Sim {
             }
             Step::CommitAll => self.controller.on_commit_composition(Some(self.client.clone())),
             Step::Click => self.controller.on_mouse_down(self.client.clone()),
+            Step::Host(text) => self.client.set_host(text),
             Step::Sleep(ms) => std::thread::sleep(std::time::Duration::from_millis(*ms)),
         }
         Ok(())
@@ -588,6 +626,7 @@ fn unescape(text: &str) -> String {
         match (ch, chars.clone().next()) {
             ('\\', Some('n')) => out.push('\n'),
             ('\\', Some('t')) => out.push('\t'),
+            ('\\', Some('r')) => out.push('\r'),
             ('\\', Some('\\')) => out.push('\\'),
             _ => {
                 out.push(ch);
@@ -683,6 +722,21 @@ mod tests {
                 Step::Click,
             ]
         );
+    }
+
+    #[test]
+    fn host_トークンはホストの文書を決め_入った文字はその後ろへ足される() {
+        let steps: Vec<_> = parse_keys("<host:a\\nb><host:>").unwrap().into_iter().map(|(_, s)| s).collect();
+        assert_eq!(steps, [Step::Host("a\nb".to_string()), Step::Host(String::new())]);
+        let sim = fresh_sim();
+        assert_eq!(sim.client.text_before_cursor(100), None, "既定はホストを読めない");
+        sim.client.set_host("ab");
+        sim.client.insert("cd");
+        sim.client.push_committed('e');
+        sim.client.pop_committed();
+        assert_eq!(sim.client.text_before_cursor(100).as_deref(), Some("abcd"));
+        assert_eq!(sim.client.text_before_cursor(3).as_deref(), Some("bcd"), "後ろの max_chars 文字");
+        assert_eq!(sim.client.committed(), "cd", "committed はホストの元の文字を含まない");
     }
 
     #[test]

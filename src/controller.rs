@@ -11,7 +11,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 use crate::composer::{Composer, Phase};
 use crate::deps::{EnglishMemory, Lexicon, ProdLexicon, ProdMemory};
 use crate::input::Route;
-use crate::keymap::Key;
+use crate::keymap::{self, Action, Key};
 use crate::kkc::elem::Rcid;
 use crate::kkc::RustEngine;
 use crate::outbound;
@@ -22,6 +22,11 @@ pub trait TextClient {
     fn insert(&self, text: &str);
     fn set_marked(&self, text: &str);
     fn bundle_id(&self) -> Option<String>;
+    /// カーソルの前の文字列 (後ろから最大 `max_chars` 文字)。ホストが答えない・読めないときは None (空の文字列は「カーソルが文書の頭」)。
+    /// ホストへの同期呼び出しなので、組成の始まりに 1 回だけ呼ぶ。既定は読まない。
+    fn text_before_cursor(&self, _max_chars: usize) -> Option<String> {
+        None
+    }
 }
 
 /// 候補パネル。行番号は問い合わせず、Controller が追跡する。
@@ -281,6 +286,35 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         })
     }
 
+    /// 組成が始まるキーなら、ホストのカーソル前の文字列を 1 回だけ読み、覚えている文脈と食い違っていれば置き換える。
+    /// 組成の途中・変換中・組成を始めないキー・文脈を使わない場面 (`context_app` が None) では何も呼ばない。
+    /// 読めなければ (None) 今までどおり覚えているものを使う。トレースは数だけ (文字は出さない)。`rel=` は覚えている行とホストの行の関係 (`HostRel`)。
+    fn sync_host_context(&self, key: Key, client: &C) {
+        let begins = matches!(
+            keymap::action_for(Phase::Empty, key),
+            Action::TypeRomaji | Action::StartLiteral | Action::TypeText
+        );
+        // session の借用は呼び出しの前に外す (ホストへの呼び出しは借用を持ったまま行わない)。
+        if !begins || self.phase() != Phase::Empty || self.is_composing() {
+            return;
+        }
+        let Some(app) = self.context_app(Some(client)) else { return };
+        let started = std::time::Instant::now();
+        let host = client.text_before_cursor(crate::context::MAX_CHARS);
+        let ms = started.elapsed().as_secs_f64() * 1e3;
+        let sync = host.map(|text| crate::context::with(|store| store.sync_host(&app, &text, std::time::Instant::now())));
+        let rel = sync.map_or_else(|| "-".to_string(), |s| s.rel.code().to_string());
+        self.env.trace(
+            "host-context",
+            &format!(
+                "ms={ms:.2} ok={} chars={} replaced={} rel={rel}",
+                u8::from(sync.is_some()),
+                sync.map_or(0, |s| s.chars),
+                u8::from(sync.is_some_and(|s| s.replaced))
+            ),
+        );
+    }
+
     /// アプリに入った文字列を文脈に足す。`tail` は engine の候補で終わる確定のときだけ Some。
     fn remember(&self, text: &str, tail: Option<Rcid>, client: Option<&C>) {
         if let Some(app) = self.context_app(client) {
@@ -301,6 +335,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
 
     /// session に判断させ、返ってきた Effect を実行する。処理したら true。
     fn dispatch(&self, key: Key, text: &str, client: &C) -> bool {
+        self.sync_host_context(key, client);
         let gates = self.gates(Some(client));
         let (context, tail, english_app) = self.context_state(Some(client));
         // session の借用はここで外れる。以降のポート呼び出しは composer を再借用してよい。
@@ -606,6 +641,8 @@ mod tests {
         bundle_calls: Rc<Cell<usize>>,
         marked: Rc<RefCell<String>>,
         inserted: Rc<RefCell<Vec<String>>>,
+        host: Rc<RefCell<Option<String>>>,
+        host_reads: Rc<Cell<usize>>,
     }
 
     impl RecClient {
@@ -626,6 +663,10 @@ mod tests {
             self.bundle_calls.set(self.bundle_calls.get() + 1);
             self.bundle.borrow().clone()
         }
+        fn text_before_cursor(&self, _max_chars: usize) -> Option<String> {
+            self.host_reads.set(self.host_reads.get() + 1);
+            self.host.borrow().clone()
+        }
     }
 
     #[derive(Clone, Default)]
@@ -633,6 +674,7 @@ mod tests {
         secure: Rc<Cell<bool>>,
         logs: Rc<RefCell<Vec<String>>>,
         live: Rc<Cell<bool>>,
+        traces: Rc<RefCell<Vec<(String, String)>>>,
     }
 
     impl Environment for RecEnv {
@@ -648,7 +690,9 @@ mod tests {
         fn log(&self, line: &str) {
             self.logs.borrow_mut().push(line.to_string());
         }
-        fn trace(&self, _entry: &str, _fields: &str) {}
+        fn trace(&self, entry: &str, fields: &str) {
+            self.traces.borrow_mut().push((entry.to_string(), fields.to_string()));
+        }
     }
 
     /// show / move_highlight の中で呼ぶフックを持つパネル (本物のパネルが同期で呼び戻すのを真似る)。
@@ -1372,5 +1416,126 @@ mod tests {
         type_letters(&f, "a");
         assert!(press(&f, Key::Enter, "\r"));
         assert!(!english_app_of("app.live"), "9 票目の日本語で外れる");
+    }
+
+    const HOST_APP: &str = "app.host";
+    const HOST_TAIL: Rcid = Rcid(1283);
+
+    fn host_fixture() -> Fixture {
+        let f = fixture();
+        f.1.set_bundle(HOST_APP);
+        f
+    }
+
+    /// 覚えている文脈を、連接 ID つきで直接作る。
+    fn remember_with_tail(app: &str, text: &str) {
+        crate::context::with(|store| store.record(app, text, Some(HOST_TAIL), std::time::Instant::now()));
+    }
+
+    #[test]
+    fn ホストの文字は組成の始まりに_1_回だけ読む() {
+        let f = host_fixture();
+        f.1.set_host("@akito");
+        type_letters(&f, "sannni");
+        assert_eq!(f.1.host_reads(), 1, "組成の途中では読み直さない");
+        assert_eq!(context_of(HOST_APP), "@akito");
+        assert!(press(&f, Key::Space, " "));
+        assert!(press(&f, Key::Enter, "\r"));
+        assert_eq!(f.1.host_reads(), 1, "変換中と確定では読まない");
+        type_letters(&f, "a");
+        assert_eq!(f.1.host_reads(), 2, "次の組成の始まりで読む");
+    }
+
+    #[test]
+    fn 組成を始めないキーではホストを読まない() {
+        let f = host_fixture();
+        f.1.set_host("@akito");
+        assert!(press(&f, Key::Space, " "));
+        assert!(!press(&f, Key::Enter, "\r"));
+        assert!(!press(&f, Key::Backspace, "\u{7f}"));
+        assert!(!press(&f, Key::Up, ""));
+        assert!(!press(&f, Key::Escape, "\u{1b}"));
+        assert!(press(&f, Key::Digit(1), "1"));
+        assert_eq!(f.1.host_reads(), 0);
+        assert!(press(&f, Key::Punct, "."));
+        assert_eq!(f.1.host_reads(), 1, "句読点は組成を始めるキー");
+    }
+
+    #[test]
+    fn 変換の確定のあと続けて打つキーでも読まない() {
+        let f = host_fixture();
+        f.1.set_host("@akito");
+        type_letters(&f, "kyou");
+        assert!(press(&f, Key::Space, " "));
+        assert!(press(&f, Key::Letter { upper: false }, "h"));
+        assert_eq!(f.1.host_reads(), 1, "確定して新しい組成を始めるキー (CommitThenRestart) は、読んだ値がまだホストに入っていない");
+    }
+
+    /// ホストに文字がある rec クライアントで 1 文字打ち (組成の始まり)、ホストを読んだ回数を返す。
+    fn host_reads_when(bundle: Option<&str>, secure: bool) -> (usize, RecEnv) {
+        let (c, client, _panel, env) = rec_fixture();
+        client.set_bundle(bundle);
+        *client.host.borrow_mut() = Some("@akito".to_string());
+        env.secure.set(secure);
+        rec_press(&c, &client, Key::Letter { upper: false }, "a");
+        (client.host_reads.get(), env)
+    }
+
+    #[test]
+    fn 文脈を使わない場面ではホストを読まない() {
+        assert_eq!(host_reads_when(None, false).0, 0, "bundle id なし");
+        assert_eq!(host_reads_when(Some("com.1password.1password"), false).0, 0, "パスワード管理アプリ");
+        let (reads, env) = host_reads_when(Some(HOST_APP), true);
+        assert_eq!(reads, 0, "セキュア入力");
+        assert!(env.traces.borrow().iter().all(|(entry, _)| entry != "host-context"), "読まなければトレースも出さない");
+        assert_eq!(host_reads_when(Some(HOST_APP), false).0, 1, "普通のアプリでは読む");
+    }
+
+    #[test]
+    fn 覚えている文脈が古ければホストの行に置き換わり_連接_id_を捨てる() {
+        let f = host_fixture();
+        remember_with_tail(HOST_APP, "受付");
+        f.1.set_host("別の場所");
+        type_letters(&f, "k");
+        assert_eq!((context_of(HOST_APP), tail_of(HOST_APP)), ("別の場所".to_string(), None));
+    }
+
+    #[test]
+    fn 覚えている文脈と合っていれば残り_連接_id_も残る() {
+        let f = host_fixture();
+        remember_with_tail(HOST_APP, "受付");
+        f.1.set_host("前の字受付");
+        type_letters(&f, "k");
+        assert_eq!((context_of(HOST_APP), tail_of(HOST_APP)), ("受付".to_string(), Some(HOST_TAIL)));
+    }
+
+    #[test]
+    fn ホストが読めなければ今までどおり覚えているものを使う() {
+        let f = host_fixture();
+        remember_with_tail(HOST_APP, "受付");
+        type_letters(&f, "k");
+        assert_eq!(f.1.host_reads(), 1, "読みには行く");
+        assert_eq!((context_of(HOST_APP), tail_of(HOST_APP)), ("受付".to_string(), Some(HOST_TAIL)));
+    }
+
+    #[test]
+    fn ホストを読んだトレースは数だけで文字を含まない() {
+        let (c, client, _panel, env) = rec_fixture();
+        client.set_bundle(Some(HOST_APP));
+        *client.host.borrow_mut() = Some("秘密の@akito".to_string());
+        rec_type(&c, &client, "a");
+        *client.host.borrow_mut() = None;
+        rec_press(&c, &client, Key::Enter, "\r");
+        rec_type(&c, &client, "a");
+        let lines: Vec<String> =
+            env.traces.borrow().iter().filter(|(entry, _)| entry == "host-context").map(|(_, fields)| fields.clone()).collect();
+        assert_eq!(lines.len(), 2, "組成ごとに 1 行");
+        let numbers = |line: &str| line.split(' ').skip(1).map(str::to_string).collect::<Vec<_>>();
+        assert!(lines[0].starts_with("ms="));
+        assert_eq!(numbers(&lines[0]), ["ok=1", "chars=9", "replaced=1", "rel=3"]);
+        assert_eq!(numbers(&lines[1]), ["ok=0", "chars=0", "replaced=0", "rel=-"], "読めなかった");
+        for line in env.traces.borrow().iter().map(|(entry, fields)| format!("{entry} {fields}")) {
+            assert!(!line.contains("秘密") && !line.contains("akito"), "{line}");
+        }
     }
 }
