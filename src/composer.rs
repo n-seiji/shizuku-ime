@@ -10,7 +10,7 @@ use std::cell::RefCell;
 use crate::context;
 use crate::deps::Lexicon;
 use crate::english_split;
-use crate::kkc::elem::Rcid;
+use crate::kkc::tail::Tail;
 use crate::kkc::live_backspace;
 use crate::romaji_converter::{self, RomajiConverter};
 use crate::symbols;
@@ -59,8 +59,8 @@ pub struct Committed {
     /// 候補一覧から英字そのもの (done, the) を選んで確定した語。以後その語を英語で打つ合図 (`Composer::picked_english`)。
     /// `english` と分けるのは、commitComposition (フォーカス喪失など) では「選んだ」とは見なさず学習しないため。
     pub picked: Option<String>,
-    /// 確定した文字列の最後の語の右の連接 ID。確定が engine の候補で終わるときだけ Some (`CandidateEngine::committed_tail`)。
-    pub tail: Option<Rcid>,
+    /// 確定した文字列の最後の文節 (最後の語の右の連接 ID と、読み・表記)。確定が engine の候補で終わるときだけ Some (`CandidateEngine::committed_tail`)。
+    pub tail: Option<Tail>,
 }
 
 pub trait CandidateEngine {
@@ -75,8 +75,12 @@ pub trait CandidateEngine {
         self.convert_after_head(revision, hiragana)
     }
     fn cancel(&mut self);
-    /// 変換の文脈 (アプリで直前に確定した文字列。空なら文脈なし) と、その最後の語の右の連接 ID (`tail`。無ければ文頭から変換する)、そのアプリが英語を打つアプリか。キーごとに、変換する前に渡される。
-    fn set_context(&mut self, _context: &str, _tail: Option<Rcid>, _english_app: bool) {}
+    /// 変換の文脈 (アプリで直前に確定した文字列。空なら文脈なし) と、その最後の文節 (`tail`。無ければ文頭から変換する)、そのアプリが英語を打つアプリか。キーごとに、変換する前に渡される。
+    fn set_context(&mut self, _context: &str, _tail: Option<Tail>, _english_app: bool) {}
+    /// 次の変換が読みの前に付ける、確定した文節の読みの音数 (かな)。無ければ 0。確定せずに続けて打ったときは、文節の分だけ読みが長く、live 変換はそれだけ早く表示を変換する。
+    fn carried_kana(&self) -> usize {
+        0
+    }
     /// 数字を読みの前に付けて変換した直近の変換 (`revision`) で、並べ替えと間引きのあとに返した第 1 候補が、数字 + 助数詞 1 語 (10 + にち = 日。後ろの句読点は数えない) か。名詞 (あさ = 朝) や数字が直前にないときは false。
     fn counter_follows_digits(&self, _revision: u64) -> bool {
         false
@@ -123,9 +127,9 @@ pub trait CandidateEngine {
     fn has_kanji_reading(&self, _katakana: &str, _kanji: char) -> bool {
         false
     }
-    /// 直近の `convert` の候補 `index` の表記を全部つないだものが `committed` の末尾にそのまま現れるとき、その最後の語の右の連接 ID。
+    /// 直近の `convert` の候補 `index` の表記を全部つないだものが `committed` の末尾にそのまま現れるとき、その最後の文節 (最後の語の右の連接 ID と、読み・表記)。
     /// 語の情報を持たない engine、世代の合わない呼び出し、末尾が違う (英字や未確定のローマ字が続く) 確定は None。
-    fn committed_tail(&self, _revision: u64, _index: usize, _committed: &str) -> Option<Rcid> {
+    fn committed_tail(&self, _revision: u64, _index: usize, _committed: &str) -> Option<Tail> {
         None
     }
 }
@@ -358,6 +362,8 @@ pub(crate) const SYMBOL_WORD_MAX: usize = 30;
 const EMOJI_AFTER_ENGINE: usize = 3;
 /// live 変換は、読みがこの文字数 (かな) を超えてから表示を変換する。これ以下はひらがなのまま (Space の変換は別)。
 const LIVE_MIN_KANA: usize = 2;
+/// 持ち回す文節があるとき、live が変換する打った読みの最小のかな数 (`carried_converts`)。
+const CARRIED_MIN_KANA: usize = 2;
 /// 数字を含む語 (Vue3) の、数字の前の英字を英単語と見なす最小の長さ。
 const VERSIONED_WORD_MIN_LEN: usize = 3;
 /// 確定済みの数字のすぐ後ろで、数え方として変換する最小の音節数 (超えたら)。1 音節は助詞や並べる印と区別できない。
@@ -1844,8 +1850,16 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 組成の先頭から始まる読み (略語の頭のあとの続きではない) について、live 変換が表示を変換する長さか。
     /// 確定済みの数字のすぐ後ろで 2 音節の読みは、エンジンが数字の後ろに助数詞を読んだとき (10 + にち = 日) だけ変換する。名詞 (3 + あさ) と語尾 (かも) は変換せず、1 音節 (か・や・は・つ) は数え方と助詞や並べる印を区別できないので変換しない。
+    /// 確定した文節を頭に付けて変換するときは、その読みも数える (確定せずに続けて打ったのと同じ長さ)。
     fn live_converts_from_start(&self, reading: &str) -> bool {
-        self.live_converts(reading) || self.counter_after_digits(reading)
+        self.live_converts(reading) || self.counter_after_digits(reading) || self.carried_converts(reading)
+    }
+
+    /// 打った読みがかなで始まり (エンジンが文節を頭に付けるのと同じ条件)、かなが 2 つ以上あり、持ち回す文節の読みと合わせて `LIVE_MIN_KANA` を超える。
+    /// 1 かなは変換しない: 文節ごとに確定する人が 1 かなを打つのは助詞や 1 文字のかなで (今日は + に が 二、+ け が 毛 になる)、Backspace は 1 字の語の読みごと消す。
+    fn carried_converts(&self, reading: &str) -> bool {
+        let typed = reading.chars().filter(|&c| is_kana_letter(c)).count();
+        self.live && reading.chars().next().is_some_and(is_kana_letter) && typed >= CARRIED_MIN_KANA && typed + self.engine.carried_kana() > LIVE_MIN_KANA
     }
 
     /// 数字のすぐ後ろの、数え方として変換する読みか。音節で数える (小さい ゃゅょ ぁぃぅぇぉ は前のかなと 1 つ): しゅ は 1 音節なので、語の途中 (3syuukann) で 3種 に変えない。
@@ -2174,11 +2188,11 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         Committed { text, english, picked, tail }
     }
 
-    /// 確定する文字列 `text` が、見えている engine の候補の語で終わるときの、その最後の語の右の連接 ID。`clear` の前に呼ぶ (読みの世代が進む前に engine へ聞く)。
+    /// 確定する文字列 `text` が、見えている engine の候補の語で終わるときの、その最後の文節 (`Tail`)。`clear` の前に呼ぶ (読みの世代が進む前に engine へ聞く)。
     /// 候補は構造で決める (候補選択中のカーソル、live 変換中の第 1 候補)。英字の区切りがある組成と英語分割の表示中は、候補の末尾が確定の末尾とは限らないので None。
     /// 末尾が一致するかは engine が表記で確かめる (未確定のローマ字や英字が続く確定、直前の変換と別の候補列は None)。
     /// 確定が語で終わらない (句読点・括弧・記号) ときも None: 次の文や文節は語の続きではなく、文頭から変換する。
-    fn commit_tail(&self, text: &str) -> Option<Rcid> {
+    fn commit_tail(&self, text: &str) -> Option<Tail> {
         if !context::ends_with_word(text) || !self.live_split.is_empty() || self.segments.iter().any(Segment::is_literal) {
             return None;
         }

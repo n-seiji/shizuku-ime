@@ -33,15 +33,16 @@ paths:
 - `rejects_english` (2.0) never vetoes a `resources/dev_words.txt` word (`Composer::judge_word`: `api`); such words must not be everyday romaji (`node` = ので). Learned and loanword words keep the veto.
 - `-` after such a whole word is ー (`api-ru` -> アピール) only if a headword starts with reading + ー (`CandidateEngine::has_reading_prefix`); else commit + `-`. Mid-Japanese (`kyouhaapi`) not covered.
 
-## Left id (`tail`)
+## Left clause (`tail`)
 
-`tail: Option<Rcid>`: last word's rcid if the text ends with a committed engine candidate. `Session::set_context` -> `CandidateEngine::set_context`; use: `src/kkc/`.
+`tail: Option<Tail>` (`src/kkc/tail.rs`): the last word's rcid and, when it can be carried, the last clause of the commit (surface + katakana reading), if the text ends with a committed engine candidate. `Session::set_context` -> `CandidateEngine::set_context`; use: `src/kkc/` (kkc.md, Left context). Process memory only, per app, never on disk; `Debug` shows lengths, never the text; never logged or traced.
 
 - `CandidateEngine::committed_tail` in `Composer::commit`, before `Session::commit` calls `engine.cancel()`; via `Committed.tail`, `Effect::Insert { tail }`.
-- `Some` only for a pick or live Enter ending with the candidate's words and a kana, kanji or katakana (`context::ends_with_word`).
+- `Some` only for a pick or live Enter ending with the candidate's words and a kana, kanji or katakana (`context::ends_with_word`). The clause is dropped (rcid only) for a typo-corrected word, a non-kana reading or more than 12 kana.
 - `None`: mark / symbol / digit / letter end, emoji, loanword, raw, kana fallback, English, translit, English segment, suffix (`commit_and_insert`), pass-through.
-- `ContextStore::record(app, text, tail, now)` replaces it each write; `pop`, stale clear, eviction drop it.
+- `ContextStore::record(app, text, tail, now)` replaces it each write; `pop`, stale clear, eviction drop it. `tail()` returns a clone (two short strings) per key.
 - `get` / `tail` / `is_english_app` share one freshness filter; `Controller::context_state` gates all via `context_app`.
+- The engine uses the clause only while the context still ends with its surface (`RustEngine::carried_prefix`).
 - Trace: only `english_app=0|1`. Text and id never logged.
 
 ## Outbound
@@ -50,7 +51,7 @@ paths:
 
 ## What is remembered
 
-- Kanji choices are not learned; only context, `Rcid` and English memory carry over.
+- Kanji choices are not learned; only context, the last committed clause (`Tail`: its connection id, reading and surface, in memory) and English memory carry over. The clause is what the next conversion is converted together with, so the next words follow the committed one as if it had not been committed; it is never written to disk.
 - `~/Library/Application Support/Shizuku/rust-learning/` (`SHIZUKU_MEMORY_DIR` parent; `SHIZUKU_DISABLE_LEARNING=1` off). A `learning.tsv` there is never read. Processes: last writer wins.
 - Dangling -> `english.txt` (`src/english_memory.rs`). F10 not learned.
 - Picking the raw word (`done`, `the`: 3+ lowercase, dictionary, not Mixed / Judged) learns it (`Committed.picked`; not commitComposition).

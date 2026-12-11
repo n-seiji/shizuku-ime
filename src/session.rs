@@ -6,13 +6,13 @@
 use crate::composer::{CandidateEngine, Committed, Composer, Phase};
 use crate::deps::{EnglishMemory, Lexicon};
 use crate::keymap::{self, Action, Key};
-use crate::kkc::elem::Rcid;
+use crate::kkc::tail::Tail;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     SetMarked(String),
-    /// アプリへ入れる文字列。`tail` は、確定した engine の候補の最後の語の右の連接 ID (それ以外の挿入は None)。文脈に覚える。
-    Insert { text: String, tail: Option<Rcid> },
+    /// アプリへ入れる文字列。`tail` は、確定した engine の候補の最後の語の右の連接 ID と最後の文節の読み・表記 (それ以外の挿入は None)。文脈に覚える。
+    Insert { text: String, tail: Option<Tail> },
     /// 候補ウィンドウを出し、選択中の行 (0 起点) をハイライトする。
     ShowCandidates { selected: usize },
     HideCandidates,
@@ -77,10 +77,10 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         }
     }
 
-    /// アプリで直前に打った文字列 (空なら文脈なし)と、その最後の語の右の連接 ID (`tail`。無ければ文頭から変換する)。キーごとに、処理の前に渡す。
+    /// アプリで直前に打った文字列 (空なら文脈なし)と、その最後の文節 (`tail`: 最後の語の右の連接 ID と読み・表記。無ければ文頭から変換する)。キーごとに、処理の前に渡す。
     /// `english_app` はそのアプリが英語を打つアプリか。true なら、審判は行頭 (空の行・インデントだけ) でも英語の語を聞く。
     /// 変換の文脈になり、今の行 (最後の改行より後ろ) の末尾が ASCII なら組成の先頭の記号を半角のまま入れる。
-    pub fn set_context(&mut self, context: &str, tail: Option<Rcid>, english_app: bool) {
+    pub fn set_context(&mut self, context: &str, tail: Option<Tail>, english_app: bool) {
         self.composer.engine_mut().set_context(context, tail, english_app);
         self.context.clear();
         self.context.push_str(context);
@@ -261,8 +261,8 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
 
     /// 確定して、学習してよければ英語の語を覚える。学習の可否を判定するのはここだけ。engine の保留は常に取り消す。
     /// chosen は、利用者が確定を選んだ (commitComposition ではない) とき true。候補から選んだ英字はそのときだけ学習する。
-    /// 戻り値は確定した文字列と、その最後の語の右の連接 ID。
-    fn commit(&mut self, gates: &Gates, chosen: bool) -> (String, Option<Rcid>) {
+    /// 戻り値は確定した文字列と、その最後の文節 (`Tail`)。
+    fn commit(&mut self, gates: &Gates, chosen: bool) -> (String, Option<Tail>) {
         let Committed { text, english, picked, tail } = self.composer.commit();
         self.composer.engine_mut().cancel();
         if gates.learning {
@@ -278,13 +278,13 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
     }
 
     /// 現在の表示内容を確定して挿入する。suffix は確定直後に続けて入れる文字列 (続けると文字列は engine の候補で終わらないので、連接 ID は覚えない)。
-    /// 戻り値は挿入した文字列と、覚えた連接 ID。
-    fn commit_and_insert(&mut self, gates: &Gates, suffix: &str, fx: &mut Vec<Effect>) -> (String, Option<Rcid>) {
+    /// 戻り値は挿入した文字列と、覚えた `Tail`。
+    fn commit_and_insert(&mut self, gates: &Gates, suffix: &str, fx: &mut Vec<Effect>) -> (String, Option<Tail>) {
         let (text, tail) = self.commit(gates, true);
         let text = format!("{text}{suffix}");
         let tail = tail.filter(|_| suffix.is_empty());
         fx.push(Effect::SetMarked(String::new()));
-        fx.push(Effect::Insert { text: text.clone(), tail });
+        fx.push(Effect::Insert { text: text.clone(), tail: tail.clone() });
         fx.push(Effect::HideCandidates);
         (text, tail)
     }
@@ -427,6 +427,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kkc::elem::Rcid;
 
     use crate::deps::{FakeLexicon, FakeMemory};
     use crate::keymap::classify;
@@ -818,7 +819,7 @@ mod tests {
     #[derive(Default)]
     struct TailEngine {
         last: Vec<String>,
-        seen_tail: Option<Rcid>,
+        seen_tail: Option<Tail>,
     }
     impl CandidateEngine for TailEngine {
         fn convert(&mut self, _: u64, hiragana: &str) -> Vec<String> {
@@ -828,11 +829,11 @@ mod tests {
         fn cancel(&mut self) {
             self.last.clear();
         }
-        fn set_context(&mut self, _context: &str, tail: Option<Rcid>, _english_app: bool) {
+        fn set_context(&mut self, _context: &str, tail: Option<Tail>, _english_app: bool) {
             self.seen_tail = tail;
         }
-        fn committed_tail(&self, _revision: u64, index: usize, committed: &str) -> Option<Rcid> {
-            self.last.get(index).filter(|text| committed.ends_with(text.as_str())).map(|_| Rcid(7 + index))
+        fn committed_tail(&self, _revision: u64, index: usize, committed: &str) -> Option<Tail> {
+            self.last.get(index).filter(|text| committed.ends_with(text.as_str())).map(|_| Tail::after(Rcid(7 + index)))
         }
     }
 
@@ -840,8 +841,8 @@ mod tests {
         Session::new(Composer::new(TailEngine::default(), FakeLexicon::default()), FakeMemory::default(), ConversionMode::Space)
     }
 
-    fn inserts(fx: &[Effect]) -> Vec<(&str, Option<Rcid>)> {
-        fx.iter().filter_map(|e| if let Effect::Insert { text, tail } = e { Some((text.as_str(), *tail)) } else { None }).collect()
+    fn inserts(fx: &[Effect]) -> Vec<(&str, Option<Tail>)> {
+        fx.iter().filter_map(|e| if let Effect::Insert { text, tail } = e { Some((text.as_str(), tail.clone())) } else { None }).collect()
     }
 
     fn keys_of(session: &mut Session<TailEngine, FakeLexicon, FakeMemory>, keys: &str) -> Vec<Effect> {
@@ -851,8 +852,8 @@ mod tests {
     #[test]
     fn engineの候補を確定した挿入は最後の語の連接idを持ち_素通しの挿入は持たない() {
         let mut session = tail_session();
-        assert_eq!(inserts(&keys_of(&mut session, "kyou \r")), [("きょう", Some(Rcid(7)))]);
-        assert_eq!(inserts(&keys_of(&mut session, "kyou  \r")), [("字", Some(Rcid(8)))], "選んだ候補の添字で引く");
+        assert_eq!(inserts(&keys_of(&mut session, "kyou \r")), [("きょう", Some(Tail::after(Rcid(7))))]);
+        assert_eq!(inserts(&keys_of(&mut session, "kyou  \r")), [("字", Some(Tail::after(Rcid(8))))], "選んだ候補の添字で引く");
         assert_eq!(inserts(&keys_of(&mut session, " ")), [(" ", None)], "空白の素通し");
         assert_eq!(inserts(&keys_of(&mut session, "@")), [("@", None)], "記号の直接入力");
         assert_eq!(inserts(&keys_of(&mut session, "kyou\r")), [("きょう", None)], "変換せずに確定");
@@ -868,16 +869,16 @@ mod tests {
         keys_of(&mut session, "kyou ");
         let mut fx = Vec::new();
         session.commit_and_insert(&ALLOW, "", &mut fx);
-        assert_eq!(inserts(&fx), [("きょう", Some(Rcid(7)))]);
+        assert_eq!(inserts(&fx), [("きょう", Some(Tail::after(Rcid(7))))]);
         keys_of(&mut session, "kyou ");
-        assert_eq!(inserts(&session.commit_composition(&ALLOW)), [("きょう", Some(Rcid(7)))]);
+        assert_eq!(inserts(&session.commit_composition(&ALLOW)), [("きょう", Some(Tail::after(Rcid(7))))]);
     }
 
     #[test]
     fn set_contextは連接idをengineに渡す() {
         let mut session = tail_session();
-        session.set_context("受付", Some(Rcid(1283)), false);
-        assert_eq!(session.composer.engine_mut().seen_tail, Some(Rcid(1283)));
+        session.set_context("受付", Some(Tail::after(Rcid(1283))), false);
+        assert_eq!(session.composer.engine_mut().seen_tail, Some(Tail::after(Rcid(1283))));
         session.set_context("", None, false);
         assert_eq!(session.composer.engine_mut().seen_tail, None);
     }
