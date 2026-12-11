@@ -154,7 +154,8 @@ impl ContextStore {
     /// 使うのは今の行 (最後の行区切りより後ろ) の後ろ `MAX_CHARS` 文字だけ。
     /// ホストの行が空なら何もしない。隠しテキストエリアで動くホスト (Google Docs・xterm.js・CodeMirror) は、いつも空か位置 0 を答えるため。
     /// 覚えている行がホストの行の後ろと同じなら、覚えているものを残す (連接 ID も残る)。
-    /// ホストの行が空でなく、それと食い違えば (覚えている行が空の場合も)、覚えている文字列をホストの行で置き換えて連接 ID を捨てる。
+    /// ホストの行が覚えている行の前の方だけのときも残す。直前の確定をまだ反映していないホストと見分けられず、置き換えると正しい文脈を捨てる。行の途中へ戻った場合は古い文脈が残るが、ホストを読まなかったときと同じ。
+    /// ホストの行が空でなく、それ以外の形で食い違えば (覚えている行が空の場合も)、覚えている文字列をホストの行で置き換えて連接 ID を捨てる。
     /// 英語のアプリの投票は動かさない (ホストの文字は Shizuku が打った確定ではない)。
     pub fn sync_host(&mut self, app: &str, host_text: &str, now: Instant) -> HostSync {
         let line = last_chars(host_line(host_text), MAX_CHARS);
@@ -169,7 +170,7 @@ impl ContextStore {
         } else {
             HostRel::Other
         };
-        if matches!(rel, HostRel::Same | HostRel::EmptyHost) {
+        if matches!(rel, HostRel::Same | HostRel::EmptyHost | HostRel::HostPrefix) {
             return HostSync { chars, replaced: false, rel };
         }
         let mut entry = match self.entries.iter().position(|e| e.app == app) {
@@ -501,8 +502,7 @@ mod tests {
         assert_eq!(s.sync_host("a", "今日は受付", t).rel, HostRel::Same);
         assert_eq!(s.sync_host("a", "", t).rel, HostRel::EmptyHost);
         assert_eq!(s.sync_host("a", "今日は", t).rel, HostRel::HostPrefix, "ホストが遅れて、覚えている行の前の方だけ");
-        assert_eq!(s.get("a", t), "今日は", "前の方だけなら置き換える (遅れの扱いは測ってから決める)");
-        s.record("a", "受付", None, t);
+        assert_eq!(s.get("a", t), "今日は受付", "前の方だけなら残す (ホストが直前の確定をまだ反映していない)");
         assert_eq!(s.sync_host("a", "別の文章", t).rel, HostRel::Other);
         let mut fresh = ContextStore::default();
         assert_eq!(fresh.sync_host("a", "@akito", t).rel, HostRel::Other, "覚えていない");
