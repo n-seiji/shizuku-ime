@@ -1671,3 +1671,26 @@ APIwo3.5<bs>kai<enter>	APIを3。かい
 <live>3-4<bs><enter>	3ー
 <live>12:30<enter>	12:30\n
 <live>3.5baini<enter>	3.5倍に
+
+# ホストの文書を読む (`<host:TEXT>`: カーソル前がちょうど TEXT)。組成の始まりに 1 回読み、覚えている文脈と食い違えば置き換える。審判なしで決まる半角・全角で見る。
+# 覚えていない文字 (メンション補完・貼り付け) でも、ホストが半角で終わっていれば句読点は半角のまま。
+<host:@akito>.<enter>	.\n
+<host:@akito>,<enter>	,\n
+<host:今日は>.<enter>	。
+# ホストの今の行が空 (改行のあと、空の文書) で、覚えているものも無いなら、前の行が半角でも全角。
+<host:abc\n>.<enter>	。
+<host:>.<enter>	。
+# 開き括弧もホストの文字から数える。
+<host:(abc>)<enter>	)\n
+<host:（abc>)<enter>	）
+# Shizuku が入れた文字がホストの末尾にあるなら、覚えている文脈を残す (ホストが半角で終わる)。
+<host:xyz >Abc<enter>.<enter>	Abc.\n
+Abc<enter>.<enter>	Abc.\n
+# カーソルが動いた (ホストの行が覚えているものと違う): ホストの方に合わせる。
+Abc<enter><host:今日は>.<enter>	Abc。
+Abc<enter><host:今日は>.<enter>.<enter>	Abc。。
+# ホストの今の行が空なら、置き換えず覚えているものを残す (隠しテキストエリアのホストはいつも空を答える)。行区切りは \n \r のどれでも。
+Abc<enter><host:>.<enter>	Abc.\n
+Abc<enter><host:abc\n>.<enter>	Abc.\n
+Abc<enter><host:abc\r>.<enter>	Abc.\n
+Abc<enter><enter><host:Abc\r>.<enter>	Abc\n。

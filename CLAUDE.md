@@ -8,6 +8,7 @@ This file is loaded into every session, so it holds only what every task needs. 
 
 - Never log or print user text (readings, candidates, surrounding text).
 - The underlined text is what Enter commits.
+- The text before the cursor is read from the host once, when a composition starts, and never under secure input or in a password manager. It stays in memory (`context.md`).
 - Parity paths match azooKey and must not change: `KkcCore::open`, `convert_all`, `--kkc-convert`, `--kkc-compare`. IME-only behaviour goes through `KkcCore::open_with_config` (`shared_core`).
 - Committed kanji choices are not learned. Only the judge's context, the connection id of the last committed word and the English memory carry over.
 - New `unsafe` only in `src/platform.rs`. `src/imk_client.rs` and the Objective-C class declaration in `src/imk.rs` are the only other places with it.

@@ -12,7 +12,8 @@ paths:
 ## Simulator
 
 - `mise run simulate -- 'kyouha<space><enter>'`: real key path, no Cocoa. `SHIZUKU_SIM_LEARNING=1`: English memory on.
-- Tokens (1-based): `<pick:N>` (click), `<highlight:N>`, `<live>` / `<space-mode>`, `<commit-all>` (commitComposition), `<click>` (mouseDown), `<sleep:N>` (wait N ms, N >= 0). Header of `src/simulate.rs`.
+- Tokens (1-based): `<pick:N>` (click), `<highlight:N>`, `<live>` / `<space-mode>`, `<commit-all>` (commitComposition), `<click>` (mouseDown), `<host:TEXT>` (the host's text before the cursor is now exactly TEXT), `<sleep:N>` (wait N ms, N >= 0). Header of `src/simulate.rs`.
+- `<host:TEXT>`: `\n` and `\r` are line breaks, TEXT cannot hold `>`, `<host:>` is an empty document. Later inserts and pass-through keys are appended to it (Backspace pops), so it behaves like a document. Without the token the fake host answers nothing (`None`), so older scenarios are unchanged. The final `committed` string never includes TEXT. See `context.md` "Host text at composition start".
 - `SHIZUKU_SIM_PRELOAD=1`: start the launch warm-up (`src/warmup.rs`) and the judge load in the background like `main.rs` (default off, so the oracles stay deterministic). Only with it, and with `SHIZUKU_SIM_TIMING=1`, `--simulate` prints each key's ms and a `warmup: tables N ms` / `warmup: tables running` line (the output without it is unchanged; `tools/dogfood/simulator.py` parses it strictly).
 - `SHIZUKU_SIM_TIMING=1` (`--simulate*`): time percentiles, RSS. Judge off by default (deterministic oracles); `SHIZUKU_JUDGE_DIR` loads it. Trace adds `keyTime`, `judge` (ms only).
 
