@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 //! アプリごとの「Shizuku を通して直前に打った文字列」。変換の文脈と記号の幅の判断に使う。
-//! アプリ側の文字は読まない。メモリ上だけに置き、ファイルにもログにも書かない。時刻は呼び出し側から渡すので、純粋に試せる。
+//! 覚えるのは Shizuku を通した文字列が基本で、組成の始まりにホストから読んだ行 (`sync_host`) で食い違いを直す。
+//! メモリ上だけに置き、ファイルにもログにも書かない。時刻は呼び出し側から渡すので、純粋に試せる。
 //! 文字列のほかに、その最後の文節 (`Tail`: 最後の語の右の連接 ID と、読み・表記) も持つ。Shizuku が確定した engine の候補の語で終わっているときだけ Some で、変換の左端になる。
 
 use std::cell::RefCell;
@@ -11,7 +12,7 @@ use crate::kkc::tail::Tail;
 /// 覚えるアプリの数。使った順に新しい 10 個。
 const MAX_APPS: usize = 10;
 /// 1 アプリで覚える文字数 (後ろから残す)。文字で持つのはこの量で、審判が使うのは後ろの `judge::CONTEXT_TOKENS` (32 トークン) だけ。
-const MAX_CHARS: usize = 100;
+pub const MAX_CHARS: usize = 100;
 /// 最後の入力からこれだけ経つと、別の作業と見て文脈を捨てる。`Instant` なので、スリープの間は数えない (起動中の 12 時間)。
 const STALE_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
 
@@ -68,6 +69,48 @@ impl Entry {
     }
 }
 
+/// 覚えている今の行とホストの今の行の関係。トレースの `rel=` の数 (実機で、ホストの遅れと本当の食い違いを見分けるため)。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostRel {
+    /// 覚えている行がホストの行の後ろと同じ、またはどちらも空。残す。
+    Same,
+    /// ホストの行が空 (覚えている行は空でない)。残す。
+    EmptyHost,
+    /// ホストの行が、覚えている行の前の方だけ (真の前置き)。ホストが最後の insert に遅れたときの形。置き換える。
+    HostPrefix,
+    /// それ以外の食い違い (覚えていない場合も)。置き換える。
+    Other,
+}
+
+impl HostRel {
+    pub fn code(self) -> u8 {
+        self as u8
+    }
+}
+
+/// `sync_host` の結果。数だけで、文字は持たない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostSync {
+    /// 読んだ行の文字数 (`MAX_CHARS` まで)。
+    pub chars: usize,
+    /// 覚えていた文字列をホストの行で置き換えたか。
+    pub replaced: bool,
+    pub rel: HostRel,
+}
+
+/// ホストの文字列の今の行 (最後の行区切りより後ろ)。区切りは `\n` `\r` U+2028 U+2029。
+/// 覚えている文脈の改行は Enter の `\n` だけなので、`current_line` は変えない。
+fn host_line(text: &str) -> &str {
+    text.rsplit(|c| matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')).next().unwrap_or("")
+}
+
+/// 後ろから `n` 文字。
+pub fn last_chars(text: &str, n: usize) -> &str {
+    let extra = text.chars().count().saturating_sub(n);
+    let cut = text.char_indices().nth(extra).map_or(text.len(), |(i, _)| i);
+    &text[cut..]
+}
+
 /// アプリの bundle id ごとの文脈。先頭が最も古く、末尾が最近使ったもの。
 #[derive(Default)]
 pub struct ContextStore {
@@ -81,15 +124,7 @@ impl ContextStore {
         if text.is_empty() {
             return;
         }
-        let mut entry = match self.entries.iter().position(|e| e.app == app) {
-            Some(i) => self.entries.remove(i),
-            None => Entry { app: app.to_string(), text: String::new(), tail: None, last: now, votes: 0, len: 0 },
-        };
-        if now.saturating_duration_since(entry.last) >= STALE_AFTER {
-            entry.text.clear();
-            entry.votes = 0;
-            entry.len = 0;
-        }
+        let mut entry = self.take_entry(app, now);
         if let Some(english) = vote_of(text) {
             entry.push_vote(english);
         }
@@ -100,11 +135,60 @@ impl ContextStore {
             let cut = entry.text.char_indices().nth(extra).map_or(entry.text.len(), |(i, _)| i);
             entry.text.drain(..cut);
         }
+        self.put_entry(entry, now);
+    }
+
+    /// `app` の記録を取り出す (無ければ空を作る)。12 時間 (起動中) 以上入力が無ければ、文字列・`tail`・投票を捨てた空にする。`record` と `sync_host` が共有する。
+    fn take_entry(&mut self, app: &str, now: Instant) -> Entry {
+        let mut entry = match self.entries.iter().position(|e| e.app == app) {
+            Some(i) => self.entries.remove(i),
+            None => Entry { app: app.to_string(), text: String::new(), tail: None, last: now, votes: 0, len: 0 },
+        };
+        if now.saturating_duration_since(entry.last) >= STALE_AFTER {
+            entry.text.clear();
+            entry.tail = None;
+            entry.votes = 0;
+            entry.len = 0;
+        }
+        entry
+    }
+
+    /// `take_entry` で取り出した記録を最近使ったものとして戻す。いっぱいなら最も古いアプリを捨てる。
+    fn put_entry(&mut self, mut entry: Entry, now: Instant) {
         entry.last = now;
         if self.entries.len() == MAX_APPS {
             self.entries.remove(0);
         }
         self.entries.push(entry);
+    }
+
+    /// 組成の始まりにホストから読んだカーソル前の文字列 `host_text` と、覚えている文脈を突き合わせる。
+    /// 使うのは今の行 (最後の行区切りより後ろ) の後ろ `MAX_CHARS` 文字だけ。
+    /// ホストの行が空なら何もしない。隠しテキストエリアで動くホスト (Google Docs・xterm.js・CodeMirror) は、いつも空か位置 0 を答えるため。
+    /// 覚えている行がホストの行の後ろと同じなら、覚えているものを残す (`tail` も残る)。
+    /// ホストの行が空でなく、それと食い違えば (覚えている行が空の場合も)、覚えている文字列をホストの行で置き換えて `tail` (最後の文節) を捨てる。
+    /// 英語のアプリの投票は動かさない (ホストの文字は Shizuku が打った確定ではない)。
+    pub fn sync_host(&mut self, app: &str, host_text: &str, now: Instant) -> HostSync {
+        let line = last_chars(host_line(host_text), MAX_CHARS);
+        let chars = line.chars().count();
+        let stored = self.fresh(app, now).map_or("", |e| current_line(&e.text));
+        let rel = if line.is_empty() {
+            if stored.is_empty() { HostRel::Same } else { HostRel::EmptyHost }
+        } else if !stored.is_empty() && line.ends_with(stored) {
+            HostRel::Same
+        } else if !stored.is_empty() && stored.starts_with(line) {
+            HostRel::HostPrefix
+        } else {
+            HostRel::Other
+        };
+        if matches!(rel, HostRel::Same | HostRel::EmptyHost) {
+            return HostSync { chars, replaced: false, rel };
+        }
+        let mut entry = self.take_entry(app, now);
+        entry.text = line.to_string();
+        entry.tail = None;
+        self.put_entry(entry, now);
+        HostSync { chars, replaced: true, rel }
     }
 
     /// `app` の使える記録。12 時間 (起動中) 以上入力が無ければ無い。文字列・`tail`・英語のアプリかの読み出しはすべてここを通る。
@@ -127,7 +211,7 @@ impl ContextStore {
         self.fresh(app, now).is_some_and(Entry::is_english)
     }
 
-    /// 後ろの 1 文字を取り除く (素通しの Backspace)。文字列の末尾が変わるので連接 ID も捨てる。
+    /// 後ろの 1 文字を取り除く (素通しの Backspace)。文字列の末尾が変わるので `tail` も捨てる。
     pub fn pop(&mut self, app: &str) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.app == app) {
             e.text.pop();
@@ -290,7 +374,7 @@ mod tests {
     }
 
     fn uketsuke() -> Tail {
-        Tail::after(Rcid(1283))
+        Tail::with_clause(Rcid(1283), "受付".to_string(), "ウケツケ".to_string())
     }
     fn ken() -> Tail {
         Tail::after(Rcid(1284))
@@ -343,6 +427,141 @@ mod tests {
             s.record(&format!("app{i}"), "x", None, t);
         }
         assert_eq!(s.tail("app0", t), None);
+    }
+
+    #[test]
+    fn ホストの行が覚えていない文字列なら置き換え_連接_id_を捨てる() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        assert_eq!(s.sync_host("a", "@akito", t), HostSync { chars: 6, replaced: true, rel: HostRel::Other }, "何も覚えていない");
+        assert_eq!((s.get("a", t), s.tail("a", t)), ("@akito", None));
+        s.record("a", "受付", Some(uketsuke()), t);
+        assert_eq!(s.sync_host("a", "別の文章", t), HostSync { chars: 4, replaced: true, rel: HostRel::Other });
+        assert_eq!((s.get("a", t), s.tail("a", t)), ("別の文章", None), "覚えていた文字列ごと入れ替わる");
+    }
+
+    #[test]
+    fn 覚えている行がホストの行の後ろと同じなら残し_連接_id_も残る() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        s.record("a", "前の行\n受付", Some(uketsuke()), t);
+        for host in ["受付", "前に別の字受付", "前の行\n受付", "ずっと前\n前の行\n受付"] {
+            assert_eq!(s.sync_host("a", host, t).replaced, false, "{host:?}");
+            assert_eq!((s.get("a", t), s.tail("a", t)), ("前の行\n受付", Some(uketsuke())), "{host:?}");
+        }
+    }
+
+    #[test]
+    fn 覚えている行がホストの行より長いか別なら置き換える() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        s.record("a", "今日は受付", Some(uketsuke()), t);
+        assert!(s.sync_host("a", "受付", t).replaced, "ホストの方が短い (範囲選択で消された)");
+        assert_eq!(s.get("a", t), "受付");
+        s.record("a", "です", None, t);
+        assert!(s.sync_host("a", "受付でした", t).replaced, "末尾が違う");
+    }
+
+    #[test]
+    fn 覚えている行が空なのにホストの行に文字があれば食い違い() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        s.record("a", "前の行\n", None, t);
+        assert!(!s.sync_host("a", "", t).replaced, "空の行どうし");
+        assert!(!s.sync_host("a", "前の行\n", t).replaced, "ホストも改行で終わる");
+        assert!(s.sync_host("a", "別の行の途中", t).replaced, "空は何の後ろでもあるが、ここでは食い違い");
+        assert_eq!(s.get("a", t), "別の行の途中");
+    }
+
+    #[test]
+    fn ホストの行が空なら覚えているものを残す() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        s.record("a", "前の行\n受付", Some(uketsuke()), t);
+        for host in ["", "前の行\n", "\n", "前の行\r", "\u{2028}", "\u{2029}"] {
+            assert_eq!(s.sync_host("a", host, t), HostSync { chars: 0, replaced: false, rel: HostRel::EmptyHost }, "{host:?}");
+            assert_eq!((s.get("a", t), s.tail("a", t)), ("前の行\n受付", Some(uketsuke())), "{host:?}: 空のホストは何も消さない");
+        }
+        assert_eq!(s.sync_host("a", "", t).rel, HostRel::EmptyHost);
+        let mut fresh = ContextStore::default();
+        assert_eq!(fresh.sync_host("none", "", t), HostSync { chars: 0, replaced: false, rel: HostRel::Same }, "どちらも空");
+        assert!(fresh.is_empty(), "知らないアプリで空なら何も作らない");
+    }
+
+    #[test]
+    fn ホストの行は_改行_cr_行区切り_段落区切りのどれでも切る() {
+        for separator in ['\n', '\r', '\u{2028}', '\u{2029}'] {
+            let (mut s, t) = (ContextStore::default(), Instant::now());
+            s.record("a", "Abc", None, t);
+            assert!(!s.sync_host("a", &format!("前の行{separator}Abc"), t).replaced, "{separator:?}: 後ろの行が合っている");
+            assert!(s.sync_host("a", &format!("Abc{separator}今日は"), t).replaced, "{separator:?}: 後ろの行が違う");
+            assert_eq!(s.get("a", t), "今日は", "{separator:?}");
+        }
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        s.record("a", "Abc\n", None, t);
+        assert!(!s.sync_host("a", "Abc\r\n", t).replaced, "CRLF の後ろは空の行");
+        assert!(!s.sync_host("a", "Abc\r", t).replaced, "CR の後ろは空の行");
+        assert_eq!(s.get("a", t), "Abc\n");
+    }
+
+    #[test]
+    fn 覚えている行とホストの行の関係を数える() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        s.record("a", "今日は受付", None, t);
+        assert_eq!(s.sync_host("a", "前の字今日は受付", t).rel, HostRel::Same);
+        assert_eq!(s.sync_host("a", "今日は受付", t).rel, HostRel::Same);
+        assert_eq!(s.sync_host("a", "", t).rel, HostRel::EmptyHost);
+        assert_eq!(s.sync_host("a", "今日は", t).rel, HostRel::HostPrefix, "ホストが遅れて、覚えている行の前の方だけ");
+        assert_eq!(s.get("a", t), "今日は", "前の方だけなら置き換える (遅れの扱いは測ってから決める)");
+        s.record("a", "受付", None, t);
+        assert_eq!(s.sync_host("a", "別の文章", t).rel, HostRel::Other);
+        let mut fresh = ContextStore::default();
+        assert_eq!(fresh.sync_host("a", "@akito", t).rel, HostRel::Other, "覚えていない");
+        assert_eq!(fresh.sync_host("a", "@akito", t).rel, HostRel::Same);
+        assert_eq!([HostRel::Same, HostRel::EmptyHost, HostRel::HostPrefix, HostRel::Other].map(HostRel::code), [0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn ホストの行は今の行の後ろ百文字だけを使う() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        let host = format!("{}\n{}", "前".repeat(500), "あ".repeat(80) + &"い".repeat(60));
+        let got = s.sync_host("a", &host, t);
+        assert_eq!(got, HostSync { chars: MAX_CHARS, replaced: true, rel: HostRel::Other });
+        assert_eq!(s.get("a", t).chars().count(), MAX_CHARS);
+        assert!(s.get("a", t).ends_with('い') && !s.get("a", t).contains('前'));
+        assert!(!s.sync_host("a", &host, t).replaced, "同じものをもう一度読んでも残す");
+    }
+
+    #[test]
+    fn ホストの文字は英語のアプリの票にならず_既存の票は残る() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        votes(&mut s, t, 12, 0);
+        assert!(s.is_english_app("a", t));
+        s.sync_host("a", "ことばを別の場所から読んだ", t);
+        assert!(s.is_english_app("a", t), "票は動かない");
+        s.sync_host("b", &"word ".repeat(30), t);
+        assert!(!s.is_english_app("b", t), "ホストの英語は票にならない");
+        for _ in 0..11 {
+            s.record("b", "word ", None, t);
+        }
+        assert!(!s.is_english_app("b", t), "11 票のまま (ホストの文字は 1 票にもならない)");
+    }
+
+    #[test]
+    fn 十二時間たった記録はホストの行で作り直し_票も捨てる() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        votes(&mut s, t, 12, 0);
+        let later = t + STALE_AFTER;
+        assert!(s.sync_host("a", "新しい文章", later).replaced);
+        assert_eq!(s.get("a", later), "新しい文章");
+        assert!(!s.is_english_app("a", later));
+    }
+
+    #[test]
+    fn ホストから足したアプリも十個の枠に数える() {
+        let (mut s, t) = (ContextStore::default(), Instant::now());
+        for i in 0..10 {
+            s.record(&format!("app{i}"), "x", None, t);
+        }
+        s.sync_host("new", "ホスト", t);
+        assert_eq!(s.get("new", t), "ホスト");
+        assert_eq!(s.get("app0", t), "", "いちばん古いアプリが追い出される");
+        assert_eq!(s.get("app1", t), "x");
     }
 
     #[test]
