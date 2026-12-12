@@ -699,6 +699,7 @@ pub fn bench_cli(reading: &str) -> i32 {
 mod tests {
     use super::super::dict::to_katakana;
     use super::super::elem::{is_clause, Elem, Rcid};
+    use super::super::tail::Tail;
     use super::super::{Limits, RustEngine};
     use super::*;
     use crate::composer::CandidateEngine;
@@ -786,7 +787,7 @@ mod tests {
                 }
                 let right = |left: Option<Rcid>| {
                     let mut e = RustEngine::with_core(core.clone()).with_judge(no_judge);
-                    e.set_context(&head_text, left, false);
+                    e.set_context(&head_text, left.map(Tail::after), false);
                     e.convert(1, &tail_reading).first() == Some(&want)
                 };
                 let (plain, seeded) = (right(None), right(Some(Rcid(data[k - 1].rcid))));

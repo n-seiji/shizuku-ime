@@ -1128,9 +1128,21 @@ uketuke<space><enter>touwosuma<space><enter>	受付等を住ま
 uketuke<space>touwo<space><enter>	受付等を
 <live>uketuke<enter>touwo<enter>	受付等を
 # 変換中に次の読みを打って暗黙に確定したときも、その 1 打目から左端は確定した語 (明示的に確定した場合と同じ結果)。
-watasi<space><enter>uketuke<space><enter>e<space><enter>	私受付絵
-watasi<space><enter>uketuke<space>e<space><enter>	私受付絵
+watasi<space><enter>uketuke<space><enter>e<space><enter>	私受け付け得
+watasi<space><enter>uketuke<space>e<space><enter>	私受け付け得
 uketuke<space><enter>tou<enter>	受付とう
+# 文節ごとに確定しても、確定した最後の文節 (の読みと表記) を頭に付けて続きを変換する: 確定せずに続けて打ったときと同じ結果 (連接 ID だけでは いってくる、けん、 になっていた)。
+# 続きが 2 かな以下でも、頭の読みと合わせて 3 かなを超えるので live で変換する (きに、える)。
+<live>sannponi<enter>ixtutekuru.<enter>	散歩に行ってくる。
+<live>kuukoumade<enter>iku.<enter>	空港まで行く。
+<live>sakihodono<enter>kenn,<enter>	先ほどの件、
+<live>amerikani<enter>syuttyousuru.<enter>	アメリカに出張する。
+<live>izennkara<enter>kini<enter>	以前から気に
+<live>syouninnwo<enter>eru<enter>	承認を得る
+<live>eigawo<enter>mini<enter>ixtuta.<enter>	映画を見に行った。
+# 打った読みが 1 かななら、頭を付ける文節があっても live で変換しない (助詞や 1 文字のかな。変換すると 二 や 毛 になる)。
+<live>kyouha<enter>ni<enter>	今日はに
+<live>sakihodono<enter>ke<enter>	先ほどのけ
 uketuke<space><enter>@tou<space><enter>	受付@塔
 uketuke<space><enter><space>tou<space><enter>	受付 塔
 uketuke<space><enter><bs>tou<space><enter>	受塔

@@ -288,6 +288,10 @@ An exception to the live minimum of 2026-10-28 (a reading of 2 kana or fewer sta
   - Backspace after a converted 2-syllable counter removes the whole 日 (`<live>3niti<bs>` leaves 3).
   - Digits typed inside the composition (`a10zi` stays あ10じ) and non-kana starts (`3D`, `5km`) are untouched.
 
+## Live after a committed clause
+
+A reading that starts the composition after a committed clause is converted together with it (kkc.md, Left context), so live conversion counts the clause's kana too: `live_converts_from_start` is also true when the typed reading starts with a kana, has at least `CARRIED_MIN_KANA` (2) kana, and `CandidateEngine::carried_kana` + typed kana is over `LIVE_MIN_KANA` (2). So with a clause carried: a reading of 2 or more kana converts (`kini` -> 気に, `eru` -> 得る), a reading of one kana never does (`<live>kyouha<enter>ni<enter>` -> 今日はに, not 今日は二; `sakihodono<enter>ke` stays け; Space still converts it). Typed without committing, the reading is that long and converts; `<live>izennkara<enter>kini<enter>` -> 以前から気に, `syouninnwo` + `eru` -> 承認を得る (a 2-kana reading stayed きに / える). `carried_kana` is 0 with no tail, when the context does not end with the clause, after digits, and in the plain engines; the typed reading must start with a kana, as the engine requires to carry (`。` and `(ko` stay as typed). Only the first reading of the composition: `put_hiragana_first`, the pin check and tails after a head keep `live_converts`.
+
 ## Clause swaps after Space
 
 `begin_conversion` builds the list as before (engine, kana fallback, raw, loanwords, emoji, symbols), then appends `CandidateEngine::swapped_candidates(generation, shown)` (see kkc.md, Clause swap): sentences that differ from the engine's first candidate in one clause. They are `Source::Engine(EngineRank(index))` with an index past `convert`'s candidates, so `words` / `committed_tail` serve them. Appended last, no earlier candidate (not even the raw letters) changes place. Only for a list from the reading (Composing / Reverted, no kept list); live typing never asks.
