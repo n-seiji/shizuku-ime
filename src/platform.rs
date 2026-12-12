@@ -544,6 +544,20 @@ pub fn move_candidate_highlight(delta: isize) {
     }
 }
 
+/// URL を既定のブラウザで開くよう macOS に頼む。取得はブラウザ側で、IME は通信しない。開けたら true。
+pub fn open_url(url: &str) -> bool {
+    let url = NSString::from_str(url);
+    // SAFETY: URLWithString: は NSString を取り NSURL か nil を返す。openURL: は NSURL を取り BOOL を返す。
+    unsafe {
+        let Some(url): Option<Id<AnyObject>> = msg_send_id![class!(NSURL), URLWithString: &*url] else {
+            return false;
+        };
+        let workspace: Id<AnyObject> = msg_send_id![class!(NSWorkspace), sharedWorkspace];
+        let opened: Bool = msg_send![&*workspace, openURL: &*url];
+        opened.as_bool()
+    }
+}
+
 /// NSUserDefaults の真偽値。未設定なら `default`。
 pub fn defaults_bool(key: &str, default: bool) -> bool {
     let key = NSString::from_str(key);
@@ -570,8 +584,8 @@ pub fn set_defaults_bool(key: &str, value: bool) {
     }
 }
 
-/// 入力メソッドのメニュー。items は (タイトル, アクション)。
-pub fn build_menu(items: &[(&str, Sel)]) -> Id<AnyObject> {
+/// 入力メソッドのメニュー。items は (タイトル, アクション)。アクションなしの項目は自動で無効になる。
+pub fn build_menu(items: &[(&str, Option<Sel>)]) -> Id<AnyObject> {
     let empty = NSString::from_str("");
     // SAFETY: NSMenu/NSMenuItem の標準的な生成と addItem:。各セレクタの引数型は宣言と一致し、
     // アクションは ShizukuInputController が実装する。

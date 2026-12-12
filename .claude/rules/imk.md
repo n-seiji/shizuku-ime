@@ -6,6 +6,7 @@ paths:
   - "src/input.rs"
   - "src/trace.rs"
   - "src/main.rs"
+  - "src/menu.rs"
   - "src/controller.rs"
   - "src/controller/**"
 ---
@@ -34,6 +35,13 @@ Not done: commit on the next key when `markedRange` = NSNotFound mid-composition
 ## Unsafe
 
 `src/platform.rs`: `objc2` glue (NSLog, `catch_unwind` dispatch, panel, defaults, secure input), `cblas_sgemm` (`sgemm_abt`), `q8_dot_rows`, QoS / App Nap. Keep new `unsafe` here. `src/imk_client.rs` and the Objective-C class declaration in `src/imk.rs` are the only other places with it. Rest (`src/judge.rs` too): `#![forbid(unsafe_code)]` or none.
+
+## Input menu
+
+`src/menu.rs` lists the items (no Cocoa, unit-tested); `imk.rs` maps each action to a selector and `platform::build_menu` builds the `NSMenu`. In order:
+- the live-conversion toggle (`toggleConversionMode:`);
+- `Shizuku <version>` (`CARGO_PKG_VERSION`), no action, so macOS shows it disabled;
+- `最新版をダウンロード…` (`openDownload:`): `platform::open_url` asks macOS (`NSWorkspace openURL:`) to open `menu::DOWNLOAD_URL`, the latest release's `Shizuku.pkg`, in the default browser. The browser downloads it; the IME never does (no `NSURLSession`, no network crate; `scripts/check-no-network.sh` guards this). It does not touch a composition in progress. Trace line `openDownload id=N ok=0|1`.
 
 ## Process-wide settings
 
