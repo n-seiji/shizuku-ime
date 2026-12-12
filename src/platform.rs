@@ -558,12 +558,18 @@ pub fn open_url(url: &str) -> bool {
     }
 }
 
-/// NSUserDefaults の真偽値。未設定なら false。
-pub fn defaults_bool(key: &str) -> bool {
+/// NSUserDefaults の真偽値。未設定なら `default`。
+pub fn defaults_bool(key: &str, default: bool) -> bool {
     let key = NSString::from_str(key);
-    // SAFETY: standardUserDefaults は NSUserDefaults を返し、boolForKey: は NSString を取り BOOL を返す。
+    // SAFETY: standardUserDefaults は NSUserDefaults を返す。objectForKey: は NSString を取りオブジェクトか nil を返し、
+    // boolForKey: は NSString を取り BOOL を返す。
     unsafe {
         let defaults: Id<AnyObject> = msg_send_id![class!(NSUserDefaults), standardUserDefaults];
+        // boolForKey: は未設定と false を区別しないので、先に値があるかを見る。
+        let stored: Option<Id<AnyObject>> = msg_send_id![&*defaults, objectForKey: &*key];
+        if stored.is_none() {
+            return default;
+        }
         let value: Bool = msg_send![&*defaults, boolForKey: &*key];
         value.as_bool()
     }

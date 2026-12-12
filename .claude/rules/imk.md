@@ -45,6 +45,6 @@ Not done: commit on the next key when `markedRange` = NSNotFound mid-composition
 
 ## Process-wide settings
 
-- Live conversion is one setting, `ShizukuLiveConversionEnabled` (default off = Space). Every controller follows it on its next key or menu open.
+- Live conversion is one setting, `ShizukuLiveConversionEnabled`. Unset = on (`LIVE_CONVERSION_DEFAULT` in `src/imk.rs`); a value stored by the menu toggle, off included, wins. Every controller follows it on its next key or menu open. The simulator still starts in Space mode (`<live>` switches), so the oracles do not change.
 - Key-event trace: `defaults write dev.n-seiji.inputmethod.Shizuku ShizukuTrace -bool true` (`src/trace.rs`). It never records typed text.
 - `src/main.rs` dispatches the dev-tool flags, otherwise starts the IME.

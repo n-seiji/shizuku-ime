@@ -20,6 +20,8 @@ static NEXT_CONTROLLER_ID: AtomicU64 = AtomicU64::new(1);
 
 /// 未設定ならスペース変換 (オフ)。全コントローラで共有する。
 const LIVE_CONVERSION_KEY: &str = "ShizukuLiveConversionEnabled";
+/// 一度も切り替えていないときの変換モード。メニューで切り替えた値 (オフも) は保存され、こちらより優先される。
+const LIVE_CONVERSION_DEFAULT: bool = true;
 
 extern_class!(
     #[derive(Debug, PartialEq, Eq, Hash)]
@@ -56,7 +58,7 @@ struct PlatformEnv {
 
 impl Environment for PlatformEnv {
     fn live_conversion(&self) -> bool {
-        platform::defaults_bool(LIVE_CONVERSION_KEY)
+        platform::defaults_bool(LIVE_CONVERSION_KEY, LIVE_CONVERSION_DEFAULT)
     }
 
     fn set_live_conversion(&self, enabled: bool) {
