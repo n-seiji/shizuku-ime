@@ -3,7 +3,9 @@ paths:
   - "src/composer.rs"
   - "src/composer/**"
   - "src/english_split.rs"
+  - "src/english_split/**"
   - "src/session.rs"
+  - "src/session/**"
   - "src/symbols.rs"
   - "src/emoji.rs"
   - "resources/dev_words.txt"
@@ -11,7 +13,7 @@ paths:
 
 # Composer and English split
 
-`src/composer.rs` owns the phases (Composing / Converting / Dangling / ...), the candidate list and the pending romaji. `preedit()` is the underline, `commit_preview()` what Enter commits. No engine result: hiragana + katakana candidates.
+`src/composer.rs` owns the phases (Composing / Converting / Dangling / ...), the candidate list and the pending romaji. `preedit()` is the underline, `commit_preview()` what Enter commits. No engine result: hiragana + katakana candidates. The Space candidate list (`begin_conversion`, `advance`, `select_candidate`, and the slots for English words, emoji, symbols and raw) is in `src/composer/candidates.rs`.
 
 ## Pending `n`
 

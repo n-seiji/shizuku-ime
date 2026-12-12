@@ -1,6 +1,7 @@
 ---
 paths:
   - "src/judge.rs"
+  - "src/judge/**"
   - "src/gguf.rs"
   - "src/tokenizer.rs"
   - "src/warmup.rs"
