@@ -59,6 +59,8 @@ pub(super) struct Base {
     pub best: Cand,
     pub pool: Vec<Cand>,
     pub start_rcid: usize,
+    /// 審判にかけるとき候補の前に付ける、確定した文節の表記 (文脈はその分だけ短くする。頭を付けて変換したときだけ。それ以外は空)。
+    pub lead: String,
     /// 作った結果 (候補一覧を開き直しても、`last` に同じ候補を重ねて足さない)。
     pub made: Option<Vec<(usize, String)>>,
 }

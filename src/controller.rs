@@ -12,7 +12,7 @@ use crate::composer::{Composer, Phase};
 use crate::deps::{EnglishMemory, Lexicon, ProdLexicon, ProdMemory};
 use crate::input::Route;
 use crate::keymap::Key;
-use crate::kkc::elem::Rcid;
+use crate::kkc::tail::Tail;
 use crate::kkc::RustEngine;
 use crate::outbound;
 use crate::session::{ConversionMode, Effect, Gates, Outcome, Session};
@@ -273,16 +273,16 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         self.bundle_id(client).filter(|_| gates.learning).map(str::to_string)
     }
 
-    /// このアプリで直前に打った文字列 (覚えていなければ空)と、その最後の語の右の連接 ID、英語を打つアプリか。同じ `context_app` の門を 1 回だけ通る。
-    fn context_state(&self, client: Option<&C>) -> (String, Option<Rcid>, bool) {
+    /// このアプリで直前に打った文字列 (覚えていなければ空)と、その最後の文節 (`Tail`)、英語を打つアプリか。同じ `context_app` の門を 1 回だけ通る。
+    fn context_state(&self, client: Option<&C>) -> (String, Option<Tail>, bool) {
         self.context_app(client).map_or_else(Default::default, |app| {
             let now = std::time::Instant::now();
             crate::context::with(|store| (store.get(&app, now).to_string(), store.tail(&app, now), store.is_english_app(&app, now)))
         })
     }
 
-    /// アプリに入った文字列を文脈に足す。`tail` は engine の候補で終わる確定のときだけ Some。
-    fn remember(&self, text: &str, tail: Option<Rcid>, client: Option<&C>) {
+    /// アプリに入った文字列を文脈に足す。`tail` (最後の文節) は engine の候補で終わる確定のときだけ Some。
+    fn remember(&self, text: &str, tail: Option<Tail>, client: Option<&C>) {
         if let Some(app) = self.context_app(client) {
             crate::context::with(|store| store.record(&app, text, tail, std::time::Instant::now()));
         }
@@ -1133,7 +1133,7 @@ mod tests {
         }
     }
 
-    fn tail_of(app: &str) -> Option<Rcid> {
+    fn tail_of(app: &str) -> Option<Tail> {
         crate::context::with(|store| store.tail(app, std::time::Instant::now()))
     }
 

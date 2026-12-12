@@ -9,7 +9,7 @@ This file is loaded into every session, so it holds only what every task needs. 
 - Never log or print user text (readings, candidates, surrounding text).
 - The underlined text is what Enter commits.
 - Parity paths match azooKey and must not change: `KkcCore::open`, `convert_all`, `--kkc-convert`, `--kkc-compare`. IME-only behaviour goes through `KkcCore::open_with_config` (`shared_core`).
-- Committed kanji choices are not learned. Only the judge's context, the connection id of the last committed word and the English memory carry over.
+- Committed kanji choices are not learned. Only the judge's context, the last committed clause (its connection id, reading and surface, in memory only; `Tail` is never logged) and the English memory carry over.
 - New `unsafe` only in `src/platform.rs`. `src/imk_client.rs` and the Objective-C class declaration in `src/imk.rs` are the only other places with it.
 - `cargo build --release` stays free of warnings.
 - No dependency version published less than 7 days ago (`mise run release-age`).

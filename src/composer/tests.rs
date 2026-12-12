@@ -1,4 +1,5 @@
 use super::*;
+use crate::kkc::elem::Rcid;
 use crate::translit::Form;
 use crate::deps::{EnglishMemory, FakeLexicon};
 use std::cell::RefCell;
@@ -371,6 +372,8 @@ struct WordsEngine {
     english_head: Rc<RefCell<Vec<String>>>,
     /// `counter_follows_digits` の答え (数字の後ろに助数詞を読んだものとして答える)。
     digits_with_counter: bool,
+    /// `carried_kana` の答え (次の変換が頭に付ける、確定した文節の読みの音数)。
+    carried: usize,
 }
 
 fn pairs(words: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -424,15 +427,18 @@ impl CandidateEngine for WordsEngine {
     fn counter_follows_digits(&self, _revision: u64) -> bool {
         self.digits_with_counter
     }
+    fn carried_kana(&self) -> usize {
+        self.carried
+    }
     fn has_kanji_reading(&self, katakana: &str, kanji: char) -> bool {
         matches!((katakana, kanji), ("シャ", '社') | ("セイ", '生') | ("ケン", '件'))
     }
     /// 候補 `index` の表記が確定の末尾にそのまま現れるときだけ、`Rcid(100 + index)` を返す (候補ごとに ID が違う)。
-    fn committed_tail(&self, revision: u64, index: usize, committed: &str) -> Option<Rcid> {
+    fn committed_tail(&self, revision: u64, index: usize, committed: &str) -> Option<Tail> {
         let (r, table) = self.last.as_ref().filter(|_| self.has_words)?;
         let words = table.get(index).filter(|_| *r == revision)?;
         let surface: String = words.iter().map(|(surface, _)| surface.as_str()).collect();
-        committed.ends_with(&surface).then_some(Rcid(100 + index))
+        committed.ends_with(&surface).then_some(Tail::after(Rcid(100 + index)))
     }
 }
 
@@ -473,6 +479,29 @@ fn pinned_sensei() -> WordsComposer {
 
 fn assert_wysiwyg(c: &WordsComposer) {
     assert_eq!(c.preedit(), c.commit_preview());
+}
+
+#[test]
+fn 持ち回す文節があるときは_確定せずに続けて打ったのと同じ長さでliveが変換する() {
+    let shown = |carried: usize, units: &[(&str, &str)]| {
+        let mut c = words_composer();
+        c.engine_mut().carried = carried;
+        type_units(&mut c, units);
+        assert_wysiwyg(&c);
+        c.display().into_owned()
+    };
+    let niti = [("ni", "に"), ("ti", "ち")];
+    // 2 かなだけでは変換しないが、頭に付ける文節の読みと合わせて 3 かなを超えれば変換する。
+    assert_eq!(shown(0, &niti), "にち");
+    assert_eq!(shown(1, &niti), "変にち");
+    assert_eq!(shown(2, &[("ni", "に"), ("ti", "ち")]), "変にち");
+    assert_eq!(shown(1, &[("ka", "か")]), "か", "足りない");
+    // 打った読みが 1 かななら、持ち回す文節がどれだけ長くても変換しない (助詞や 1 文字のかなを意図している。Backspace は 1 字の語の読み全体を消す)。
+    assert_eq!(shown(2, &[("ka", "か")]), "か");
+    assert_eq!(shown(9, &[("ka", "か")]), "か");
+    // 打った読みがかなで始まらなければ変換しない (記号だけ、記号で始まる読み)。
+    assert_eq!(shown(5, &[(".", "。")]), "。");
+    assert_eq!(shown(5, &[(".", "。"), ("ka", "か")]), "。か");
 }
 
 #[test]
@@ -2710,12 +2739,12 @@ fn 候補を選んで確定すると_選んだ候補の最後の語の連接id�
     let mut c = space_mode_composer();
     type_sensei(&mut c);
     assert!(c.begin_conversion());
-    assert_eq!(c.commit().tail, Some(Rcid(100)));
+    assert_eq!(c.commit().tail, Some(Tail::after(Rcid(100))));
     type_sensei(&mut c);
     c.begin_conversion();
     assert!(c.advance());
     assert_eq!(c.display(), "戦世以");
-    assert_eq!(c.commit().tail, Some(Rcid(101)), "選んだ候補の添字で引く");
+    assert_eq!(c.commit().tail, Some(Tail::after(Rcid(101))), "選んだ候補の添字で引く");
 }
 
 #[test]
@@ -2723,7 +2752,7 @@ fn live変換中のenterは見えている第1候補の連接idを返す() {
     let mut c = words_composer();
     type_sensei(&mut c);
     assert_eq!(c.commit_preview(), "先生");
-    assert_eq!(c.commit().tail, Some(Rcid(100)));
+    assert_eq!(c.commit().tail, Some(Tail::after(Rcid(100))));
 }
 
 #[test]
@@ -2734,7 +2763,7 @@ fn live変換で固定した先頭の後ろの変換で終わる確定は_その
     let mut c = pinned_sensei();
     type_kou(&mut c);
     assert_eq!(c.commit_preview(), "先生後");
-    assert_eq!(c.commit().tail, Some(Rcid(100)));
+    assert_eq!(c.commit().tail, Some(Tail::after(Rcid(100))));
 }
 
 #[test]
@@ -2763,7 +2792,7 @@ fn 変換せずかなのまま確定した文字列が_engineの候補と同じ�
     let mut c = space_mode_composer();
     type_units(&mut c, &[("ko", "こ"), ("ko", "こ")]);
     c.begin_conversion();
-    assert_eq!(c.commit().tail, Some(Rcid(100)), "選んで確定すれば付く");
+    assert_eq!(c.commit().tail, Some(Tail::after(Rcid(100))), "選んで確定すれば付く");
 }
 
 #[test]
@@ -2779,7 +2808,7 @@ fn 絵文字と英単語の候補は連接idを返さず_同じ読みのengine�
     };
     assert_eq!(pick(&mut c, "light").tail, None, "英単語");
     assert_eq!(pick(&mut c, "💡").tail, None, "絵文字");
-    assert_eq!(pick(&mut c, "変ライト").tail, Some(Rcid(100)));
+    assert_eq!(pick(&mut c, "変ライト").tail, Some(Tail::after(Rcid(100))));
 }
 
 fn texts_of(c: &WordsComposer) -> Vec<String> {

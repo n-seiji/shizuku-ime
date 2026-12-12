@@ -340,7 +340,13 @@ fn full_with_corrected(whole: &[Cand], full_count: usize) -> Vec<Cand> {
 
 /// `processResult`。`full_count` は文章全体の候補の上限 (azooKey は `DEFAULT_FULL_COUNT`)。
 pub fn process(dict: &Dictionary, lattice: &Lattice, reading_katakana: &str, full_count: usize) -> Converted {
-    let clause_result = lattice.candidate_data();
+    process_keeping(dict, lattice, reading_katakana, full_count, &|_| true)
+}
+
+/// `process` と同じだが、経路のうち `keep` が真のものだけを候補にする。上限 (`full_count`) で切る前に絞るので、残したい経路が、
+/// 残さない経路に枠を取られない。確定した文節を頭に付けた変換 (`tail::KkcCore::convert_carried`) が、その文節で始まる経路だけを残すのに使う。
+pub(super) fn process_keeping(dict: &Dictionary, lattice: &Lattice, reading_katakana: &str, full_count: usize, keep: &dyn Fn(&CandidateData) -> bool) -> Converted {
+    let clause_result: Vec<CandidateData> = lattice.candidate_data().into_iter().filter(|d| keep(d)).collect();
     let empty_seen: HashSet<String> = HashSet::new();
     if clause_result.is_empty() {
         let candidates = get_unique(additional_candidates(reading_katakana), &empty_seen);
