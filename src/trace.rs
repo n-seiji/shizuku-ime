@@ -12,7 +12,7 @@ const TRACE_KEY: &str = "ShizukuTrace";
 
 /// fields は "名前=値" のように内容を含まない語だけを渡すこと。
 pub fn record(entry: &str, fields: &str) {
-    if !platform::defaults_bool(TRACE_KEY) {
+    if !platform::defaults_bool(TRACE_KEY, false) {
         return;
     }
     let Some(dir) = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Library/Logs/Shizuku"))
