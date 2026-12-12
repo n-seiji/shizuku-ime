@@ -233,6 +233,7 @@ struct RecEnv {
     secure: Rc<Cell<bool>>,
     logs: Rc<RefCell<Vec<String>>>,
     live: Rc<Cell<bool>>,
+    opened: Rc<RefCell<Vec<String>>>,
 }
 
 impl Environment for RecEnv {
@@ -247,6 +248,10 @@ impl Environment for RecEnv {
     }
     fn log(&self, line: &str) {
         self.logs.borrow_mut().push(line.to_string());
+    }
+    fn open_url(&self, url: &str) -> bool {
+        self.opened.borrow_mut().push(url.to_string());
+        true
     }
     fn trace(&self, _entry: &str, _fields: &str) {}
 }
@@ -972,4 +977,15 @@ fn ライブ変換の確定は一回につき一票() {
     type_letters(&f, "a");
     assert!(press(&f, Key::Enter, "\r"));
     assert!(!english_app_of("app.live"), "9 票目の日本語で外れる");
+}
+
+#[test]
+fn 最新版のダウンロードは組成中でも組成に触れずにurlを開く() {
+    let (c, client, _panel, env) = rec_fixture();
+    rec_type(&c, &client, "ka");
+    let marked = client.marked.borrow().clone();
+    c.on_open_download();
+    assert_eq!(*env.opened.borrow(), vec![crate::menu::DOWNLOAD_URL.to_string()]);
+    assert_eq!(*client.marked.borrow(), marked);
+    assert!(client.inserted.borrow().is_empty());
 }

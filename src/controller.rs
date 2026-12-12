@@ -42,6 +42,8 @@ pub trait Environment {
     /// 本番は App Nap を止める活動の開始 / 終了に使う。
     fn set_composing(&self, _composing: bool) {}
     fn log(&self, line: &str);
+    /// URL を既定のブラウザで開くよう頼む。開けたら true。
+    fn open_url(&self, url: &str) -> bool;
     /// 名前と数値だけを渡すこと。
     fn trace(&self, entry: &str, fields: &str);
 }
@@ -227,6 +229,12 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         self.env.set_live_conversion(!self.env.live_conversion());
         self.sync_conversion_mode();
         self.env.trace("toggleConversionMode", &format!("id={} mode={:?}", self.id, self.mode()));
+    }
+
+    /// 最新版の配布ページを開く。組成には触れない (取得はブラウザが行う)。
+    pub fn on_open_download(&self) {
+        let ok = self.env.open_url(crate::menu::DOWNLOAD_URL);
+        self.env.trace("openDownload", &format!("id={} ok={}", self.id, u8::from(ok)));
     }
 
     /// 全体の設定とこのコントローラのモードが食い違っていれば、設定に合わせる。

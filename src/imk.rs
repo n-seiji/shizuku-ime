@@ -1,6 +1,6 @@
 #![allow(unsafe_code)]
 use objc2::rc::{Allocated, Id};
-use objc2::runtime::{AnyObject, Bool};
+use objc2::runtime::{AnyObject, Bool, Sel};
 use objc2::{
     declare_class, extern_class, msg_send_id, mutability, sel, ClassType, DeclaredClass,
 };
@@ -9,6 +9,7 @@ use objc2_foundation::{NSArray, NSObject, NSPoint, NSString};
 use crate::controller::{new_session, CandidatePanel, Controller, Environment};
 use crate::imk_client::Client;
 use crate::input::{self, Route};
+use crate::menu::{self, MenuAction};
 use crate::platform;
 use crate::session::ConversionMode;
 use crate::trace;
@@ -76,6 +77,10 @@ impl Environment for PlatformEnv {
 
     fn log(&self, line: &str) {
         platform::log(line);
+    }
+
+    fn open_url(&self, url: &str) -> bool {
+        platform::open_url(url)
     }
 
     fn trace(&self, entry: &str, fields: &str) {
@@ -201,11 +206,18 @@ declare_class!(
         fn menu(&self) -> Id<AnyObject> {
             self.guard_session(|| platform::build_menu(&[]), || {
                 self.ivars().controller.sync_conversion_mode();
-                let mode_title = match self.ivars().controller.mode() {
-                    ConversionMode::Live => "ライブ変換をオフにする",
-                    ConversionMode::Space => "ライブ変換をオンにする",
-                };
-                platform::build_menu(&[(mode_title, sel!(toggleConversionMode:))])
+                let items = menu::items(self.ivars().controller.mode());
+                let items: Vec<(&str, Option<Sel>)> = items
+                    .iter()
+                    .map(|(title, action)| {
+                        let action = action.map(|action| match action {
+                            MenuAction::ToggleConversionMode => sel!(toggleConversionMode:),
+                            MenuAction::OpenDownload => sel!(openDownload:),
+                        });
+                        (title.as_str(), action)
+                    })
+                    .collect();
+                platform::build_menu(&items)
             })
         }
 
@@ -213,6 +225,13 @@ declare_class!(
         fn toggle_conversion_mode(&self, _sender: *mut AnyObject) {
             self.guard_session(|| (), || {
                 self.ivars().controller.on_toggle_conversion_mode();
+            })
+        }
+
+        #[method(openDownload:)]
+        fn open_download(&self, _sender: *mut AnyObject) {
+            self.guard_session(|| (), || {
+                self.ivars().controller.on_open_download();
             })
         }
 
