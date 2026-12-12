@@ -254,6 +254,10 @@ impl Environment for FakeEnv {
 
     fn log(&self, _line: &str) {}
 
+    fn open_url(&self, _url: &str) -> bool {
+        false
+    }
+
     fn trace(&self, _entry: &str, _fields: &str) {}
 }
 

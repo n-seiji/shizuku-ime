@@ -16,6 +16,7 @@ mod emoji;
 mod english_memory;
 mod english_split;
 mod loanword;
+mod menu;
 mod outbound;
 mod platform;
 mod private_fs;
