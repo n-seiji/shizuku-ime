@@ -12,7 +12,9 @@ pub mod lattice;
 pub mod live_backspace;
 pub mod louds;
 pub mod result;
+mod implausible;
 pub mod swap;
+pub mod tail;
 pub mod typo;
 pub mod variants;
 pub mod wise;
@@ -24,7 +26,7 @@ use std::rc::Rc;
 
 use crate::composer::CandidateEngine;
 use crate::judge::Judged;
-use prune::{is_reading_text, prune_implausible, words_before_punct, Entry};
+use prune::{is_reading_text, prune_implausible, short_words, words_before_punct, Entry, PAIR_JUDGE_GAP, SLOT_JUDGE_GAP, SWAP_JUDGE_GAP, SWAP_SHORT_JUDGE_GAP};
 
 pub use dict::{DictError, Dictionary};
 pub use result::Converted;
@@ -291,8 +293,8 @@ pub struct RustEngine {
     last: Option<(u64, Vec<Vec<Rc<elem::Elem>>>)>,
     /// 直近の変換が数字経路で、返した第 1 候補が数字 + 助数詞 1 語だけのとき、その revision。`counter_follows_digits` が読む。
     counter_revision: Option<u64>,
-    /// 文脈の最後の語の右の連接 ID。変換の左端に置く。メモリ上だけで、ログにも書かない。
-    tail: Option<elem::Rcid>,
+    /// 直前に確定した文節 (最後の語の右の連接 ID と、読み・表記)。変換の左端に置く。メモリ上だけで、ログにも書かない。
+    tail: Option<tail::Tail>,
     /// 直近の変換の先頭と全文経路。候補一覧を開くときの文節の差し替え (`swapped_candidates`) の元で、変換のたびに置き換わる。
     swap: Option<swap::Base>,
 }
@@ -450,7 +452,8 @@ fn append_tail(top: &mut Vec<result::Cand>, rest: &[result::Cand], katakana: &st
 /// 数字は、数字だけの 1 語 (11 + 月) か、数字から始まる辞書の 1 語 (3つ) の頭。後者は全文の候補だけ残し (読みの一部だけの候補や、辞書外の 0ジ は頭に不要な つ / ジ を置く)、数字を除いた語に置き換えて辞書の値のまま使う。
 /// 前者の候補は、引く値が候補ごとに違う (1(1295) は -10、1(1288) は -14) ので並べ直さない。後者は引いたあとの値でその間に差し込む。後者があれば true。
 fn strip_digit_prefix(mut converted: Converted, digits: &str) -> (Converted, bool) {
-    let (mut cands, fused): (Vec<_>, Vec<_>) = std::mem::take(&mut converted.main).into_iter().filter(|c| c.text.starts_with(digits)).filter_map(|c| strip_one(c, digits)).unzip();
+    let prefix = tail::Prefix::digits(digits);
+    let (mut cands, fused): (Vec<_>, Vec<_>) = std::mem::take(&mut converted.main).into_iter().filter_map(|c| strip_one(c, &prefix)).unzip();
     let has_fused = fused.contains(&true);
     if has_fused {
         let slots: Vec<usize> = (0..cands.len()).filter(|&i| cands[i].source == result::Source::Full).collect();
@@ -470,30 +473,13 @@ fn strip_digit_prefix(mut converted: Converted, digits: &str) -> (Converted, boo
     (converted, has_fused)
 }
 
-/// `strip_digit_prefix` の 1 件。数字を外した候補と、数字から始まる語を使ったか。
-fn strip_one(mut c: result::Cand, digits: &str) -> Option<(result::Cand, bool)> {
-    let first = c.data.first()?.clone();
-    let fused = !(first.word == digits && first.ruby == digits);
-    if fused {
-        let (word, ruby) = (first.word.strip_prefix(digits)?, first.ruby.strip_prefix(digits)?);
-        if word.is_empty() || ruby.is_empty() || c.source != result::Source::Full {
-            return None;
-        }
-        let mut stripped = elem::Elem::new(word.to_string(), ruby.to_string(), first.lcid, first.rcid, first.mid, first.base);
-        stripped.typo = first.typo;
-        c.ruby_count = c.ruby_count.saturating_sub(first.ruby_len) + stripped.ruby_len;
-        c.data[0] = Rc::new(stripped);
-    } else {
-        if c.data.len() < 2 {
-            return None;
-        }
-        c.data.remove(0);
-        c.ruby_count = c.ruby_count.saturating_sub(first.ruby_len);
-        c.value -= first.value();
+/// `strip_digit_prefix` の 1 件。数字を外した候補と、数字から始まる語を使ったか。数字だけの語は、その値を引く。
+fn strip_one(c: result::Cand, prefix: &tail::Prefix<'_>) -> Option<(result::Cand, bool)> {
+    let tail::Stripped { mut cand, removed, split } = tail::strip_prefix(c, prefix)?;
+    if !split {
+        cand.value -= removed.iter().map(|e| e.value()).sum::<f32>();
     }
-    let rest = &c.text[digits.len()..];
-    c.text = rest.strip_prefix('\u{1F}').unwrap_or(rest).to_string();
-    Some((c, fused))
+    Some((cand, split))
 }
 
 /// 数字を頭に付けた変換のうち、数字だけの語 + 助数詞 (`elem::CID_COUNTER`) 1 語 (3 + 日、3 + 日 + 。) か、助数詞 + 助詞 (3 + 度 + に、3 + 時に の 1 語) で読み全体を置く全文候補の、数字を外した表記。
@@ -560,18 +546,32 @@ impl Default for RustEngine {
 }
 
 impl RustEngine {
+    /// 確定した文節 `tail` を、次の読みの頭に付けられるか。文脈がその表記で終わっているときだけ付ける。
+    fn usable_prefix<'a>(&self, tail: &'a tail::Tail) -> Option<tail::Prefix<'a>> {
+        let prefix = tail::Prefix::clause(tail.surface()?, tail.reading()?);
+        self.context.ends_with(prefix.word).then_some(prefix)
+    }
+
+    /// いまの文脈で、読みの頭に付ける文節。数字で終わる文脈 (数字経路が優先) では無い。
+    fn carried_prefix(&self) -> Option<tail::Prefix<'_>> {
+        let tail = self.tail.as_ref()?;
+        self.usable_prefix(tail).filter(|_| crate::context::trailing_digits(&self.context).is_empty())
+    }
+
     /// 全文候補 (Full) だけを審判で並べ替え、それぞれ元の枠に入れ直す。審判が使えなければ engine の順。
     /// `last` も同じ並びで持つので、添字と語の情報はずれない。
-    /// `tail` は読みの左隣の語の右の連接 ID。None なら文頭から変換する。
-    fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<elem::Rcid>) -> Vec<String> {
-        let (entries, pool, start_rcid) = self.convert_inner(hiragana, tail);
-        let entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana));
+    /// `tail` は読みの左隣の確定した文節。None なら文頭から変換する。`after_english_head` は英単語のあとの読み (`prune_implausible` が助詞の位置の 1 語の一覧も落とす)。
+    fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<&tail::Tail>, after_english_head: bool) -> Vec<String> {
+        let Inner { entries, pool, start_rcid, lead } = self.convert_inner(hiragana, tail);
+        let entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana), after_english_head);
         self.counter_revision = entries.first().is_some_and(|e| e.counter).then_some(revision);
         // 文節の差し替え (`swap`) は候補一覧を開くときだけ作る。ここでは、先頭と全経路を持っておくだけ (キーごとに増える仕事はない)。
         self.swap = entries
             .first()
+            // 頭を付けて変換したとき、先頭が pool にない (語を削った候補) なら差し替えの元にしない
+            .filter(|e| lead.is_empty() || pool.iter().any(|c| c.text.replace('\u{1F}', "") == e.cand.text.replace('\u{1F}', "")))
             .filter(|e| e.cand.source == result::Source::Full && e.judge_total.is_some() && !e.cand.is_corrected() && !pool.is_empty())
-            .map(|e| swap::Base { revision, best: e.cand.clone(), pool, start_rcid, made: None });
+            .map(|e| swap::Base { revision, best: e.cand.clone(), pool, start_rcid, lead, made: None });
         let texts: Vec<String> = entries.iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect();
         self.last = Some((revision, entries.into_iter().map(|e| e.cand.data).collect()));
         texts
@@ -579,27 +579,38 @@ impl RustEngine {
 
     /// 間引く前の、表示順の候補と審判の合計。
     #[cfg(test)]
-    fn convert_entries(&mut self, hiragana: &str, tail: Option<elem::Rcid>) -> Vec<Entry> {
-        self.convert_inner(hiragana, tail).0
+    fn convert_entries(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Vec<Entry> {
+        self.convert_inner(hiragana, tail).entries
     }
 
     /// `convert_from` の本体。間引く前の、表示順の候補と審判の合計、と、ラティスの全文経路 (数字経路では空)。
-    fn convert_inner(&mut self, hiragana: &str, tail: Option<elem::Rcid>) -> (Vec<Entry>, Vec<result::Cand>, usize) {
+    fn convert_inner(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Inner {
         let Some(core) = &self.core else {
-            return (Vec::new(), Vec::new(), 0);
+            return Inner::default();
         };
         if hiragana.is_empty() {
-            return (Vec::new(), Vec::new(), 0);
+            return Inner::default();
         }
         let body = body_before_punct(hiragana);
         let open_from = body.map(|b| b.chars().count());
         let digits = crate::context::trailing_digits(&self.context);
         // 直前の語の連接 ID は、文脈が数字で終わる間は使わない (数字経路が優先で、その外の変換とも揃える)。
-        let left = tail.filter(|_| digits.is_empty());
+        let left = tail.map(tail::Tail::rcid).filter(|_| digits.is_empty());
+        let starts_with_kana = hiragana.chars().next().is_some_and(variants::is_kana);
+        // 直前に確定した文節は、文脈がそれで終わっていて、読みがかなで始まるときだけ頭に付けて変換する。数字が先 (数字経路が優先)。
+        let carried = tail.and_then(|t| self.usable_prefix(t)).filter(|_| digits.is_empty() && starts_with_kana);
         let mut converted = None;
+        let mut carried_used = false;
         let mut has_digit_start_word = false;
         let mut counters = HashSet::new();
-        if !digits.is_empty() && hiragana.chars().next().is_some_and(variants::is_kana) {
+        if let Some(prefix) = &carried {
+            let c = core.convert_carried(prefix, hiragana, open_from);
+            if !c.main.is_empty() {
+                converted = Some(c);
+                carried_used = true;
+            }
+        }
+        if !digits.is_empty() && starts_with_kana {
             // 直前に確定した数字 (同じ行) は読みの前に付けて変換し、候補から外す (11がつは -> 11月は)。
             let prefixed = format!("{digits}{hiragana}");
             let c = core.convert_all_open_tail(&prefixed, open_from.map(|n| n + digits.chars().count()), None);
@@ -609,11 +620,11 @@ impl RustEngine {
             has_digit_start_word = fused;
             converted = Some(c).filter(|c| !c.main.is_empty());
         }
-        // 数字経路では読みそのまま (がつは / ガツハ) の候補が落ちるので、通常変換の全読み候補を末尾に補う。
+        // 数字経路と文節を頭に付けた変換では、読みそのまま (がつは / ガツハ) の候補と、1 語の同音語の候補が落ちるので、通常変換の全読み候補を末尾に補う。
         let plain = if converted.is_some() { Some(core.convert_all_open_tail(hiragana, open_from, left)) } else { None };
         let mut converted = converted.unwrap_or_else(|| core.convert_all_open_tail(hiragana, open_from, left));
-        // 差し替えは通常の経路だけ (数字経路の候補は数字を外してあり、始点の連接 ID も違う)
-        let pool = if plain.is_none() { std::mem::take(&mut converted.pool) } else { Vec::new() };
+        // 差し替えは数字経路以外 (数字経路の候補は数字を外してあり、始点の連接 ID も違う)。文節を頭に付けた変換の経路は、文節を外してあり、始点は文節の最後の語の rcid
+        let pool = if plain.is_none() || carried_used { std::mem::take(&mut converted.pool) } else { Vec::new() };
         // 打ち間違いを補正した全文候補は別にして、打った読みのままの候補だけで main と同じ並びを作る。補正した候補は審判にかける枠として、その後ろに足す
         let (corrected, typed): (Vec<result::Cand>, Vec<result::Cand>) = std::mem::take(&mut converted.main).into_iter().partition(|c| c.source == result::Source::Full && c.is_corrected());
         converted.main = typed;
@@ -622,8 +633,8 @@ impl RustEngine {
         let preferred = add_variants(core, &mut top, &katakana, body.map_or("", |b| &hiragana[b.len()..]), left);
         top.extend(corrected);
         let head_len = top.len();
-        // 数字から始まる語の候補が上限を使い切っても、読みそのまま (ひらがな、カタカナ) は候補に残す。
-        if let Some(plain) = plain.as_ref().filter(|_| has_digit_start_word) {
+        // 数字から始まる語の候補や、頭を付けた変換の候補が上限を使い切っても、読みそのまま (ひらがな、カタカナ) は候補に残す。
+        if let Some(plain) = plain.as_ref().filter(|_| has_digit_start_word || carried_used) {
             let forms: Vec<result::Cand> = plain.main.iter().filter(|c| is_reading_text(&c.text, hiragana, &katakana)).cloned().collect();
             append_tail(&mut top, &forms, &katakana);
         }
@@ -633,9 +644,12 @@ impl RustEngine {
         }
         let slots: Vec<usize> = (0..head_len).filter(|&i| top[i].source == result::Source::Full).collect();
         let texts: Vec<String> = slots.iter().map(|&i| top[i].text.replace('\u{1F}', "")).collect();
-        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        let lead = if carried_used { carried.as_ref().map_or("", |p| p.word) } else { "" };
+        let judge_texts: Vec<String> = texts.iter().map(|t| format!("{lead}{t}")).collect();
+        let refs: Vec<&str> = judge_texts.iter().map(String::as_str).collect();
         let scores: Vec<f32> = slots.iter().map(|&i| top[i].value - core.typo.judge_penalty(top[i].data.iter().filter(|e| e.typo).count())).collect();
-        let judged = (self.judge)(&self.context, &refs, &scores).filter(|j| is_permutation(&j.order, slots.len()) && j.totals.len() == slots.len());
+        let judge_context = &self.context[..self.context.len() - lead.len()];
+        let judged = (self.judge)(judge_context, &refs, &scores).filter(|j| is_permutation(&j.order, slots.len()) && j.totals.len() == slots.len());
         let was_judged = judged.is_some();
         let (mut ranked, slot_totals) = match judged {
             Some(j) => (j.order, j.totals),
@@ -674,25 +688,38 @@ impl RustEngine {
                 Some(Entry { cand, judge_total: totals[i], counter })
             })
             .collect();
-        (entries, pool, left.map_or(0, |l| l.0))
+        Inner { entries, pool, start_rcid: left.map_or(0, |l| l.0), lead: lead.to_string() }
     }
+}
+
+/// `convert_inner` の結果。
+#[derive(Default)]
+struct Inner {
+    /// 間引く前の、表示順の候補と審判の合計。
+    entries: Vec<Entry>,
+    /// ラティスの全文経路 (数字経路では空)。
+    pool: Vec<result::Cand>,
+    start_rcid: usize,
+    /// 候補の前に付けて審判にかけた、確定した文節の表記 (頭を付けて変換したときだけ。それ以外は空)。
+    lead: String,
 }
 
 impl CandidateEngine for RustEngine {
     /// 組成の先頭の読み。直前に確定した語 (`set_context` の連接 ID) の続きとして変換する。
     fn convert(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
-        self.convert_from(revision, hiragana, self.tail)
+        let tail = self.tail.clone();
+        self.convert_from(revision, hiragana, tail.as_ref(), false)
     }
 
     /// 英単語や固定した語のあとの読み。直前に確定した語の続きではないので、連接 ID を使わず文頭から変換する。
     fn convert_after_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
-        self.convert_from(revision, hiragana, None)
+        self.convert_from(revision, hiragana, None, false)
     }
 
     /// 英単語のあとの読み。英単語を名詞と見なし、その右の連接 ID (`KkcCore::suru_noun_rcid`) の続きとして変換する (merge + した → mergeした)。引けなければ `convert_after_head` と同じ。
     fn convert_after_english_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
-        let left = self.core.as_ref().and_then(|core| core.suru_noun_rcid());
-        self.convert_from(revision, hiragana, left)
+        let left = self.core.as_ref().and_then(|core| core.suru_noun_rcid()).map(tail::Tail::after);
+        self.convert_from(revision, hiragana, left.as_ref(), true)
     }
 
     fn cancel(&mut self) {
@@ -703,7 +730,7 @@ impl CandidateEngine for RustEngine {
 
     /// 直近の変換 (`revision`) の先頭の 1 文節を別の全文経路の文節に替えた候補を、`last` の後ろに足して (添字, 表記) で返す。候補一覧を開くときだけ呼ぶ。
     /// `shown` は一覧に入れる表記の全部で、先頭の候補 (直近の変換が返した第 1 候補) を含まなければ何も返さない (英単語が前に付く、矢印の置き換えなど、一覧が変換結果そのままでないとき)。
-    /// 重複は `swap::key` (全角半角を揃える) で見る。並びは審判の合計の高い順。合計の差では絞らない (不自然な候補と正しい候補を分けられず、効果だけが減った)。審判が使えなければ何も返さない。
+    /// 重複は `swap::key` (全角半角を揃える) で見る。並びは審判の合計の高い順。合計が先頭より `SWAP_JUDGE_GAP` (短い語を差し替えたものは `SWAP_SHORT_JUDGE_GAP`) 以上低いもの、助詞の位置の 1 音の語や漢字 1 字の語 2 つに割ったもの (`implausible`) は出さない。審判が使えなければ何も返さない。
     fn swapped_candidates(&mut self, revision: u64, shown: &[String]) -> Vec<(usize, String)> {
         let (Some(core), Some(base), Some((last_revision, data))) = (&self.core, self.swap.as_mut(), self.last.as_mut()) else {
             return Vec::new();
@@ -722,12 +749,28 @@ impl CandidateEngine for RustEngine {
             if !cands.is_empty() {
                 let mut texts: Vec<String> = vec![best_text];
                 texts.extend(cands.iter().map(|c| c.text.replace('\u{1F}', "")));
-                let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+                let judge_texts: Vec<String> = texts.iter().map(|t| format!("{}{t}", base.lead)).collect();
+                let refs: Vec<&str> = judge_texts.iter().map(String::as_str).collect();
                 let mut scores: Vec<f32> = vec![base.best.value];
                 scores.extend(cands.iter().map(|c| c.value));
-                let judged = (self.judge)(&self.context, &refs, &scores).filter(|j| is_permutation(&j.order, texts.len()) && j.totals.len() == texts.len());
+                let judge_context = self.context.strip_suffix(base.lead.as_str()).unwrap_or(&self.context);
+                let judged = (self.judge)(judge_context, &refs, &scores).filter(|j| is_permutation(&j.order, texts.len()) && j.totals.len() == texts.len());
                 if let Some(j) = judged {
-                    let mut keep: Vec<(f64, result::Cand)> = cands.into_iter().zip(j.totals[1..].iter().copied()).map(|(c, t)| (t, c)).collect();
+                    let floor = j.totals[0] - SWAP_JUDGE_GAP;
+                    let short_floor = j.totals[0] - SWAP_SHORT_JUDGE_GAP;
+                    let best_short = short_words(words_before_punct(&base.best.data));
+                    let mut keep: Vec<(f64, result::Cand)> = cands
+                        .into_iter()
+                        .zip(j.totals[1..].iter().copied())
+                        .filter(|(c, t)| *t >= floor && (*t >= short_floor || !short_words(words_before_punct(&c.data)).iter().any(|w| !best_short.contains(w))))
+                        .filter(|(c, t)| {
+                            let gap = j.totals[0] - t;
+                            let slot = gap >= SLOT_JUDGE_GAP && implausible::writes_function_as_content(&c.data, &base.best.data);
+                            let split = gap >= PAIR_JUDGE_GAP && implausible::splits_word_into_kanji(&c.data, &base.best.data);
+                            !slot && !split
+                        })
+                        .map(|(c, t)| (t, c))
+                        .collect();
                     keep.sort_by(|a, b| b.0.total_cmp(&a.0));
                     for (_, cand) in keep {
                         made.push((data.len(), cand.text.replace('\u{1F}', "")));
@@ -740,7 +783,7 @@ impl CandidateEngine for RustEngine {
         made
     }
 
-    fn set_context(&mut self, context: &str, tail: Option<elem::Rcid>, english_app: bool) {
+    fn set_context(&mut self, context: &str, tail: Option<tail::Tail>, english_app: bool) {
         self.context.clear();
         self.context.push_str(context);
         self.tail = tail;
@@ -749,6 +792,10 @@ impl CandidateEngine for RustEngine {
 
     fn counter_follows_digits(&self, revision: u64) -> bool {
         self.counter_revision == Some(revision)
+    }
+
+    fn carried_kana(&self) -> usize {
+        self.carried_prefix().map_or(0, |p| p.ruby.chars().count())
     }
 
     fn digits_precede(&self) -> bool {
@@ -801,12 +848,11 @@ impl CandidateEngine for RustEngine {
         self.core.as_ref().is_some_and(|core| core.has_kanji_reading(katakana, kanji))
     }
 
-    fn committed_tail(&self, revision: u64, index: usize, committed: &str) -> Option<elem::Rcid> {
+    fn committed_tail(&self, revision: u64, index: usize, committed: &str) -> Option<tail::Tail> {
         let (r, candidates) = self.last.as_ref()?;
         let data = candidates.get(index).filter(|_| *r == revision)?;
         let surface: String = data.iter().map(|e| e.word.replace('\u{1F}', "")).collect();
-        let last = data.last()?;
-        (!surface.is_empty() && committed.ends_with(&surface)).then_some(elem::Rcid(last.rcid))
+        (!surface.is_empty() && committed.ends_with(&surface)).then(|| tail::from_committed(data)).flatten()
     }
 }
 

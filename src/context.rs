@@ -1,12 +1,12 @@
 #![forbid(unsafe_code)]
 //! アプリごとの「Shizuku を通して直前に打った文字列」。変換の文脈と記号の幅の判断に使う。
 //! アプリ側の文字は読まない。メモリ上だけに置き、ファイルにもログにも書かない。時刻は呼び出し側から渡すので、純粋に試せる。
-//! 文字列のほかに、その最後の語の右の連接 ID (`Rcid`) も持つ。Shizuku が確定した engine の候補の語で終わっているときだけ Some で、変換の左端になる。
+//! 文字列のほかに、その最後の文節 (`Tail`: 最後の語の右の連接 ID と、読み・表記) も持つ。Shizuku が確定した engine の候補の語で終わっているときだけ Some で、変換の左端になる。
 
 use std::cell::RefCell;
 use std::time::{Duration, Instant};
 
-use crate::kkc::elem::Rcid;
+use crate::kkc::tail::Tail;
 
 /// 覚えるアプリの数。使った順に新しい 10 個。
 const MAX_APPS: usize = 10;
@@ -23,8 +23,8 @@ const MIN_VOTES: u32 = 12;
 struct Entry {
     app: String,
     text: String,
-    /// `text` が Shizuku の確定した engine の候補で終わるときの、その最後の語の右の連接 ID。素通しの文字や Backspace が来たら None。
-    tail: Option<Rcid>,
+    /// `text` が Shizuku の確定した engine の候補で終わるときの、その最後の文節 (最後の語の右の連接 ID と、読み・表記)。素通しの文字や Backspace が来たら None。
+    tail: Option<Tail>,
     last: Instant,
     /// 直近の投票。最新が bit 0 で、1 が英語。数えるのは下位 `len` ビットだけ。文字は持たない。
     votes: u32,
@@ -76,8 +76,8 @@ pub struct ContextStore {
 
 impl ContextStore {
     /// `text` を `app` の文脈の末尾に足す。改行は文の切れ目として残す (素通しの Backspace と数が合うよう、続く改行も全部残す)。
-    /// `tail` は足した文字列が engine の候補で終わるときだけ Some。足すたびに置き換わるので、素通しの文字 (None) は前の連接 ID を消す。
-    pub fn record(&mut self, app: &str, text: &str, tail: Option<Rcid>, now: Instant) {
+    /// `tail` は足した文字列が engine の候補で終わるときだけ Some。足すたびに置き換わるので、素通しの文字 (None) は前の `tail` を消す。
+    pub fn record(&mut self, app: &str, text: &str, tail: Option<Tail>, now: Instant) {
         if text.is_empty() {
             return;
         }
@@ -107,7 +107,7 @@ impl ContextStore {
         self.entries.push(entry);
     }
 
-    /// `app` の使える記録。12 時間 (起動中) 以上入力が無ければ無い。文字列・連接 ID・英語のアプリかの読み出しはすべてここを通る。
+    /// `app` の使える記録。12 時間 (起動中) 以上入力が無ければ無い。文字列・`tail`・英語のアプリかの読み出しはすべてここを通る。
     fn fresh(&self, app: &str, now: Instant) -> Option<&Entry> {
         self.entries.iter().find(|e| e.app == app && now.saturating_duration_since(e.last) < STALE_AFTER)
     }
@@ -117,9 +117,9 @@ impl ContextStore {
         self.fresh(app, now).map_or("", |e| e.text.as_str())
     }
 
-    /// `app` の文脈の最後の語の右の連接 ID。`get` と同じく、12 時間 (起動中) 以上入力が無ければ None。
-    pub fn tail(&self, app: &str, now: Instant) -> Option<Rcid> {
-        self.fresh(app, now).and_then(|e| e.tail)
+    /// `app` の文脈の最後の文節 (`Tail`)。`get` と同じく、12 時間 (起動中) 以上入力が無ければ None。
+    pub fn tail(&self, app: &str, now: Instant) -> Option<Tail> {
+        self.fresh(app, now).and_then(|e| e.tail.clone())
     }
 
     /// `app` が英語を打つアプリか (直近 32 回の確定の 75% 以上が英語で、12 回以上溜まっているとき)。知らない・12 時間たったアプリは false。
@@ -196,6 +196,7 @@ pub fn at_line_start(context: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kkc::elem::Rcid;
 
     #[test]
     fn 閉じていない開き括弧のうち内側のものを返す() {
@@ -288,20 +289,24 @@ mod tests {
         assert_eq!(s.get("b", t), "");
     }
 
-    const UKETSUKE: Rcid = Rcid(1283);
-    const KEN: Rcid = Rcid(1284);
+    fn uketsuke() -> Tail {
+        Tail::after(Rcid(1283))
+    }
+    fn ken() -> Tail {
+        Tail::after(Rcid(1284))
+    }
 
     #[test]
     fn 連接_id_は足すたびに置き換わり_素通しの文字と改行で消える() {
         let (mut s, t) = (ContextStore::default(), Instant::now());
         assert_eq!(s.tail("a", t), None, "知らないアプリ");
-        s.record("a", "受付", Some(UKETSUKE), t);
-        assert_eq!((s.get("a", t), s.tail("a", t)), ("受付", Some(UKETSUKE)));
-        s.record("a", "件", Some(KEN), t);
-        assert_eq!((s.get("a", t), s.tail("a", t)), ("受付件", Some(KEN)), "新しい確定の ID に置き換わる");
+        s.record("a", "受付", Some(uketsuke()), t);
+        assert_eq!((s.get("a", t), s.tail("a", t)), ("受付", Some(uketsuke())));
+        s.record("a", "件", Some(ken()), t);
+        assert_eq!((s.get("a", t), s.tail("a", t)), ("受付件", Some(ken())), "新しい確定の ID に置き換わる");
         s.record("a", "!", None, t);
         assert_eq!((s.get("a", t), s.tail("a", t)), ("受付件!", None), "素通しの文字は ID を消す");
-        s.record("a", "受付", Some(UKETSUKE), t);
+        s.record("a", "受付", Some(uketsuke()), t);
         s.record("a", "\n", None, t);
         assert_eq!((s.get("a", t), s.tail("a", t)), ("受付件!受付\n", None), "改行も消す");
     }
@@ -309,13 +314,13 @@ mod tests {
     #[test]
     fn 後ろの一文字を消すと連接_id_も消え_ほかのアプリは残る() {
         let (mut s, t) = (ContextStore::default(), Instant::now());
-        s.record("a", "受付", Some(UKETSUKE), t);
-        s.record("b", "件", Some(KEN), t);
+        s.record("a", "受付", Some(uketsuke()), t);
+        s.record("b", "件", Some(ken()), t);
         s.pop("a");
         assert_eq!((s.get("a", t), s.tail("a", t)), ("受", None));
-        assert_eq!((s.get("b", t), s.tail("b", t)), ("件", Some(KEN)), "アプリごとに別");
+        assert_eq!((s.get("b", t), s.tail("b", t)), ("件", Some(ken())), "アプリごとに別");
         s.pop("none");
-        assert_eq!(s.tail("b", t), Some(KEN), "知らないアプリの pop は何も変えない");
+        assert_eq!(s.tail("b", t), Some(ken()), "知らないアプリの pop は何も変えない");
         s.clear_all();
         assert_eq!(s.tail("b", t), None);
     }
@@ -323,8 +328,8 @@ mod tests {
     #[test]
     fn 十二時間たつと連接_id_も使わず_次の記録は古い_id_を引き継がない() {
         let (mut s, t) = (ContextStore::default(), Instant::now());
-        s.record("a", "受付", Some(UKETSUKE), t);
-        assert_eq!(s.tail("a", t + STALE_AFTER - Duration::from_secs(1)), Some(UKETSUKE));
+        s.record("a", "受付", Some(uketsuke()), t);
+        assert_eq!(s.tail("a", t + STALE_AFTER - Duration::from_secs(1)), Some(uketsuke()));
         assert_eq!((s.get("a", t + STALE_AFTER), s.tail("a", t + STALE_AFTER)), ("", None), "文字列と同じく使わない");
         s.record("a", "!", None, t + STALE_AFTER);
         assert_eq!((s.get("a", t + STALE_AFTER), s.tail("a", t + STALE_AFTER)), ("!", None));
@@ -333,7 +338,7 @@ mod tests {
     #[test]
     fn 追い出されたアプリの連接_id_も消える() {
         let (mut s, t) = (ContextStore::default(), Instant::now());
-        s.record("app0", "受付", Some(UKETSUKE), t);
+        s.record("app0", "受付", Some(uketsuke()), t);
         for i in 1..=10 {
             s.record(&format!("app{i}"), "x", None, t);
         }

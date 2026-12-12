@@ -733,7 +733,7 @@ fn ショートカットやクリックで確定した文字列は文脈に入�
     }
 }
 
-fn tail_of(app: &str) -> Option<Rcid> {
+fn tail_of(app: &str) -> Option<Tail> {
     crate::context::with(|store| store.tail(app, std::time::Instant::now()))
 }
 

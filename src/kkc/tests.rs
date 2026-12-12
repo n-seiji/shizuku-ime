@@ -457,7 +457,8 @@ fn 派生候補は全文候補の後ろに足され_審判なしでは元の全�
     let base = core.convert_all("いっとうがし");
     let n_full = base.main.iter().take(TOP_N).filter(|c| c.source == result::Source::Full).count();
     let mut e = RustEngine::with_core(core.clone()).with_judge(no_judge);
-    let cands = e.convert(1, "いっとうがし");
+    // 間引く前の並びで見る (間引きは別のテスト)
+    let cands: Vec<String> = e.convert_entries("いっとうがし", None).iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect();
     let shown_base: Vec<String> = base.main.iter().take(TOP_N).map(|c| c.text.replace('\u{1F}', "")).collect();
     let i = index_of(&cands, "一棟貸し");
     assert!(i >= n_full, "派生候補は元の全文候補より前に出ない");
@@ -694,6 +695,57 @@ fn a_swapped_candidate_selected_from_the_list_commits_the_shown_text() {
         assert_eq!(done.text, want);
         assert!(done.tail.is_some(), "{want}: 最後の語の連接 ID が取れる");
     }
+}
+
+thread_local! {
+    static SWAP_GAP: Cell<f64> = const { Cell::new(0.0) };
+}
+
+/// 先頭を 0、差し替えを `SWAP_GAP` だけ低い合計で返す審判。差し替えを作る呼び出し (先頭 + 差し替えだけ) は `SWAP_CALL` で見分ける。
+fn swaps_at_gap(context: &str, texts: &[&str], scores: &[f32]) -> Option<Judged> {
+    if !SWAP_CALL.with(Cell::get) {
+        return order_only_identity(context, texts, scores);
+    }
+    let totals = (0..texts.len()).map(|i| if i == 0 { 0.0 } else { -SWAP_GAP.with(Cell::get) }).collect();
+    Some(Judged { order: (0..texts.len()).collect(), totals })
+}
+
+/// 全差し替えを、先頭より `gap` 低い合計で作ったときの表記。
+fn swaps_with_gap(core: &Rc<KkcCore>, gap: f64) -> Vec<String> {
+    let mut e = RustEngine::with_core(core.clone()).with_judge(swaps_at_gap);
+    let shown = e.convert(7, SWAP_READING);
+    SWAP_GAP.with(|g| g.set(gap));
+    SWAP_CALL.with(|f| f.set(true));
+    let swaps = e.swapped_candidates(7, &shown);
+    SWAP_CALL.with(|f| f.set(false));
+    swaps.into_iter().map(|(_, t)| t).collect()
+}
+
+#[test]
+fn 差し替えは審判の合計が先頭より30離れたら出さず_短い語を替えたものは22で出さない() {
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    let near = swaps_with_gap(&core, 5.0);
+    assert!(near.iter().any(|t| t.contains('居')), "近ければ 居 (い) の差し替えも出る: {near:?}");
+    let mid = swaps_with_gap(&core, 25.0);
+    assert!(!mid.is_empty() && mid.iter().all(|t| near.contains(t)), "25 離れても短い語のない差し替えは出る: {mid:?}");
+    assert!(mid.iter().all(|t| !t.contains('居')), "短い語 居 を替えたものは 22 を超えたら出ない: {mid:?}");
+    assert!(swaps_with_gap(&core, 31.0).is_empty(), "30 を超えたら 1 件も出ない");
+}
+
+#[test]
+fn 差し替えにも漢字1字の語を2つ並べた形の判定を審判の合計が20離れたときからかける() {
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    let swaps = |gap: f64| {
+        let mut e = RustEngine::with_core(core.clone()).with_judge(swaps_at_gap);
+        let shown = e.convert(7, "ほんばんのさーばーをさいきどうした");
+        SWAP_GAP.with(|g| g.set(gap));
+        SWAP_CALL.with(|f| f.set(true));
+        let made = e.swapped_candidates(7, &shown);
+        SWAP_CALL.with(|f| f.set(false));
+        made.into_iter().map(|(_, t)| t).collect::<Vec<_>>()
+    };
+    assert!(swaps(10.0).iter().any(|t| t.starts_with("本板のサーバー")), "10 離れなら 本|板 も出る");
+    assert!(swaps(21.0).iter().all(|t| !t.starts_with("本板") && !t.starts_with("本盤")), "21 離れた 本|板 は割った語として落ちる (短い語の 22 には届かない)");
 }
 
 #[test]
@@ -1099,15 +1151,14 @@ fn ime_head_is_all_full_and_the_tail_covers_the_whole_reading() {
     assert!(main.len() > TOP_N);
     assert!(main[..TOP_N].iter().all(|c| c.source == result::Source::Full), "先頭 {TOP_N} 件は全文候補だけ");
     let mut e = RustEngine::with_core(core.clone()).with_judge(no_judge);
-    let shown = e.convert(1, reading);
+    // 間引く前の並びで見る (間引きは別のテスト)
+    let shown = e.convert_entries(reading, None);
     let head = head_len(&core, reading);
     assert!(shown.len() > head);
     let want = dict::to_katakana(reading);
-    for i in 0..shown.len() {
-        let ruby: String = e.words(1, i).unwrap().iter().map(|(_, r)| r.as_str()).collect();
-        if i >= head {
-            assert_eq!(ruby, want, "tail は読み全体を覆う");
-        }
+    for entry in &shown[head..] {
+        let ruby: String = entry.cand.data.iter().map(|e| e.ruby.as_str()).collect();
+        assert_eq!(ruby, want, "tail は読み全体を覆う");
     }
 }
 
@@ -1178,7 +1229,7 @@ fn a_left_id_moves_the_head_ranking_and_none_is_the_plain_conversion() {
 
 fn engine_after(core: &Rc<KkcCore>, tail: Option<elem::Rcid>) -> RustEngine {
     let mut e = RustEngine::with_core(core.clone()).with_judge(no_judge);
-    e.set_context("受付", tail, false);
+    e.set_context("受付", tail.map(tail::Tail::after), false);
     e
 }
 
@@ -1206,7 +1257,7 @@ fn digits_before_the_reading_ignore_the_left_id() {
     let left = Some(uketsuke_rcid(&core));
     for reading in ["がつは", "こ"] {
         let mut with_left = engine_after(&core, left);
-        with_left.set_context("11", left, false);
+        with_left.set_context("11", left.map(tail::Tail::after), false);
         let mut without = engine_after(&core, None);
         without.set_context("11", None, false);
         assert_eq!(with_left.convert(1, reading), without.convert(1, reading), "{reading}");
@@ -1239,7 +1290,7 @@ fn after_an_english_head_the_reading_is_converted_as_following_a_suru_noun() {
     let after = e.convert_after_english_head(1, "した");
     assert_eq!(after[0], "した", "{after:?}");
     let mut e = RustEngine::with_core(core).with_judge(no_judge);
-    e.set_context("", Some(rcid.unwrap()), false);
+    e.set_context("", Some(tail::Tail::after(rcid.unwrap())), false);
     assert_eq!(e.convert(1, "した"), after, "変更のあとの変換と同じ");
 }
 
@@ -1251,8 +1302,8 @@ fn committed_tail_is_the_last_words_rcid_only_when_the_candidate_ends_the_commit
     let i = index_of(&cands, "会社の件");
     let want = e.last.as_ref().and_then(|(_, c)| c[i].last()).map(|elem| elem::Rcid(elem.rcid));
     assert!(want.is_some());
-    assert_eq!(e.committed_tail(1, i, "会社の件"), want);
-    assert_eq!(e.committed_tail(1, i, "今日は会社の件"), want, "候補で終わっていればよい");
+    assert_eq!(e.committed_tail(1, i, "会社の件").map(|t| t.rcid()), want);
+    assert_eq!(e.committed_tail(1, i, "今日は会社の件").map(|t| t.rcid()), want, "候補で終わっていればよい");
     assert_eq!(e.committed_tail(1, i, "会社の件k"), None, "未確定のローマ字が続く");
     assert_eq!(e.committed_tail(1, i, "会社の件。"), None, "確定の後ろに文字が続く");
     assert_eq!(e.committed_tail(1, i, "会社の"), None);

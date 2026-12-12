@@ -147,6 +147,16 @@ pub fn is_postfix(cid: usize) -> bool {
     word_type(cid) == 2
 }
 
+/// ひらがな (U+3041..=U+309F)。
+pub fn is_hiragana(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{309F}')
+}
+
+/// 漢字 (拡張 A を含む) と 々。
+pub fn is_kanji(c: char) -> bool {
+    matches!(c, '\u{3400}'..='\u{9FFF}' | '々')
+}
+
 /// 助詞・助動詞か (品詞 ID から)。後置の語のうち、内容語の ID (561 以上) より前にあるもの。接尾辞と助数詞 (1297 以降) は含まない。
 pub fn is_particle_or_auxiliary(cid: usize) -> bool {
     is_postfix(cid) && cid < 561
