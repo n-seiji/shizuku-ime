@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "shizuku"
-version = "0.10.2"
+version = "0.10.3"
 dependencies = [
  "objc-sys",
  "objc2",
