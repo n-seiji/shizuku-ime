@@ -42,8 +42,10 @@ paths:
 - `RustEngine::convert`: `TOP_N` (15) engine candidates + variants (judge-reranked), then a tail from `main[15..]` up to `MAX_SHOWN` (30): whole-reading, deduped, no ASCII-only (the composer adds loanwords).
 - `kkc/variants.rs`: for なそう + (だ/です/な/に/だった), convert with ない and swap a verb+ない's ない for なそう. At most `NASOU_MAX` (2) outside `MAX_VARIANTS` (3), never all-hiragana.
 - Guard: none if the ない conversion has a one-word adjective (儚い), so 吐かなそう never takes はかなそう.
-- `promote_derived` lifts the first verb form (new or full: 見なそう) above the judge when the top is not one; several: judge order (no judge: ない order). Only full slots move, so `EngineRank` indices hold.
-- `Composer::claim_slot`: an emoji or loanword takes its slot, removing a later engine copy (`EngineRank` lives on each candidate, so engine indices do not shift). Tail: engine order, unjudged; `last` matches, so `words` works.
+- `promote_derived` lifts the first verb form (new or full: 見なそう) above the judge when the top is not one; several: judge order (no judge: ない order). Only full slots move for these derived forms.
+- `Composer::claim_slot`: an emoji or loanword takes its slot, removing a later engine copy (`EngineRank` lives on each candidate, so engine indices do not shift). Except for the spellings below, the tail keeps engine order; `last` matches, so `words` works.
+
+After a carried clause, a single-word first Full candidate with kanji and okurigana can compete with dictionary words and single-word FirstClause candidates anywhere in the displayed list. They must cover the same reading and have the same okurigana. They share the leading path's engine score because a standalone dictionary value lacks its connection costs. The existing judge call compares the spellings in context (イラストを描く, 手紙を書く). Without a judge, the order stays unchanged. Corrected and preferred derived forms keep their original ranking rules.
 
 ## Clause swap (IME only)
 
@@ -108,7 +110,7 @@ Compared with the first candidate (`entries[0]`, Full), for every entry but the 
 - Kanji split (`splits_word_into_kanji`): two adjacent one-kanji words (at most `PAIR_WORD_MAX` (2) kana each; not numerals, counters (`CID_COUNTER`), person / place name suffixes or particle ids) at a range where the first candidate has no such pair: 本|板 for 本番, 変数|銘, 説|族が. 十|人, 年|第 (1921年第二) and 人|程 are not pairs; 翁|草 (3 kana) is not. It applies only when the judge total is `PAIR_JUDGE_GAP` (20) or more behind (or missing): the real compounds the dictionary only has as two words, 西川 (9.1 behind), 金物 (4.6), 山路 (14.5), 滝壺 (14.7), 手脚 (18.2), stay; excluding all suffix cids instead drops the rule from 45 J to 10.
 - Combining dakuten / handakuten in the text (`の゙`): dictionary variants nobody writes; dropped in any case, `Additional` included.
 - Not run on the digit path (`3ninnde`: the top is not Full there, so 人出 stays at rank 2).
-- With a carried clause (`Left context`) the candidates are already stripped of the clause (`strip_prefix`) before `prune_implausible` and the swap floors run, so word offsets start at the typed reading on both sides; totals come from the judge call with the clause as `lead` (context without it, candidate with it), the same for every entry, so the gaps compare like with like. The appended plain-conversion candidates have no total and are judged by shape only.
+- With a carried clause (`Left context`) the candidates are already stripped of the clause (`strip_prefix`) before `prune_implausible` and the swap floors run, so word offsets start at the typed reading on both sides; totals come from the judge call with the clause as `lead` (context without it, candidate with it), the same for every entry, so the gaps compare like with like. Appended plain-conversion candidates outside the spelling comparison have no total and are judged by shape only.
 
 Junk measured (356 fixed lists = 1 bunsetsu, 2 bunsetsu, whole sentence of 130 everyday sentences, judge on, every candidate labeled G good / O odd / J junk by hand; labels and tools outside the repo): J per list 2.42 -> 0.83 (J 861 -> 295), G 2183 -> 2166 (-17, 0.8%), O 668 -> 610, entries 10.43 -> 8.63 per list, gold in list 351 and gold on top 314 unchanged; the plain hiragana, katakana and raw forms stay in every list. Steps (J/list, cumulative): function slot (first version) 1.47; swap judge floor 30 1.16; combining marks and short kanji 1.00; kanji split 0.90; ranks 2-3 floor 0.84; narrowed slot 0.86; swap short-word floor 22 0.73; judge-gap conditions on the slot and split rules and `PRUNE_TOP_JUDGE_GAP` 20 -> 22 (review of real words: 田舎出の人 母親似 牛すじ煮 MIT出 西川 滝壺) 0.83. The thresholds were fitted on the same lists they are scored on. On the other half of the sentences (not used while fitting) the rules were checked separately by the reviewer.
 
@@ -131,6 +133,8 @@ Tried and left out (offline, on the labeled lists): `PRUNE_KEEP` 1 (J -127 for G
 - Then `result::process` (`Limits.full`, clause mids). Scores are at least the capped ones; the no-judge top may differ from `convert_all`'s.
 
 ## Left context (`Tail`)
+
+For text read from the host without a matching committed clause, `particle_tail` can recover one trailing hiragana particle after kanji or katakana. It requires a dictionary match for the written particle and its part of speech. The rest of the host text remains judge context. This is a guess about word boundaries and does not recover the whole preceding clause.
 
 `src/kkc/tail.rs`. What the next conversion gets from the last commit: `Tail { rcid, clause }`, kept in `ContextStore` (context.md). `rcid` is the `rcid` of the committed candidate's last `Elem`; `clause` is the last clause of the commit: surface (no U+1F) and katakana reading, the elements after the last `elem::is_clause` boundary of the candidate's `data` (`tail::from_committed`). `Debug` prints lengths only; never log or trace it.
 

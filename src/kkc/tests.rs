@@ -1590,3 +1590,39 @@ fn 本物の審判で_的外れな合成候補は落ち_稀でも実在する語
         }
     }
 }
+
+#[test]
+fn contextual_homophones() {
+    if !crate::judge::has_test_model() {
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    for (prefix, context, reading, expected) in [
+        ("てがみを", "手紙を", "かく", "書く"),
+        ("いらすとを", "イラストを", "かく", "描く"),
+        ("まんがを", "漫画を", "かく", "描く"),
+        ("あめが", "雨が", "ふる", "降る"),
+        ("はたを", "旗を", "ふる", "振る"),
+    ] {
+        engine.set_context("", None, false);
+        let words = engine.convert(1, prefix);
+        let tail = engine.committed_tail(1, index_of(&words, context), context).unwrap();
+        engine.set_context(context, Some(tail), false);
+        let words = engine.convert(2, reading);
+        assert_eq!(words[0], expected, "{context}");
+    }
+}
+
+#[test]
+fn context_before_the_cursor_can_supply_a_particle_without_a_committed_tail() {
+    if !crate::judge::has_test_model() {
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    for (context, expected) in [("直前にイラストを", "描く"), ("手紙を", "書く")] {
+        engine.set_context(context, particle_tail(context), false);
+        assert_eq!(engine.convert(1, "かく")[0], expected);
+    }
+}
