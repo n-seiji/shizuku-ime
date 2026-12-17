@@ -22,6 +22,7 @@ pub trait TextClient {
     fn insert(&self, text: &str);
     fn set_marked(&self, text: &str);
     fn bundle_id(&self) -> Option<String>;
+    fn preceding_text(&self) -> Option<String> { None }
 }
 
 /// 候補パネル。行番号は問い合わせず、Controller が追跡する。
@@ -34,6 +35,7 @@ pub trait CandidatePanel {
 
 /// アプリ全体の状態・外部への出口。
 pub trait Environment {
+    fn learning_enabled(&self) -> bool { true }
     fn secure_input(&self) -> bool;
     /// ライブ変換が有効か。アプリ全体で 1 つの設定 (全コントローラが共有し、再起動後も残る)。
     fn live_conversion(&self) -> bool;
@@ -80,6 +82,7 @@ pub struct Controller<C, P, E, L: Lexicon = ProdLexicon, M: EnglishMemory = Prod
     syncing: Cell<bool>,
     /// 候補パネルがハイライトしている行。パネルの行番号 API は使えないので、こちらで追跡する。
     panel_line: Cell<usize>,
+    suggestion: RefCell<Option<String>>,
     /// クライアントの bundle id。コントローラは 1 つのクライアントに付くので、最初に取れたものを使い回す。
     /// 取れなかったときは入れず、次の機会に取り直す。
     bundle_id: OnceCell<String>,
@@ -95,6 +98,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
             last_client: RefCell::new(None),
             syncing: Cell::new(false),
             panel_line: Cell::new(0),
+            suggestion: RefCell::new(None),
             bundle_id: OnceCell::new(),
         }
     }
@@ -113,6 +117,9 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
     }
 
     pub fn candidate_texts(&self) -> Vec<String> {
+        if let Some(text) = self.suggestion.borrow().as_ref() {
+            return vec![text.clone()];
+        }
         self.session.borrow().candidate_texts()
     }
 
@@ -197,10 +204,17 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
 
     /// パネルで候補が選ばれた。
     pub fn on_candidate_selected(&self, text: &str) {
+        if self.syncing.get() {
+            return;
+        }
         let Some(client) = self.client() else { return };
         self.env.trace("candidateSelected", &format!("phase={:?}", self.phase()));
         let gates = self.gates(Some(&client));
-        let effects = self.session.borrow_mut().commit_selected(&gates, text);
+        let effects = if gates.learning && self.suggestion.borrow().as_deref() == Some(text) {
+            self.session.borrow_mut().accept_suggestion(&gates, text.to_string())
+        } else {
+            self.session.borrow_mut().commit_selected(&gates, text)
+        };
         self.run(effects, Some(&client));
         self.sync_activity();
     }
@@ -260,7 +274,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         let bundle_id = self.bundle_id(client);
         let secure = self.env.secure_input();
         Gates {
-            learning: outbound::learning_allowed(secure, bundle_id),
+            learning: self.env.learning_enabled() && outbound::learning_allowed(secure, bundle_id),
             direct: outbound::direct_input(secure),
         }
     }
@@ -312,18 +326,49 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         }
     }
 
+    fn start_context(&self, client: &C, key: Key, gates: &Gates) {
+        if !gates.learning {
+            self.session.borrow_mut().set_context("", None, false);
+            return;
+        }
+        let (mut context, mut tail, english_app) = self.context_state(Some(client));
+        if self.bundle_id.get().is_some() && matches!(key, Key::Letter { .. } | Key::Punct | Key::Mark | Key::Hyphen) {
+            if let Some(before) = client.preceding_text() {
+                if tail.is_none() || before.is_empty() || !before.ends_with(&context) {
+                    tail = crate::kkc::particle_tail(&before);
+                }
+                context = before;
+            }
+        }
+        self.session.borrow_mut().set_context(&context, tail, english_app);
+    }
+
     /// session に判断させ、返ってきた Effect を実行する。処理したら true。
     fn dispatch(&self, key: Key, text: &str, client: &C) -> bool {
         let gates = self.gates(Some(client));
-        let (context, tail, english_app) = self.context_state(Some(client));
-        // session の借用はここで外れる。以降のポート呼び出しは composer を再借用してよい。
-        let outcome = {
+        if key == Key::Down && gates.learning {
+            if let Some(suggestion) = self.suggestion.take() {
+                let effects = self.session.borrow_mut().accept_suggestion(&gates, suggestion);
+                self.run(effects, Some(client));
+                return true;
+            }
+        }
+        if !self.is_composing() || !gates.learning {
+            self.start_context(client, key, &gates);
+        }
+        let (outcome, english_app) = {
             let mut session = self.session.borrow_mut();
-            session.set_context(&context, tail, english_app);
-            session.handle(&gates, key, text)
+            (session.handle(&gates, key, text), session.english_app())
         };
         let Outcome { handled, action, phase, effects } = outcome;
         self.run(effects, Some(client));
+        if handled && gates.learning && matches!(key, Key::Letter { .. } | Key::Backspace) {
+            let suggestion = self.session.borrow().suggestion(self.bundle_id.get().map(String::as_str));
+            if suggestion.is_some() {
+                self.suggestion.replace(suggestion);
+                self.show_candidates(0);
+            }
+        }
         match action {
             None => self.env.trace(
                 "handleEvent",
@@ -351,6 +396,9 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
     }
 
     fn run(&self, effects: Vec<Effect>, client: Option<&C>) {
+        if !effects.is_empty() && self.suggestion.take().is_some() && !effects.contains(&Effect::HideCandidates) {
+            self.panel.hide();
+        }
         for effect in effects {
             match effect {
                 Effect::SetMarked(text) => {
@@ -377,6 +425,8 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         let syncing = FlagGuard::set(&self.syncing);
         if self.panel.show() {
             self.panel_line.set(0);
+        } else if self.suggestion.take().is_some() {
+            return;
         }
         let delta = selected as isize - self.panel_line.get() as isize;
         self.panel.move_highlight(delta);
@@ -399,6 +449,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment> Controller<C, P, 
             }
             Err(_) => self.env.log("reset_after_panic: session is borrowed, not recreated"),
         }
+        self.suggestion.take();
         self.panel.hide();
         self.syncing.set(false);
         self.panel_line.set(0);

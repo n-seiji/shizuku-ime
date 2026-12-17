@@ -286,12 +286,13 @@ struct Node {
     lp: f32,
     /// このノードの後に EOS が出る対数確率 (未計算は NaN)。
     eos_lp: f32,
+    next: Option<u32>,
 }
 
 /// 未計算のノード (`lp` と `eos_lp` は NaN)。捨てた枠の初期化にも使う。
 impl Default for Node {
     fn default() -> Self {
-        Self { parent: 0, tok: 0, depth: 0, stamp: 0, children: Vec::new(), kv: Vec::new(), lp: f32::NAN, eos_lp: f32::NAN }
+        Self { parent: 0, tok: 0, depth: 0, stamp: 0, children: Vec::new(), kv: Vec::new(), lp: f32::NAN, eos_lp: f32::NAN, next: None }
     }
 }
 
@@ -396,6 +397,22 @@ struct Model {
     blocks: Vec<Block>,
     lnf: Ln,
     work: Mutex<Work>,
+}
+
+#[derive(Clone, Copy)]
+struct Softmax {
+    max: f32,
+    sum: f32,
+    token: Option<u32>,
+}
+
+impl Softmax {
+    const EMPTY: Self = Self { max: f32::NEG_INFINITY, sum: 0.0, token: None };
+    const MIN_PROBABILITY: f32 = 0.6;
+
+    fn confident(self) -> bool {
+        self.sum.recip() >= Self::MIN_PROBABILITY
+    }
 }
 
 impl Model {
@@ -653,10 +670,11 @@ impl Model {
         }
         let targets: Vec<(usize, u32)> = wants.iter().map(|w| (w.0, w.1)).collect();
         let lps = self.target_logprobs(&xs, rows.len(), &targets, scratch);
-        for (w, lp) in wants.iter().zip(lps) {
+        for (w, (lp, next)) in wants.iter().zip(lps) {
             let n = &mut cache.nodes[w.2 as usize];
             if w.3 {
                 n.eos_lp = lp;
+                n.next = next;
             } else {
                 n.lp = lp;
             }
@@ -665,17 +683,20 @@ impl Model {
 
     /// `xs` ([r, DM] の隠れ状態) の各行での語彙全体の softmax のもと、`wants` の (行, トークン) の対数確率。
     /// 行数が少なければ q8_0 のまま整数の内積、多ければ語彙を塊に分けて f32 に戻して sgemm。
-    fn target_logprobs(&self, xs: &[f32], r: usize, wants: &[(usize, u32)], scratch: &mut [f32]) -> Vec<f32> {
+    fn target_logprobs(&self, xs: &[f32], r: usize, wants: &[(usize, u32)], scratch: &mut [f32]) -> Vec<(f32, Option<u32>)> {
         // 行ごとの (最大値, exp の和)、と要求ごとの正解の logit
         let (state, tl) = if r <= SMALL_R {
             self.logits_small(xs, r, wants)
         } else {
             self.logits_sgemm(xs, r, wants, scratch)
         };
-        wants.iter().zip(tl).map(|(w, t)| t - (state[w.0].0 + state[w.0].1.ln())).collect()
+        wants.iter().zip(tl).map(|(w, t)| {
+            let row = state[w.0];
+            (t - (row.max + row.sum.ln()), row.token.filter(|_| row.confident()))
+        }).collect()
     }
 
-    fn logits_small(&self, xs: &[f32], r: usize, wants: &[(usize, u32)]) -> (Vec<(f32, f32)>, Vec<f32>) {
+    fn logits_small(&self, xs: &[f32], r: usize, wants: &[(usize, u32)]) -> (Vec<Softmax>, Vec<f32>) {
         let xq = quantize_rows(xs, r, DM);
         let nchunk = self.wte.rows.div_ceil(VOCAB_SMALL_CHUNK);
         let parts: Vec<_> = (0..nchunk)
@@ -686,11 +707,16 @@ impl Model {
                 self.wte.dot_rows(v0, v1, &xq, 2 * r, &mut yt);
                 // 上位と残りを足して [語彙, r] の logits にする
                 let yt: Vec<f32> = yt.chunks_exact(2 * r).flat_map(|c| (0..r).map(|i| c[i] + c[r + i])).collect();
-                let st: Vec<(f32, f32)> = (0..r)
+                let st: Vec<Softmax> = (0..r)
                     .map(|i| {
-                        let col = yt.iter().skip(i).step_by(r);
+                        let mut col = yt.iter().skip(i).step_by(r);
                         let mx = col.clone().copied().fold(f32::NEG_INFINITY, f32::max);
-                        (mx, col.map(|&v| (v - mx).exp()).sum())
+                        let sum: f32 = col.clone().map(|&v| (v - mx).exp()).sum();
+                        let mut chunk = Softmax { max: mx, sum, token: None };
+                        if chunk.confident() {
+                            chunk.token = col.position(|&v| v == mx).map(|i| (v0 + i) as u32);
+                        }
+                        chunk
                     })
                     .collect();
                 let hits: Vec<_> = wants
@@ -702,13 +728,16 @@ impl Model {
                 (st, hits)
             })
             .collect();
-        let mut state = vec![(f32::NEG_INFINITY, 0f32); r];
+        let mut state = vec![Softmax::EMPTY; r];
         let mut tl = vec![0f32; wants.len()];
         for (st, hits) in parts {
-            for (acc, (mx, sum)) in state.iter_mut().zip(st) {
-                let m = acc.0.max(mx);
-                acc.1 = acc.1 * (acc.0 - m).exp() + sum * (mx - m).exp();
-                acc.0 = m;
+            for (acc, chunk) in state.iter_mut().zip(st) {
+                let m = acc.max.max(chunk.max);
+                acc.sum = acc.sum * (acc.max - m).exp() + chunk.sum * (chunk.max - m).exp();
+                if chunk.max > acc.max {
+                    acc.token = chunk.token;
+                }
+                acc.max = m;
             }
             for (wi, v) in hits {
                 tl[wi] = v;
@@ -719,9 +748,9 @@ impl Model {
 
     /// 語彙を塊に分け、塊ごとに f32 へ戻して sgemm し、log-sum-exp を流しながら更新する
     /// ([行 x 語彙] の logits は作らない)。
-    fn logits_sgemm(&self, xs: &[f32], n: usize, wants: &[(usize, u32)], scratch: &mut [f32]) -> (Vec<(f32, f32)>, Vec<f32>) {
+    fn logits_sgemm(&self, xs: &[f32], n: usize, wants: &[(usize, u32)], scratch: &mut [f32]) -> (Vec<Softmax>, Vec<f32>) {
         let mut logits = vec![0f32; n * VOCAB_CHUNK];
-        let mut state = vec![(f32::NEG_INFINITY, 0f32); n];
+        let mut state = vec![Softmax::EMPTY; n];
         let mut tl = vec![0f32; wants.len()];
         self.wte.stream_rows(VOCAB_CHUNK, scratch, |v0, v1, w| {
             let cs = v1 - v0;
@@ -729,10 +758,13 @@ impl Model {
             state.par_iter_mut().zip(logits.par_chunks(cs)).for_each(|(st, row)| {
                 let row = &row[..cs];
                 let cmax = row.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-                let m = st.0.max(cmax);
+                let m = st.max.max(cmax);
                 let sum: f32 = row.iter().map(|&v| (v - m).exp()).sum();
-                st.1 = st.1 * (st.0 - m).exp() + sum;
-                st.0 = m;
+                st.sum = st.sum * (st.max - m).exp() + sum;
+                if cmax > st.max && st.confident() {
+                    st.token = row.iter().position(|&v| v == m).map(|i| (v0 + i) as u32);
+                }
+                st.max = m;
             });
             for (t, w) in tl.iter_mut().zip(wants) {
                 if (v0..v1).contains(&(w.1 as usize)) {
@@ -780,6 +812,27 @@ struct Judge {
 }
 
 impl Judge {
+    fn continuation(&self, context: &str, marked: &str) -> Option<String> {
+        let (seqs, unknown) = build_sequences(&self.tok, context, &[marked]).ok()?;
+        if unknown[0] || seqs[0].is_empty() {
+            return None;
+        }
+        let work = self.model.work.try_lock().ok()?;
+        let nodes = &work.cache.nodes;
+        let mut node = nodes.first()?;
+        for &tok in &seqs[0] {
+            let (_, child) = node.children.iter().find(|&&(id, _)| id == tok)?;
+            node = &nodes[*child as usize];
+        }
+        let next = node.next?;
+        if self.tok.is_added(next) || next == self.tok.unk_id() {
+            return None;
+        }
+        let piece = self.tok.piece(next)?;
+        (piece.chars().count() >= 2 && piece.chars().all(|c| matches!(c, 'ぁ'..='ゖ' | 'ァ'..='ヺ' | 'ー' | '々' | '㐀'..='鿿')))
+            .then(|| piece.to_string())
+    }
+
     fn open(dir: &Path) -> R<Self> {
         // 行列積のスレッド数を絞る (既に別の用途で作られていれば無視される)。
         // worker は起動元の QoS を引き継ぐので、明示的に interactive にする。
@@ -834,6 +887,11 @@ fn build_sequences(tok: &Tokenizer, context: &str, texts: &[&str]) -> R<(Vec<Vec
 }
 
 static JUDGE: OnceLock<Option<Judge>> = OnceLock::new();
+
+pub fn continuation(context: &str, marked: &str) -> Option<String> {
+    JUDGE.get()?.as_ref()?.continuation(context, marked)
+}
+
 /// 読み込みの失敗と採点の失敗は別々に 1 度ずつログする (片方が出ても、もう片方を隠さない)。
 static LOAD_LOGGED: AtomicBool = AtomicBool::new(false);
 static SCORE_LOGGED: AtomicBool = AtomicBool::new(false);

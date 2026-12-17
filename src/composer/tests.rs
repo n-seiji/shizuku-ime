@@ -1393,6 +1393,59 @@ fn type_keys(c: &mut Composer<MockEngine, FakeLexicon>, keys: &str) {
     }
 }
 
+fn dev_composer(context: &str, app: bool) -> Composer<MockEngine, FakeLexicon> {
+    let lexicon = FakeLexicon::default()
+        .with_dev_word(|w| matches!(w, "git" | "merge" | "install"))
+        .with_english_prefix(|p| ["git", "merge", "install"].iter().any(|w| w.starts_with(p)));
+    let table = vec![("を".to_string(), vec!["を".to_string()])];
+    let mut c = Composer::new(MockEngine { log: Log::default(), table }, lexicon);
+    c.set_live(true);
+    c.set_language_context(context, app);
+    c
+}
+
+#[test]
+fn 英語の後は単語の途中も英字で表示し日本語の後はかなを優先する() {
+    for (context, app, word) in [("git ", false, "merge"), ("npm ", false, "install"), ("", true, "git")] {
+        for end in 1..=word.len() {
+            let mut c = dev_composer(context, app);
+            let prefix = &word[..end];
+            type_keys(&mut c, prefix);
+            assert_eq!(c.preedit(), prefix);
+            c.flush_romaji_for_commit();
+            assert_eq!(c.commit().text, prefix);
+        }
+    }
+    for (context, app) in [("今日は", true), ("", false), ("git ", false)] {
+        let mut c = dev_composer(context, app);
+        type_keys(&mut c, "me");
+        assert_eq!(c.preedit(), if context == "git " { "me" } else { "め" });
+        type_keys(&mut c, "wo");
+        assert_eq!(c.preedit(), "めを");
+    }
+}
+
+#[test]
+fn 文脈から英字表示した打ちかけを英単語として覚えない() {
+    let mut c = dev_composer("git ", false);
+    type_keys(&mut c, "mer");
+    c.backspace_romaji();
+    assert_eq!(c.preedit(), "me");
+    c.flush_romaji_for_commit();
+    let committed = c.commit();
+    assert_eq!(committed.text, "me");
+    assert!(committed.english.is_empty());
+}
+
+#[test]
+fn 開発用語に助詞を続ける途中で英字をかなに戻さない() {
+    let mut c = dev_composer("", false);
+    type_keys(&mut c, "gitw");
+    assert_eq!(c.preedit(), "gitw");
+    c.type_romaji("o");
+    assert_eq!(c.preedit(), "gitを");
+}
+
 #[test]
 fn live中の英語分割はかな部分を変換して英単語に続けて表示する() {
     let (mut c, _) = live_split_composer();

@@ -25,6 +25,10 @@ Marked text follows the host cursor, so these commit first (`Controller::commit_
 - `Route::Navigation` keys are swallowed while pending.
 - `input::route_while(input, composing)` (`handleEvent:`, simulator): composing, Ctrl+H = Backspace, Ctrl+M = Enter (`characters_ignoring_modifiers`), so the host never deletes or adds a newline after a commit; idle: `PassThrough`.
 
+## Text before the caret
+
+`Client::preceding_text` reads at most 100 UTF-16 units before the insertion point via IMKTextInput's `selectedRange` and `attributedSubstringFromRange:`. A caret at the start returns an empty string. A selection, unsupported access, an exception, or a different returned length gives `None`. The IMK bridge never logs or saves the text.
+
 ## Mouse down
 
 - Which path IMK uses is not known: it most likely delivers `NSLeftMouseDown` to `handleEvent:client:` because the class implements it. So both paths are handled.

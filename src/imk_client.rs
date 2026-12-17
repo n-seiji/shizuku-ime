@@ -41,6 +41,10 @@ impl TextClient for Client {
         });
     }
 
+    fn preceding_text(&self) -> Option<String> {
+        crate::platform::preceding_text(&self.0)
+    }
+
     fn bundle_id(&self) -> Option<String> {
         let action = sel!(bundleIdentifier);
         // SAFETY: IMKTextInput の bundleIdentifier は NSString (nil 可) を返す。
@@ -83,6 +87,8 @@ mod tests {
     struct FakeState {
         calls: RefCell<Vec<Call>>,
         bundle: Option<&'static str>,
+        selection: NSRange,
+        document: String,
     }
 
     impl FakeState {
@@ -90,6 +96,8 @@ mod tests {
             Self {
                 calls: RefCell::new(Vec::new()),
                 bundle: None,
+                selection: NSRange::new(NOT_FOUND, 0),
+                document: String::new(),
             }
         }
     }
@@ -124,6 +132,18 @@ mod tests {
                 self.ivars().calls.borrow_mut().push(call);
             }
 
+            #[method(selectedRange)]
+            fn selected_range(&self) -> NSRange {
+                self.ivars().selection
+            }
+
+            #[method_id(attributedSubstringFromRange:)]
+            fn substring(&self, range: NSRange) -> Option<Id<AnyObject>> {
+                let units: Vec<_> = self.ivars().document.encode_utf16().collect();
+                units.get(range.location..range.location.saturating_add(range.length))
+                    .map(|part| crate::platform::test_attributed_string(&String::from_utf16_lossy(part)))
+            }
+
             #[method_id(bundleIdentifier)]
             fn bundle_identifier(&self) -> Option<Id<NSString>> {
                 self.ivars().bundle.map(NSString::from_str)
@@ -138,6 +158,31 @@ mod tests {
         let fake: Id<FakeTextInput> = unsafe { msg_send_id![super(this), init] };
         let client = Client::new(&fake);
         (fake, client)
+    }
+
+    #[test]
+    fn preceding_text_ends_at_the_caret_and_limits_utf16_units() {
+        let expected = format!("{}😀", "前".repeat(98));
+        let (_, client) = make_fake(FakeState {
+            document: format!("外{expected}後"),
+            selection: NSRange::new(101, 0),
+            ..FakeState::new()
+        });
+        assert_eq!(client.preceding_text().as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn preceding_text_distinguishes_start_from_missing_or_selected_text() {
+        assert_eq!(raising().preceding_text(), None);
+        for (selection, expected) in [
+            (NSRange::new(0, 0), Some("")),
+            (NSRange::new(1, 1), None),
+            (NSRange::new(NOT_FOUND, 0), None),
+            (NSRange::new(4, 0), None),
+        ] {
+            let (_, client) = make_fake(FakeState { selection, document: "前後".into(), ..FakeState::new() });
+            assert_eq!(client.preceding_text().as_deref(), expected);
+        }
     }
 
     #[test]

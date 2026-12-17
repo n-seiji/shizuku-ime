@@ -267,6 +267,20 @@ pub fn shared_core() -> Option<Rc<KkcCore>> {
     })
 }
 
+pub(crate) fn particle_tail(context: &str) -> Option<tail::Tail> {
+    let mut chars = context.chars().rev();
+    let last = chars.next()?;
+    if !elem::is_hiragana(last) || !chars.next().is_some_and(|c| elem::is_kanji(c) || matches!(c, 'ァ'..='ヶ' | 'ー')) {
+        return None;
+    }
+    let surface = last.to_string();
+    let ruby = dict::to_katakana(&surface);
+    let particle = shared_core()?.headwords(&ruby).into_iter()
+        .filter(|e| e.word == surface && elem::is_noun_particle(usize::from(e.rcid)))
+        .max_by(|a, b| a.value.total_cmp(&b.value))?;
+    Some(tail::Tail::with_clause(elem::Rcid(usize::from(particle.rcid)), surface, ruby))
+}
+
 /// 全文候補の並べ替え。(文脈, 文字列, engine のスコア) -> 良い順の添字と合計、使えなければ `None`。本番は `judge::rerank`。
 type Judge = fn(&str, &[&str], &[f32]) -> Option<Judged>;
 
@@ -430,8 +444,17 @@ fn promote_derived(ranked: &mut Vec<usize>, texts: &[String], preferred: &[Strin
     }
 }
 
+fn okurigana<'a>(cand: &'a result::Cand, katakana: &str) -> Option<&'a str> {
+    let [word] = cand.data.as_slice() else { return None };
+    if word.ruby != katakana || word.typo {
+        return None;
+    }
+    let ending = cand.text.trim_start_matches(elem::is_kanji);
+    (!ending.is_empty() && ending.len() < cand.text.len() && ending.chars().all(elem::is_hiragana)).then_some(ending)
+}
+
 /// 先頭の後ろに、`rest` のうち読み全体を覆う候補 (語の読みをつないだものが `katakana` と一致) を engine の順で足す。
-/// 表示が先頭や互いに重なるもの、ASCII だけのものは捨て、全体で `MAX_SHOWN` まで。先頭の一部だけを覆う候補は足さない (確定で残りの読みが消えるため)。審判にはかけない。
+/// 表示が先頭や互いに重なるもの、ASCII だけのものは捨て、全体で `MAX_SHOWN` まで。先頭の一部だけを覆う候補は足さない (確定で残りの読みが消えるため)。
 fn append_tail(top: &mut Vec<result::Cand>, rest: &[result::Cand], katakana: &str) {
     let mut seen: HashSet<String> = top.iter().map(|c| c.text.replace('\u{1F}', "")).collect();
     for cand in rest {
@@ -558,7 +581,7 @@ impl RustEngine {
         self.usable_prefix(tail).filter(|_| crate::context::trailing_digits(&self.context).is_empty())
     }
 
-    /// 全文候補 (Full) だけを審判で並べ替え、それぞれ元の枠に入れ直す。審判が使えなければ engine の順。
+    /// 全文候補と文脈に応じた同音語を審判で並べ替える。審判が使えなければ engine の順。
     /// `last` も同じ並びで持つので、添字と語の情報はずれない。
     /// `tail` は読みの左隣の確定した文節。None なら文頭から変換する。`after_english_head` は英単語のあとの読み (`prune_implausible` が助詞の位置の 1 語の一覧も落とす)。
     fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<&tail::Tail>, after_english_head: bool) -> Vec<String> {
@@ -631,6 +654,7 @@ impl RustEngine {
         let mut top: Vec<result::Cand> = converted.main[..converted.main.len().min(TOP_N)].to_vec();
         let katakana = dict::to_katakana(hiragana);
         let preferred = add_variants(core, &mut top, &katakana, body.map_or("", |b| &hiragana[b.len()..]), left);
+        let compare_spellings = carried_used && corrected.is_empty() && preferred.is_empty();
         top.extend(corrected);
         let head_len = top.len();
         // 数字から始まる語の候補や、頭を付けた変換の候補が上限を使い切っても、読みそのまま (ひらがな、カタカナ) は候補に残す。
@@ -642,12 +666,23 @@ impl RustEngine {
         if let Some(plain) = &plain {
             append_tail(&mut top, &plain.main, &katakana);
         }
-        let slots: Vec<usize> = (0..head_len).filter(|&i| top[i].source == result::Source::Full).collect();
+        let spelling = top.first()
+            .filter(|c| compare_spellings && c.source == result::Source::Full)
+            .and_then(|c| okurigana(c, &katakana).map(|ending| (ending, c.value)));
+        let (slots, scores): (Vec<usize>, Vec<f32>) = top.iter().enumerate().filter_map(|(i, cand)| {
+            if i < head_len && cand.source == result::Source::Full {
+                let penalty = core.typo.judge_penalty(cand.data.iter().filter(|e| e.typo).count());
+                return Some((i, cand.value - penalty));
+            }
+            let (ending, spelling_prior) = spelling?;
+            (matches!(cand.source, result::Source::Word | result::Source::FirstClause)
+                && okurigana(cand, &katakana) == Some(ending))
+                .then_some((i, spelling_prior))
+        }).unzip();
         let texts: Vec<String> = slots.iter().map(|&i| top[i].text.replace('\u{1F}', "")).collect();
         let lead = if carried_used { carried.as_ref().map_or("", |p| p.word) } else { "" };
         let judge_texts: Vec<String> = texts.iter().map(|t| format!("{lead}{t}")).collect();
         let refs: Vec<&str> = judge_texts.iter().map(String::as_str).collect();
-        let scores: Vec<f32> = slots.iter().map(|&i| top[i].value - core.typo.judge_penalty(top[i].data.iter().filter(|e| e.typo).count())).collect();
         let judge_context = &self.context[..self.context.len() - lead.len()];
         let judged = (self.judge)(judge_context, &refs, &scores).filter(|j| is_permutation(&j.order, slots.len()) && j.totals.len() == slots.len());
         let was_judged = judged.is_some();
@@ -674,7 +709,7 @@ impl RustEngine {
             }
         }
         order.extend(demoted.into_iter().map(|k| slots[k]));
-        // 審判にかけた枠の合計。かけなかった枠 (先頭の全文以外) は持たない
+        // 審判にかけた枠の合計。かけなかった枠は持たない
         let mut totals: Vec<Option<f64>> = vec![None; top.len()];
         for (&i, &total) in slots.iter().zip(&slot_totals) {
             totals[i] = Some(total);

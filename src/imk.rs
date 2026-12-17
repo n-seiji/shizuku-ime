@@ -56,6 +56,10 @@ struct PlatformEnv {
 }
 
 impl Environment for PlatformEnv {
+    fn learning_enabled(&self) -> bool {
+        crate::config::get().learning_enabled
+    }
+
     fn live_conversion(&self) -> bool {
         platform::defaults_bool(LIVE_CONVERSION_KEY, LIVE_CONVERSION_DEFAULT)
     }

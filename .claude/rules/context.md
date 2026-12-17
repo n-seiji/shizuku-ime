@@ -17,9 +17,10 @@ paths:
 `src/context.rs`: per-app (bundle id) text typed through Shizuku.
 
 - Process memory only: 10 apps, last 100 chars. Dropped after 12h of uptime without input (sleep not counted).
-- Host text never read; nothing recorded when learning is not allowed.
+- At the start of composition, prefer the host text immediately before the caret (imk.md). Fall back to the app history if unavailable. Host text never enters the history. An unknown app, secure input, password manager or disabled learning skips the read and history.
+- The store keeps byte offsets for each insertion in those 100 characters. Live input can suggest the next Japanese segment or a dictionary English word after a space when the same head recurs. Truncation, deletion and expiry update the offsets with the text.
 - Enter is kept as `\n` so Backspace stays in step. Only a pass-through Backspace pops a char; Enter, cursor keys, shortcuts, commitComposition keep it.
-- `Controller` passes it per key to `Session::set_context`; the judge scores after the whole text (last 32 tokens, `\n` as space).
+- `Controller` passes the initial context to `Session::set_context`; the judge scores after the whole text (last 32 tokens, `\n` as space).
 
 ## Half-width at composition start
 
@@ -54,7 +55,7 @@ paths:
 ## What is remembered
 
 - Kanji choices are not learned; only context, the last committed clause (`Tail`: its connection id, reading and surface, in memory) and English memory carry over. The clause is what the next conversion is converted together with, so the next words follow the committed one as if it had not been committed; it is never written to disk.
-- `~/Library/Application Support/Shizuku/rust-learning/` (`SHIZUKU_MEMORY_DIR` parent; `SHIZUKU_DISABLE_LEARNING=1` off). A `learning.tsv` there is never read. Processes: last writer wins.
+- `~/Library/Application Support/Shizuku/rust-learning/` (`SHIZUKU_MEMORY_DIR` parent, `SHIZUKU_DISABLE_LEARNING=1` off). A `learning.tsv` there is never read. Processes: last writer wins.
 - Dangling -> `english.txt` (`src/english_memory.rs`). F10 not learned.
 - Picking the raw word (`done`, `the`: 3+ lowercase, dictionary, not Mixed / Judged) learns it (`Committed.picked`; not commitComposition).
 - Learned word with headword kana (done -> どね): English unless vetoed (no judge = English); never an `english_split` head (`donewo`). Space commits `done `; Shift+Space converts.

@@ -354,6 +354,47 @@ pub fn lossy_string(string: &NSString) -> String {
     String::from_utf16_lossy(&utf16_units_with(string, true))
 }
 
+pub fn preceding_text(client: &AnyObject) -> Option<String> {
+    const LIMIT: usize = 100;
+    let responds = sel!(respondsToSelector:);
+    let selected = sel!(selectedRange);
+    let substring = sel!(attributedSubstringFromRange:);
+    // SAFETY: IMKTextInput の selectedRange は NSRange を返す。respondsToSelector: は SEL を取り BOOL を返す。
+    let caret = catch_objc(|s| unsafe {
+        if !send!(s, client, responds; (selected => Sel) -> Bool).as_bool()
+            || !send!(s, client, responds; (substring => Sel) -> Bool).as_bool()
+        {
+            return None;
+        }
+        Some(send!(s, client, selected; () -> NSRange))
+    })??;
+    if caret.length != 0 || caret.location >= objc2_foundation::NSNotFound as usize {
+        return None;
+    }
+    if caret.location == 0 {
+        return Some(String::new());
+    }
+    let count = caret.location.min(LIMIT);
+    let range = NSRange::new(caret.location - count, count);
+    let (string, length, copy) = (sel!(string), sel!(length), sel!(getCharacters:range:));
+    let mut units = [0u16; LIMIT];
+    let out = units.as_mut_ptr();
+    let local = NSRange::new(0, count);
+    // SAFETY: IMKTextInput は NSAttributedString (+0、nil 可) を返す。string は NSString (+0)。
+    // サロゲート境界で返る長さが変わりうるので、要求どおりのときだけ count 単位を確保済みの領域に写す。
+    catch_objc(|s| unsafe {
+        let attributed = send!(s, client, substring; (range => NSRange) -> *mut AnyObject);
+        let text = send!(s, attributed.as_ref()?, string; () -> *mut AnyObject);
+        let text = text.as_ref()?;
+        if send!(s, text, length; () -> usize) != count {
+            return None;
+        }
+        send!(s, text, copy; (out => *mut u16, local => NSRange) -> ());
+        Some(())
+    })??;
+    Some(String::from_utf16_lossy(&units[..count]))
+}
+
 /// 候補パネルが渡す候補 (NSString か NSAttributedString) の文字列。どちらでもなければ None。
 pub fn candidate_text(candidate: &AnyObject) -> Option<String> {
     // SAFETY: isKindOfClass: は Class を取り BOOL を返す。NSAttributedString の `string` は NSString を返し、
@@ -797,6 +838,16 @@ unsafe fn q8_dot_group<const G: usize>(
         for (j, a) in acc.iter().enumerate() {
             out[r * m + i0 + j] = vaddvq_f32(*a);
         }
+    }
+}
+
+#[cfg(test)]
+pub fn test_attributed_string(text: &str) -> Id<AnyObject> {
+    let text = NSString::from_str(text);
+    // SAFETY: NSAttributedString の initWithString: は nil でない NSString を取る。
+    unsafe {
+        let obj: Allocated<AnyObject> = msg_send_id![class!(NSAttributedString), alloc];
+        msg_send_id![obj, initWithString: &*text]
     }
 }
 

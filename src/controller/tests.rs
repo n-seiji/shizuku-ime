@@ -238,6 +238,8 @@ fn ライブ変換の切り替えはモードを反転する() {
 
 #[derive(Clone, Default)]
 struct RecClient {
+    before: Rc<RefCell<Option<String>>>,
+    reads: Rc<Cell<usize>>,
     bundle: Rc<RefCell<Option<String>>>,
     bundle_calls: Rc<Cell<usize>>,
     marked: Rc<RefCell<String>>,
@@ -251,6 +253,10 @@ impl RecClient {
 }
 
 impl TextClient for RecClient {
+    fn preceding_text(&self) -> Option<String> {
+        self.reads.set(self.reads.get() + 1);
+        self.before.borrow().clone()
+    }
     fn insert(&self, text: &str) {
         self.marked.borrow_mut().clear();
         self.inserted.borrow_mut().push(text.to_string());
@@ -266,6 +272,7 @@ impl TextClient for RecClient {
 
 #[derive(Clone, Default)]
 struct RecEnv {
+    disable_learning: Rc<Cell<bool>>,
     secure: Rc<Cell<bool>>,
     logs: Rc<RefCell<Vec<String>>>,
     live: Rc<Cell<bool>>,
@@ -273,6 +280,10 @@ struct RecEnv {
 }
 
 impl Environment for RecEnv {
+    fn learning_enabled(&self) -> bool {
+        !self.disable_learning.get()
+    }
+
     fn secure_input(&self) -> bool {
         self.secure.get()
     }
@@ -1024,4 +1035,64 @@ fn 最新版のダウンロードは組成中でも組成に触れずにurlを�
     assert_eq!(*env.opened.borrow(), vec![crate::menu::DOWNLOAD_URL.to_string()]);
     assert_eq!(*client.marked.borrow(), marked);
     assert!(client.inserted.borrow().is_empty());
+}
+
+#[test]
+fn カーソル前の文脈は組成開始時だけ読み履歴には入れない() {
+    let (c, client, _, _) = rec_fixture();
+    client.set_bundle(Some("app.cursor"));
+    client.before.replace(Some("（".into()));
+    rec_type(&c, &client, "git");
+    rec_press(&c, &client, Key::Mark, ")");
+    assert_eq!(client.inserted.borrow().concat(), "git）");
+    assert_eq!(client.reads.get(), 1);
+    assert_eq!(context_of("app.cursor"), "git）");
+}
+
+#[test]
+fn 学習禁止時やアプリ不明時にはカーソル前を読まない() {
+    for (app, secure) in [(None, false), (Some("com.1password.1password"), false), (Some("app.title"), true)] {
+        let (c, client, _, env) = rec_fixture();
+        client.set_bundle(app);
+        env.secure.set(secure);
+        rec_press(&c, &client, Key::Letter { upper: false }, "a");
+        assert_eq!(client.reads.get(), 0);
+    }
+}
+
+#[test]
+fn ライブの次の語は同じアプリだけに提案しクリックで採用する() {
+    let f = fixture();
+    f.1.set_bundle("app.jp");
+    f.0.env.set_live_conversion(true);
+    type_letters(&f, "shashinwo");
+    let head = f.1.marked();
+    press(&f, Key::Enter, "\r");
+    type_letters(&f, "toru");
+    press(&f, Key::Enter, "\r");
+    let phrase = f.1.committed();
+    type_letters(&f, "shashinwo");
+    assert_eq!(f.1.marked(), head);
+    assert!(f.2.visible());
+    assert_eq!(f.0.candidate_texts(), [phrase.as_str()]);
+    let other = fixture();
+    other.1.set_bundle("app.other");
+    other.0.env.set_live_conversion(true);
+    type_letters(&other, "shashinwo");
+    assert!(!other.0.candidate_texts().contains(&phrase));
+    f.0.on_candidate_selected(&phrase);
+    assert_eq!(f.1.committed(), phrase.repeat(2));
+    assert!(!f.2.visible());
+}
+
+#[test]
+fn 文脈を無効にしたときはホストを読まず組成も保存しない() {
+    let (c, client, _, env) = rec_fixture();
+    client.set_bundle(Some("app.private"));
+    env.disable_learning.set(true);
+    rec_type(&c, &client, "ka");
+    rec_press(&c, &client, Key::Enter, "\r");
+    assert_eq!(client.reads.get(), 0);
+    assert_eq!(context_of("app.private"), "");
+    assert_eq!(client.inserted.borrow().concat(), "か");
 }

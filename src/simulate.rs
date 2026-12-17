@@ -336,8 +336,10 @@ impl Sim {
     }
 
     fn candidates_line(&self) -> String {
-        let Phase::Converting { selected, .. } = self.controller.phase() else {
-            return String::new();
+        let selected = match self.controller.phase() {
+            Phase::Converting { selected, .. } => selected,
+            _ if self.panel.visible() => return format!("↓ {}", self.controller.candidate_texts().join(" ")),
+            _ => return String::new(),
         };
         self.controller
             .candidate_texts()

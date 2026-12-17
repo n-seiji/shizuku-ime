@@ -15,7 +15,15 @@ paths:
 
 `src/composer.rs` owns the phases (Composing / Converting / Dangling / ...), the candidate list and the pending romaji. `preedit()` is the underline, `commit_preview()` what Enter commits. No engine result: hiragana + katakana candidates. The Space candidate list (`begin_conversion`, `advance`, `select_candidate`, and the slots for English words, emoji, symbols and raw) is in `src/composer/candidates.rs`.
 
-Panel clicks and highlights apply only to candidates in the current `Stage::Selecting` list. Esc keeps the list for reconversion. A later panel event cannot restart conversion or commit the reading.
+During conversion, panel clicks and highlights apply only to candidates in the current `Stage::Selecting` list. Esc keeps the list for reconversion. A later panel event cannot restart conversion or commit the reading.
+
+## Live suggestions
+
+During editing the panel can show one suggestion. Prefer a recent continuation from this app, then an alternative spelling (English or kana, or another kanji with the same okurigana), then a confident continuation from the local model. Down or a matching click commits the suggestion. Enter commits the underline. Space keeps its usual conversion or spacing behavior. The next edit, cancellation or mode change clears the old suggestion.
+
+## English prefixes
+
+After an ASCII word with a letter and a trailing space, or at the start of a line in an English-heavy app, show a dictionary prefix as typed (`git me`, `npm i`). Enter commits that spelling without teaching it as a standalone word. As soon as the prefix no longer matches, the original kana reading is still available. With no such context, `gi` stays ぎ. A pending letter following a letters-only developer word keeps the head readable (`gitw` then `gitを`).
 
 ## Pending `n`
 
