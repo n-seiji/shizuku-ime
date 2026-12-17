@@ -10,7 +10,7 @@ use std::cell::{Cell, OnceCell, RefCell};
 
 use crate::composer::{Composer, Phase};
 use crate::deps::{EnglishMemory, Lexicon, ProdLexicon, ProdMemory};
-use crate::input::Route;
+use crate::input::{self, KeyInput, Route};
 use crate::keymap::Key;
 use crate::kkc::tail::Tail;
 use crate::kkc::RustEngine;
@@ -124,8 +124,12 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         self.last_client.borrow().clone()
     }
 
+    pub fn on_key_event(&self, event: &KeyInput, client: C) -> bool {
+        self.on_key(input::route_while(event, self.is_composing()), client)
+    }
+
     /// キー 1 打。処理したら true (false ならホストアプリへ素通しする)。
-    pub fn on_key(&self, route: Route, client: C) -> bool {
+    fn on_key(&self, route: Route, client: C) -> bool {
         let handled = self.on_key_inner(route, client);
         self.sync_activity();
         handled
@@ -153,6 +157,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
             // Cmd / Ctrl / Option のショートカット (貼り付け・取り消し・全選択・Ctrl+P など) は、文脈を捨てない。
             // ホストがカーソルを動かすとマーク文字列も付いて動くので、組成中なら先に確定してから素通しする。
             Route::PassThrough => {
+                self.env.trace("handleEvent", "key=Shortcut action=PassThrough");
                 self.commit_if_composing(&client);
                 false
             }

@@ -125,12 +125,18 @@ fn 素通しのキーはクライアントを更新せず_処理しなかった�
 }
 
 #[test]
-fn 組成中のショートカットは先に確定してから素通しする() {
+fn 組成中のctrl_nは先に確定してから素通しする() {
     let f = fixture();
-    type_letters(&f, "a");
-    assert_eq!(f.1.marked(), "あ");
-    assert!(!f.0.on_key(Route::PassThrough, f.1.clone()), "ショートカット自体はホストに渡す");
-    assert_eq!(f.1.committed(), "あ", "カーソルが動く前に確定済み");
+    type_letters(&f, "hogehoge");
+    assert_eq!(f.1.marked(), "ほげほげ");
+    let ctrl_n = KeyInput {
+        key_code: 45,
+        characters: "\u{e}".to_string(),
+        characters_ignoring_modifiers: "n".to_string(),
+        mods: input::Modifiers { control: true, ..Default::default() },
+    };
+    assert!(!f.0.on_key_event(&ctrl_n, f.1.clone()), "ショートカット自体はホストに渡す");
+    assert_eq!(f.1.committed(), "ほげほげ", "カーソルが動く前に確定済み");
     assert_eq!(f.1.marked(), "");
     assert_eq!(f.0.phase(), Phase::Empty);
     assert!(!f.2.visible());

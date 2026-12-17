@@ -20,7 +20,7 @@ use std::rc::Rc;
 
 use crate::composer::Phase;
 use crate::controller::{new_session, CandidatePanel, Controller, Environment, TextClient};
-use crate::input::{self, KeyInput, Modifiers};
+use crate::input::{KeyInput, Modifiers};
 use crate::session::ConversionMode;
 
 fn key_input(key_code: u16, characters: &str) -> KeyInput {
@@ -296,9 +296,8 @@ impl Sim {
         }
     }
 
-    /// imk.rs の handleEvent と同じ input::route_while と Controller でキーを処理する。
     fn press(&mut self, key: &KeyInput) {
-        if !self.controller.on_key(input::route_while(key, self.controller.is_composing()), self.client.clone()) {
+        if !self.controller.on_key_event(key, self.client.clone()) {
             self.pass_through(key);
         }
     }

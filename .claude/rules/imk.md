@@ -17,8 +17,10 @@ paths:
 
 ## Commit before the cursor moves
 
+Both `handleEvent:client:` and the simulator send every key to `Controller::on_key_event`. Returning early for shortcuts in IMK skips the commit.
+
 Marked text follows the host cursor, so these commit first (`Controller::commit_if_composing`, as `commitComposition:`):
-- Non-translit Cmd / Ctrl / Option (`Route::PassThrough`: Ctrl+P, Cmd+V); passed on after, context kept.
+- Non-translit Cmd / Ctrl / Option (`Route::PassThrough`: Ctrl+N, Ctrl+P, Cmd+V); passed on after, context kept.
 - Left mouse down, inside the marked text too.
 - `Route::Navigation` keys are swallowed while pending.
 - `input::route_while(input, composing)` (`handleEvent:`, simulator): composing, Ctrl+H = Backspace, Ctrl+M = Enter (`characters_ignoring_modifiers`), so the host never deletes or adds a newline after a commit; idle: `PassThrough`.
