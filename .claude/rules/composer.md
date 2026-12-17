@@ -15,6 +15,8 @@ paths:
 
 `src/composer.rs` owns the phases (Composing / Converting / Dangling / ...), the candidate list and the pending romaji. `preedit()` is the underline, `commit_preview()` what Enter commits. No engine result: hiragana + katakana candidates. The Space candidate list (`begin_conversion`, `advance`, `select_candidate`, and the slots for English words, emoji, symbols and raw) is in `src/composer/candidates.rs`.
 
+Panel clicks and highlights apply only to candidates in the current `Stage::Selecting` list. Esc keeps the list for reconversion. A later panel event cannot restart conversion or commit the reading.
+
 ## Pending `n`
 
 - A pending `n` in Kana editing shows as ん (`pending_kana`); the reading, live conversion and Enter include it.

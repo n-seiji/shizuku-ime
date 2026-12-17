@@ -67,6 +67,36 @@ fn 変換を始めるとパネルが出て_確定するとクライアントに�
 }
 
 #[test]
+fn 変換を取り消した後の候補通知では読みを変えず確定もしない() {
+    let f = fixture();
+    type_letters(&f, "kyou");
+    press(&f, Key::Space, " ");
+    press(&f, Key::Space, " ");
+    let candidate = f.0.candidate_texts()[0].clone();
+    press(&f, Key::Escape, "");
+    f.0.on_selection_changed(&candidate);
+    assert_eq!(f.1.marked(), "きょう");
+    f.0.on_candidate_selected(&candidate);
+    assert_eq!(f.1.committed(), "");
+    assert_eq!(f.1.marked(), "きょう");
+}
+
+#[test]
+fn 一覧にない候補の通知を無視し次のクリックで選んだ候補を確定する() {
+    let f = fixture();
+    type_letters(&f, "kyou");
+    press(&f, Key::Space, " ");
+    press(&f, Key::Space, " ");
+    let candidate = f.0.candidate_texts()[0].clone();
+    f.0.on_candidate_selected("別の読みの候補");
+    assert_eq!(f.1.committed(), "");
+    assert!(f.2.visible());
+    f.0.on_candidate_selected(&candidate);
+    assert_eq!(f.1.committed(), candidate);
+    assert!(!f.2.visible());
+}
+
+#[test]
 fn 下キーで次の候補にハイライトが動く() {
     let f = fixture();
     type_letters(&f, "a");
