@@ -8,7 +8,6 @@ use objc2_foundation::{NSArray, NSObject, NSPoint, NSString};
 
 use crate::controller::{new_session, CandidatePanel, Controller, Environment};
 use crate::imk_client::Client;
-use crate::input::{self, Route};
 use crate::menu::{self, MenuAction};
 use crate::platform;
 use crate::session::ConversionMode;
@@ -154,14 +153,8 @@ declare_class!(
                 let Some(event) = platform::key_event(raw) else {
                     return Bool::NO;
                 };
-                let route = input::route_while(&event, self.ivars().controller.is_composing());
-                if route == Route::PassThrough {
-                    trace::record("handleEvent", "key=Shortcut action=PassThrough");
-                    // 組成中なら先に確定させる (常に素通し)。
-                    return Bool::NO;
-                }
                 let started = std::time::Instant::now();
-                let handled = self.ivars().controller.on_key(route, Client::new(client));
+                let handled = self.ivars().controller.on_key_event(&event, Client::new(client));
                 trace::record("keyTime", &format!("ms={:.1}", started.elapsed().as_secs_f64() * 1e3));
                 Bool::new(handled)
             })

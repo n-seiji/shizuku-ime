@@ -67,6 +67,36 @@ fn 変換を始めるとパネルが出て_確定するとクライアントに�
 }
 
 #[test]
+fn 変換を取り消した後の候補通知では読みを変えず確定もしない() {
+    let f = fixture();
+    type_letters(&f, "kyou");
+    press(&f, Key::Space, " ");
+    press(&f, Key::Space, " ");
+    let candidate = f.0.candidate_texts()[0].clone();
+    press(&f, Key::Escape, "");
+    f.0.on_selection_changed(&candidate);
+    assert_eq!(f.1.marked(), "きょう");
+    f.0.on_candidate_selected(&candidate);
+    assert_eq!(f.1.committed(), "");
+    assert_eq!(f.1.marked(), "きょう");
+}
+
+#[test]
+fn 一覧にない候補の通知を無視し次のクリックで選んだ候補を確定する() {
+    let f = fixture();
+    type_letters(&f, "kyou");
+    press(&f, Key::Space, " ");
+    press(&f, Key::Space, " ");
+    let candidate = f.0.candidate_texts()[0].clone();
+    f.0.on_candidate_selected("別の読みの候補");
+    assert_eq!(f.1.committed(), "");
+    assert!(f.2.visible());
+    f.0.on_candidate_selected(&candidate);
+    assert_eq!(f.1.committed(), candidate);
+    assert!(!f.2.visible());
+}
+
+#[test]
 fn 下キーで次の候補にハイライトが動く() {
     let f = fixture();
     type_letters(&f, "a");
@@ -95,12 +125,18 @@ fn 素通しのキーはクライアントを更新せず_処理しなかった�
 }
 
 #[test]
-fn 組成中のショートカットは先に確定してから素通しする() {
+fn 組成中のctrl_nは先に確定してから素通しする() {
     let f = fixture();
-    type_letters(&f, "a");
-    assert_eq!(f.1.marked(), "あ");
-    assert!(!f.0.on_key(Route::PassThrough, f.1.clone()), "ショートカット自体はホストに渡す");
-    assert_eq!(f.1.committed(), "あ", "カーソルが動く前に確定済み");
+    type_letters(&f, "hogehoge");
+    assert_eq!(f.1.marked(), "ほげほげ");
+    let ctrl_n = KeyInput {
+        key_code: 45,
+        characters: "\u{e}".to_string(),
+        characters_ignoring_modifiers: "n".to_string(),
+        mods: input::Modifiers { control: true, ..Default::default() },
+    };
+    assert!(!f.0.on_key_event(&ctrl_n, f.1.clone()), "ショートカット自体はホストに渡す");
+    assert_eq!(f.1.committed(), "ほげほげ", "カーソルが動く前に確定済み");
     assert_eq!(f.1.marked(), "");
     assert_eq!(f.0.phase(), Phase::Empty);
     assert!(!f.2.visible());

@@ -69,49 +69,39 @@ pub fn action_for(phase: Phase, key: Key) -> Action {
     use Key::*;
     use Phase as P;
     match (phase, key) {
-        (P::Empty, Translit(_)) => PassThrough,
+        (P::Empty, Translit(_) | Enter | Escape | Backspace | Control) => PassThrough,
         (_, Translit(form)) => Transliterate(form),
-
-        (P::Empty, Space | ShiftSpace) => InsertSpace,
-        (P::Empty, Letter { upper: true }) => StartLiteral,
-        (P::Empty, Letter { upper: false }) => TypeRomaji,
-        (P::Empty, Punct | Mark | Hyphen) => TypeText,
-        (P::Empty, Digit(_) | Symbol) => InsertDirect,
-        (P::Empty, Enter | Escape | Backspace | Control | Up | Down) => PassThrough,
-
-        (P::Literal, Space | ShiftSpace) => CommitThenSpace,
-        (P::Mixed, Space | ShiftSpace) => Convert,
-        (P::Literal | P::Mixed, Letter { .. } | Digit(_) | Hyphen | Mark | Symbol) => TypeLiteral,
-        (P::Literal | P::Mixed, Punct) => CommitThenInsert,
-        (P::Literal | P::Mixed, Enter) => Commit,
-        (P::Literal | P::Mixed, Control) => CommitThenPassThrough,
-        (P::Literal | P::Mixed, Up | Down) => PassThrough,
-
-        // 英語を打っている途中の Space は空白として入れる。候補を出したいときは Shift+Space。
-        (P::Dangling, Space) => CommitThenSpace,
-        (P::Dangling, ShiftSpace) => Convert,
-        (P::Dangling, Enter) => Commit,
-        (P::Dangling, Control) => CommitThenPassThrough,
-        (P::Dangling, Up | Down) => PassThrough,
-        (P::Dangling, Letter { upper: true }) => TypeLiteral,
-        (P::Dangling, Letter { upper: false }) => TypeRomaji,
-        (P::Dangling, Digit(_) | Punct | Mark | Hyphen | Symbol) => CommitThenInsert,
+        (_, Enter) => Commit,
+        (_, Control) => CommitThenPassThrough,
 
         (P::Converting { .. }, Space | Down) => NextCandidate,
         (P::Converting { .. }, Up | ShiftSpace) => PrevCandidate,
-        (P::Composing | P::Reverted | P::Transliterated(_), Up | Down) => PassThrough,
-        (P::Composing | P::Reverted | P::Converting { .. } | P::Transliterated(_), Control) => CommitThenPassThrough,
-        (P::Composing | P::Reverted | P::Transliterated(_), Space | ShiftSpace) => Convert,
+        (_, Up | Down) => PassThrough,
+
+        (P::Empty, Space | ShiftSpace) => InsertSpace,
+        (P::Literal, Space | ShiftSpace) => CommitThenSpace,
+        // 英語を打っている途中の Space は空白として入れる。候補を出したいときは Shift+Space。
+        (P::Dangling, Space) => CommitThenSpace,
+        (P::Dangling, ShiftSpace) => Convert,
+        (P::Mixed | P::Composing | P::Reverted | P::Transliterated(_), Space | ShiftSpace) => Convert,
+
+        (P::Empty, Letter { upper: true }) => StartLiteral,
+        (P::Composing | P::Reverted | P::Dangling, Letter { upper: true }) => TypeLiteral,
+        (P::Empty | P::Composing | P::Reverted | P::Dangling, Letter { upper: false }) => TypeRomaji,
+        (P::Empty, Punct | Mark | Hyphen) => TypeText,
+        (P::Empty, Digit(_) | Symbol) => InsertDirect,
+        (P::Composing | P::Reverted, Digit(_) | Punct | Mark | Hyphen | Symbol) => TypeText,
+        (P::Literal | P::Mixed, Letter { .. } | Digit(_) | Hyphen | Mark | Symbol) => TypeLiteral,
+        (P::Literal | P::Mixed, Punct) => CommitThenInsert,
+        (P::Dangling, Digit(_) | Punct | Mark | Hyphen | Symbol) => CommitThenInsert,
+
         (P::Converting { window: true, .. }, Digit(n @ 1..=9)) => PickCandidate(n),
         // 変換結果を表示している間の入力は、それを確定して新しい組成を始める。
         (
             P::Converting { .. } | P::Transliterated(_),
             Letter { .. } | Digit(_) | Punct | Mark | Hyphen | Symbol,
         ) => CommitThenRestart,
-        (P::Composing | P::Reverted, Letter { upper: true }) => TypeLiteral,
-        (P::Composing | P::Reverted, Letter { upper: false }) => TypeRomaji,
-        (P::Composing | P::Reverted, Digit(_) | Punct | Mark | Hyphen | Symbol) => TypeText,
-        (P::Composing | P::Reverted | P::Converting { .. } | P::Transliterated(_), Enter) => Commit,
+
         (P::Converting { .. } | P::Transliterated(_), Escape | Backspace) => Revert,
         (P::Composing | P::Reverted | P::Literal | P::Mixed | P::Dangling, Escape) => Clear,
         (P::Composing | P::Reverted | P::Literal | P::Mixed | P::Dangling, Backspace) => DeleteBack,

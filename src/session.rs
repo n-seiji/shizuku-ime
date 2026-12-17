@@ -233,9 +233,10 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
 
     /// 候補ウィンドウでの選択を確定する (candidateSelected:)。
     pub fn commit_selected(&mut self, gates: &Gates, text: &str) -> Vec<Effect> {
-        self.composer.select_candidate_text(text);
         let mut fx = Vec::new();
-        self.commit_and_insert(gates, "", &mut fx);
+        if self.composer.select_candidate_text(text) {
+            self.commit_and_insert(gates, "", &mut fx);
+        }
         fx
     }
 

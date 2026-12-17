@@ -86,17 +86,13 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     pub fn select_candidate(&mut self, index: usize) -> bool {
-        if index >= self.candidates().len() {
+        let Stage::Selecting(s) = &mut self.stage else {
+            return false;
+        };
+        if index >= s.list.len() {
             return false;
         }
-        if let Stage::Selecting(s) = &mut self.stage {
-            s.move_to(index);
-            return true;
-        }
-        let list = self.candidates().to_vec();
-        let mut selection = Selection { list, cursor: 0, window: false, scrolled: false };
-        selection.move_to(index);
-        self.stage = Stage::Selecting(selection);
+        s.move_to(index);
         true
     }
 
