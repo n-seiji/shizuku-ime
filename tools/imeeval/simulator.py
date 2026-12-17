@@ -291,6 +291,8 @@ def parse_verbose(stdout: str, keys: str) -> VerboseRun:
             wysiwyg = True
         elif line[:1].isspace() and raw and _JUDGE_MS.match(line):
             raw[-1] = replace(raw[-1], judge_ran=True)
+        elif line[:1].isspace() and raw and line.strip().startswith("↓ "):
+            continue
         elif line[:1].isspace() and raw and line.strip().startswith("1."):
             raw[-1] = replace(raw[-1], candidate_line=line)
         else:

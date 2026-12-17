@@ -80,6 +80,13 @@ def test_a_verbose_run_is_parsed_step_by_step() -> None:
     assert run.steps[3].committed == "\x1bx"
 
 
+def test_live_prediction_is_not_a_numbered_conversion_candidate() -> None:
+    output = REAL_OUTPUT.replace("judge 3.3 ms", "judge 3.3 ms\n           ↓ から")
+    run = parse_verbose(output, "<live>ka<space><enter>")
+    assert not run.steps[2].listed
+    assert run.steps[3].candidates == ("今日は", "強は", "教派")
+
+
 def test_a_missing_or_extra_line_is_an_error_not_a_shift() -> None:
     lines = REAL_OUTPUT.splitlines()
     without_first = "\n".join(lines[1:]) + "\n"
