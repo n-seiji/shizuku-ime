@@ -1683,3 +1683,11 @@ APIwo3.5<bs>kai<enter>	APIを3。かい
 <live>3-4<bs><enter>	3ー
 <live>12:30<enter>	12:30\n
 <live>3.5baini<enter>	3.5倍に
+
+# ライブ中の別候補と次の語。下キーで採用し、Enter は下線をそのまま確定する。
+<live>node<down>	node
+<live>node<enter>	ので
+<live>node<space><enter>	ので
+<live>git<space>merge<space>git<down>	git merge git merge
+<live>git<space>node<down>	git ので
+<live>npm<space>install<enter>	npm install

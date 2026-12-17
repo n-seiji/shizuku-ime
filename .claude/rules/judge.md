@@ -15,6 +15,7 @@ paths:
 `src/judge.rs`: rinna/japanese-gpt2-xsmall (GPT-2, 6 layers), q8_0. `RustEngine::convert` reorders `Source::Full` by log-likelihood + engine score (live and Space).
 
 - Small batches: NEON sdot (`platform::q8_dot_rows`); large: per-layer dequant + Accelerate sgemm. Shared-prefix KV cache across keys.
+- `judge::continuation` only reads a cached, scored sequence matching the context and marked text. Both softmax paths retain the top token when its probability reaches 60%. Only Japanese tokens of at least two characters qualify. A cold model, busy cache or miss returns no suggestion without running inference.
 - `preload` on a background thread; workers QOS_USER_INTERACTIVE. Keys before load: engine order.
 - App Nap off only while composing (`Environment::set_composing` -> `platform::Activity`).
 - ~43MB long-lived buffers (not KV) `mlock`ed (`platform::lock_memory`) so idle cannot compress them. Failure: logged once, unlocked; trace `judge-locked mb=N ok=1|0`.

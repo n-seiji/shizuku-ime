@@ -37,10 +37,10 @@ pub enum ConversionMode {
 }
 
 /// 1 回の入力処理で許される外向きの動き。入口で必ず渡す (既定値は持たない。本番では Controller が毎回作る)。
-/// 本番では `learning` は `direct` の否定 (outbound::direct_input)。bundle id が取れないときは学習を許可する。
+/// bundle id が取れないときは学習を許可する。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Gates {
-    /// 確定を学習してよい (セキュア入力中・パスワード管理アプリでは false)。
+    /// 確定を学習してよい (セキュア入力中・パスワード管理アプリ・学習無効時は false)。
     pub learning: bool,
     /// 変換せず打鍵をそのまま素通しする (セキュア入力中だけ true。パスワード管理アプリは学習と文脈だけ止める)。
     pub direct: bool,
@@ -77,16 +77,21 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         }
     }
 
-    /// アプリで直前に打った文字列 (空なら文脈なし)と、その最後の文節 (`tail`: 最後の語の右の連接 ID と読み・表記。無ければ文頭から変換する)。キーごとに、処理の前に渡す。
+    /// アプリで直前に打った文字列 (空なら文脈なし)と、その最後の文節 (`tail`: 最後の語の右の連接 ID と読み・表記。無ければ文頭から変換する)。組成の先頭で渡す。
     /// `english_app` はそのアプリが英語を打つアプリか。true なら、審判は行頭 (空の行・インデントだけ) でも英語の語を聞く。
     /// 変換の文脈になり、今の行 (最後の改行より後ろ) の末尾が ASCII なら組成の先頭の記号を半角のまま入れる。
     pub fn set_context(&mut self, context: &str, tail: Option<Tail>, english_app: bool) {
+        self.composer.set_language_context(context, english_app);
         self.composer.engine_mut().set_context(context, tail, english_app);
         self.context.clear();
         self.context.push_str(context);
         self.english_app = english_app;
         self.after_ascii = crate::context::ends_ascii(context);
         self.after_lt = context.ends_with('<');
+    }
+
+    pub fn english_app(&self) -> bool {
+        self.english_app
     }
 
     pub fn phase(&self) -> Phase {
@@ -108,6 +113,31 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
 
     pub fn candidate_texts(&self) -> Vec<String> {
         self.composer.candidates().iter().map(|c| c.text.clone()).collect()
+    }
+
+    pub fn suggestion(&self, app: Option<&str>) -> Option<String> {
+        if !self.composer.is_live() || !matches!(self.phase(), Phase::Composing | Phase::Dangling | Phase::Literal | Phase::Mixed) {
+            return None;
+        }
+        let marked = self.marked_text();
+        app.and_then(|id| crate::context::with(|store| store.continuation(id, &marked, std::time::Instant::now())))
+            .or_else(|| self.composer.alternative(&marked))
+            .or_else(|| {
+                if self.composer.has_romaji() || !crate::context::ends_with_word(&marked) {
+                    return None;
+                }
+                crate::judge::continuation(&self.context, &marked).map(|suffix| marked + &suffix)
+            })
+    }
+
+    pub fn accept_suggestion(&mut self, gates: &Gates, text: String) -> Vec<Effect> {
+        if self.composer.begin_conversion() && self.composer.select_candidate_text(&text) {
+            let mut fx = Vec::new();
+            self.commit_and_insert(gates, "", &mut fx);
+            return fx;
+        }
+        self.composer.discard();
+        vec![Effect::SetMarked(String::new()), Effect::Insert { text, tail: None }, Effect::HideCandidates]
     }
 
     /// 組成の先頭の記号を半角のまま入れるか。`)` は、今の行に閉じていない開き括弧があればそれと同じ幅、なければ直前が ASCII かで決める。
@@ -220,8 +250,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
             // 続きのキーは確定した文字列の右で打たれる。Controller が文脈を渡し直すのは次のキーからなので、ここで進める (文脈を覚えてよいときだけ)。
             if gates.learning {
                 let context = format!("{}{committed}", self.context);
-                let english_app = self.english_app;
-                self.composer.engine_mut().set_context(&context, tail, english_app);
+                self.set_context(&context, tail, self.english_app);
             }
             let restarted = self.handle(gates, key, text);
             fx.extend(restarted.effects);

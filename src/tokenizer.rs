@@ -12,6 +12,7 @@
 
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
@@ -26,7 +27,8 @@ const NO_START: usize = usize::MAX;
 pub struct Tokenizer {
     charsmap: Charsmap,
     /// 語彙 → (id, 対数確率)。
-    vocab: HashMap<Box<str>, (u32, f64)>,
+    vocab: HashMap<Arc<str>, (u32, f64)>,
+    pieces: Vec<Arc<str>>,
     /// 最長の語彙のバイト数 (これより長い部分文字列は引かない)。
     max_piece: usize,
     unk_id: u32,
@@ -56,6 +58,7 @@ impl Tokenizer {
         }
         let entries = model["vocab"].as_array().ok_or("bad tokenizer vocab")?;
         let mut vocab = HashMap::with_capacity(entries.len());
+        let mut pieces = Vec::with_capacity(entries.len());
         let mut min_score = f64::INFINITY;
         let mut max_piece = 0;
         for (id, e) in entries.iter().enumerate() {
@@ -63,11 +66,13 @@ impl Tokenizer {
             let score = e.get(1).and_then(Value::as_f64).ok_or("bad tokenizer vocab")?;
             let id = u32::try_from(id).map_err(|_| "bad tokenizer vocab")?;
             // `tokenizers` は重複した語彙を後勝ちで引く。そうした語彙は扱わない。
-            if piece.is_empty() || vocab.insert(piece.into(), (id, score)).is_some() {
+            let piece = Arc::<str>::from(piece);
+            if piece.is_empty() || vocab.insert(piece.clone(), (id, score)).is_some() {
                 return Err("bad tokenizer vocab");
             }
             min_score = min_score.min(score);
             max_piece = max_piece.max(piece.len());
+            pieces.push(piece);
         }
         let unk_id = model["unk_id"].as_u64().and_then(|u| u32::try_from(u).ok()).ok_or("bad tokenizer unk")?;
         if unk_id as usize >= entries.len() {
@@ -83,7 +88,11 @@ impl Tokenizer {
             let id = t["id"].as_u64().and_then(|u| u32::try_from(u).ok()).ok_or("bad added token")?;
             added.push((content.into(), id));
         }
-        Ok(Self { charsmap, vocab, max_piece, unk_id, unk_score: min_score - UNK_PENALTY, added })
+        Ok(Self { charsmap, vocab, pieces, max_piece, unk_id, unk_score: min_score - UNK_PENALTY, added })
+    }
+
+    pub fn piece(&self, id: u32) -> Option<&str> {
+        self.pieces.get(id as usize).map(AsRef::as_ref)
     }
 
     /// 未知文字に当たる id。

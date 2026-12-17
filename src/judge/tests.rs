@@ -316,3 +316,20 @@ fn 文脈に特殊トークンの文字列があっても採点できる() {
     let (plain, _) = build_sequences(&judge.tok, "机の", &texts).unwrap();
     assert_eq!(seqs, plain, "追加トークンは文脈から落ちる");
 }
+
+#[test]
+fn continuation_uses_only_a_scored_sequence() {
+    let Some(judge) = real_judge() else { return };
+    assert_eq!(judge.continuation("", "いただき"), None);
+    judge.score("", &["いただき"]).unwrap();
+    assert_eq!(judge.continuation("", "いただき").as_deref(), Some("ました"));
+    assert_eq!(judge.continuation("別の文脈", "いただき"), None);
+    judge.model.clear_cache();
+    judge.score("", &["いただき", "ありがとうございます", "ありがとう", "ありがとうござい", "明けまして", "お世話に", "よろしくお願いします"]).unwrap();
+    assert_eq!(judge.continuation("", "いただき").as_deref(), Some("ました"));
+    assert_eq!(judge.continuation("", "ありがとうござい").as_deref(), Some("ます"));
+    judge.score("", &["ありがとうござ"]).unwrap();
+    assert_eq!(judge.continuation("", "ありがとうござ"), None);
+    assert_eq!(judge.continuation("", "ありがとう"), None);
+    assert_eq!(judge.continuation("", "ありがとうございます"), None);
+}

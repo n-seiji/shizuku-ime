@@ -1,5 +1,6 @@
 use super::{Candidate, CandidateEngine, Composer, EngineRank, Phase, Selection, Source, Stage, Typing, SYMBOL_WORD_MAX};
 use crate::deps::Lexicon;
+use crate::kkc::elem::{is_hiragana, is_kanji};
 use crate::translit;
 
 /// 1 回の変換で入れる絵文字の上限
@@ -8,6 +9,27 @@ const EMOJI_LIMIT: usize = 5;
 const EMOJI_AFTER_ENGINE: usize = 3;
 
 impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
+    pub fn alternative(&self, marked: &str) -> Option<String> {
+        if self.has_romaji() || self.pin.is_some() || !self.live_split.is_empty() {
+            return None;
+        }
+        let raw = self.raw();
+        if self.is_english_word_raw(&raw) && raw.bytes().all(|b| b.is_ascii_lowercase()) {
+            if raw != marked {
+                return Some(raw);
+            }
+            if !self.hiragana.is_empty() && self.hiragana.chars().all(super::is_kana_letter) {
+                return Some(self.hiragana.clone());
+            }
+        }
+        let [first, second, ..] = self.candidates() else { return None };
+        let ending = marked.trim_start_matches(is_kanji);
+        (first.text == marked && second.text != marked
+            && !ending.is_empty() && ending.len() < marked.len() && ending.chars().all(is_hiragana)
+            && second.text.starts_with(is_kanji) && second.text.trim_start_matches(is_kanji) == ending)
+            .then(|| second.text.clone())
+    }
+
     /// 最初の変換。保留中のリランキングを反映し、raw 候補を第 1 候補の直後に入れて先頭を選ぶ。
     pub fn begin_conversion(&mut self) -> bool {
         self.unpin();

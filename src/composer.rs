@@ -420,6 +420,7 @@ pub struct Composer<E: CandidateEngine, L: Lexicon> {
     typing: Typing,
     /// Typing::English が、打鍵中の表示で英字として見えていたか。flush が初めて英語と見なした組成は false。
     english_shown: bool,
+    english_context: bool,
     /// 英語分割で英単語にまとめる前の区切りと未確定の打鍵。取り消しで分割前の打鍵中に戻すために持つ。
     split_origin: Option<(Vec<Segment>, String)>,
     /// `fold_acronym` が作った、略語の手前 (固定のあとの残り) の見え方の候補。手前の読みと固定の長さが同じ間は変換し直さずに使い回し、固定中に組み替えを戻すときの候補列も作り直す。
@@ -455,6 +456,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             hiragana: String::new(),
             typing: Typing::Empty,
             english_shown: false,
+            english_context: false,
             split_origin: None,
             acronym_prefix: None,
             hyphen_folds: Vec::new(),
@@ -467,6 +469,16 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             word_verdict: None,
             lexicon,
         }
+    }
+
+    pub fn set_language_context(&mut self, context: &str, english_app: bool) {
+        self.english_context = if context::at_line_start(context) {
+            english_app
+        } else {
+            context.ends_with(' ') && context.split_whitespace().next_back().is_some_and(|word| {
+                word.is_ascii() && word.bytes().any(|b| b.is_ascii_alphabetic())
+            })
+        };
     }
 
     pub fn set_live(&mut self, live: bool) {
@@ -1090,10 +1102,24 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     pub fn is_typing_english(&self) -> bool {
         let raw = self.raw();
         let typed = strip_slash(&raw);
-        let word = || self.is_whole_word_pending();
         self.is_kana_editing()
             && self.is_english_charset(typed)
-            && (self.stray_consonant_is_english(typed) || word() || self.is_verdict(&raw, Verdict::Word) || self.is_verdict(&raw, Verdict::Judged))
+            && (self.stray_consonant_is_english(typed)
+                || self.is_whole_word_pending()
+                || self.is_verdict(&raw, Verdict::Word)
+                || self.is_verdict(&raw, Verdict::Judged)
+                || self.contextual_prefix(typed)
+                || (self.has_romaji() && self.extends_dev_word(typed)))
+    }
+
+    fn contextual_prefix(&self, typed: &str) -> bool {
+        self.english_context && !typed.is_empty() && self.lexicon.is_english_prefix(typed)
+    }
+
+    fn extends_dev_word(&self, typed: &str) -> bool {
+        typed.strip_suffix(|c: char| c.is_ascii_lowercase()).is_some_and(|head| {
+            self.lexicon.is_dev_word(head) && head.bytes().all(|b| b.is_ascii_lowercase())
+        })
     }
 
     /// かなにしきれず ASCII のまま残った子音を、英語の合図として扱うか (`is_typing_english` と `settle` が共有する)。
@@ -2072,7 +2098,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         let text = self.commit_preview();
         let mut english = Vec::new();
         // 審判が英語と決めた分は学習しない (読みが見出しの語を、間違いごと固定しないため)。
-        if phase == Phase::Dangling && !self.is_verdict(&self.raw(), Verdict::Judged) {
+        if phase == Phase::Dangling && !self.is_verdict(&self.raw(), Verdict::Judged) && !self.contextual_prefix(&text) {
             english.push(text.clone());
         }
         english.extend(self.segments.iter().filter(|s| s.is_literal()).map(|s| s.keys().to_string()));

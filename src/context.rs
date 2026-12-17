@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 //! アプリごとの「Shizuku を通して直前に打った文字列」。変換の文脈と記号の幅の判断に使う。
-//! アプリ側の文字は読まない。メモリ上だけに置き、ファイルにもログにも書かない。時刻は呼び出し側から渡すので、純粋に試せる。
+//! カーソル前から取得した文章はここに入れない。メモリ上だけに置き、ファイルにもログにも書かない。時刻は呼び出し側から渡すので、純粋に試せる。
 //! 文字列のほかに、その最後の文節 (`Tail`: 最後の語の右の連接 ID と、読み・表記) も持つ。Shizuku が確定した engine の候補の語で終わっているときだけ Some で、変換の左端になる。
 
 use std::cell::RefCell;
@@ -23,6 +23,7 @@ const MIN_VOTES: u32 = 12;
 struct Entry {
     app: String,
     text: String,
+    starts: Vec<usize>,
     /// `text` が Shizuku の確定した engine の候補で終わるときの、その最後の文節 (最後の語の右の連接 ID と、読み・表記)。素通しの文字や Backspace が来たら None。
     tail: Option<Tail>,
     last: Instant,
@@ -83,22 +84,26 @@ impl ContextStore {
         }
         let mut entry = match self.entries.iter().position(|e| e.app == app) {
             Some(i) => self.entries.remove(i),
-            None => Entry { app: app.to_string(), text: String::new(), tail: None, last: now, votes: 0, len: 0 },
+            None => Entry { app: app.to_string(), text: String::new(), starts: Vec::new(), tail: None, last: now, votes: 0, len: 0 },
         };
         if now.saturating_duration_since(entry.last) >= STALE_AFTER {
             entry.text.clear();
+            entry.starts.clear();
             entry.votes = 0;
             entry.len = 0;
         }
         if let Some(english) = vote_of(text) {
             entry.push_vote(english);
         }
+        entry.starts.push(entry.text.len());
         entry.text.push_str(text);
         entry.tail = tail;
         let extra = entry.text.chars().count().saturating_sub(MAX_CHARS);
         if extra > 0 {
             let cut = entry.text.char_indices().nth(extra).map_or(entry.text.len(), |(i, _)| i);
             entry.text.drain(..cut);
+            entry.starts.retain(|&start| start >= cut);
+            entry.starts.iter_mut().for_each(|start| *start -= cut);
         }
         entry.last = now;
         if self.entries.len() == MAX_APPS {
@@ -117,6 +122,32 @@ impl ContextStore {
         self.fresh(app, now).map_or("", |e| e.text.as_str())
     }
 
+    pub fn continuation(&self, app: &str, marked: &str, now: Instant) -> Option<String> {
+        let entry = self.fresh(app, now)?;
+        let english = marked.is_ascii();
+        if english && marked.len() < 3 || !english && marked.chars().count() < 2 {
+            return None;
+        }
+        for (i, pair) in entry.starts.windows(2).enumerate().rev() {
+            let head = &entry.text[pair[0]..pair[1]];
+            if head.trim_end_matches(' ') != marked {
+                continue;
+            }
+            let end = entry.starts.get(i + 2).copied().unwrap_or(entry.text.len());
+            let next = entry.text[pair[1]..end].trim_end_matches(' ');
+            if next.is_empty() || next.chars().count() > crate::kkc::tail::CARRY_MAX_READING {
+                continue;
+            }
+            if english && head.ends_with(' ') && crate::loanword::is_english_word(next) {
+                return Some(format!("{marked} {next}"));
+            }
+            if !english && head == marked && next.chars().all(is_japanese) {
+                return Some(format!("{marked}{next}"));
+            }
+        }
+        None
+    }
+
     /// `app` の文脈の最後の文節 (`Tail`)。`get` と同じく、12 時間 (起動中) 以上入力が無ければ None。
     pub fn tail(&self, app: &str, now: Instant) -> Option<Tail> {
         self.fresh(app, now).and_then(|e| e.tail.clone())
@@ -131,6 +162,7 @@ impl ContextStore {
     pub fn pop(&mut self, app: &str) {
         if let Some(e) = self.entries.iter_mut().find(|e| e.app == app) {
             e.text.pop();
+            e.starts.retain(|&start| start < e.text.len());
             e.tail = None;
         }
     }
