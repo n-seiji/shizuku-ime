@@ -39,10 +39,10 @@
 
 macOS 26 以降、Apple Silicon のみ。
 
-1. [Shizuku.pkg](https://github.com/n-seiji/shizuku-ime/releases/latest/download/Shizuku.pkg) を開く。
+1. [最新版の配布ページ](https://github.com/n-seiji/shizuku-ime/releases/latest) から `Shizuku-<版>.pkg` をダウンロードして開く。
 2. システム設定 > キーボード > 入力ソース で Shizuku を追加する。一覧に出ないときはログインし直す。
 
-**更新:** 入力メニューの「最新版をダウンロード…」でブラウザが最新の `.pkg` を取得するので、それを開く (Shizuku 自身は通信しない)。メニューの `Shizuku <版>` で今の版が分かる。先に古いアプリを削除すると、入力ソースから外れて追加し直しになる。0.6.0 までの `.pkg` で更新して打てなくなったときも、追加し直す。
+**更新:** 入力メニューの「最新版をダウンロード…」で配布ページを開き、`Shizuku-<版>.pkg` をダウンロードして開く (Shizuku 自身は通信しない)。メニューの `Shizuku <版>` で今の版が分かる。先に古いアプリを削除すると、入力ソースから外れて追加し直しになる。0.6.0 までの `.pkg` で更新して打てなくなったときも、追加し直す。
 
 **アンインストール:**
 

@@ -1,8 +1,8 @@
 //! 入力メニューの項目 (タイトルと、クリックで何が起きるか)。Cocoa を使わないので単体でテストできる。
 use crate::session::ConversionMode;
 
-/// 最新版の .pkg。IME は開くよう macOS に頼むだけで、取得はブラウザが行う (IME 自身は通信しない)。
-pub const DOWNLOAD_URL: &str = "https://github.com/n-seiji/shizuku-ime/releases/latest/download/Shizuku.pkg";
+/// 最新版の配布ページ。IME は開くよう macOS に頼むだけで、取得はブラウザが行う (IME 自身は通信しない)。
+pub const DOWNLOAD_URL: &str = "https://github.com/n-seiji/shizuku-ime/releases/latest";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MenuAction {

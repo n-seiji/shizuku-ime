@@ -1032,7 +1032,7 @@ fn 最新版のダウンロードは組成中でも組成に触れずにurlを�
     rec_type(&c, &client, "ka");
     let marked = client.marked.borrow().clone();
     c.on_open_download();
-    assert_eq!(*env.opened.borrow(), vec![crate::menu::DOWNLOAD_URL.to_string()]);
+    assert_eq!(*env.opened.borrow(), ["https://github.com/n-seiji/shizuku-ime/releases/latest"]);
     assert_eq!(*client.marked.borrow(), marked);
     assert!(client.inserted.borrow().is_empty());
 }
