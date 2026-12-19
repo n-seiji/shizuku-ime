@@ -41,8 +41,8 @@ impl TextClient for Client {
         });
     }
 
-    fn preceding_text(&self) -> Option<String> {
-        crate::platform::preceding_text(&self.0)
+    fn preceding_text(&self, deadline: std::time::Instant) -> Option<String> {
+        crate::platform::preceding_text(&self.0, deadline)
     }
 
     fn bundle_id(&self) -> Option<String> {
@@ -69,6 +69,7 @@ mod tests {
     use super::*;
 
     use std::cell::RefCell;
+    use std::time::{Duration, Instant};
 
     use objc2::rc::{Allocated, Id};
     use objc2::{declare_class, msg_send_id, mutability, ClassType, DeclaredClass};
@@ -82,12 +83,14 @@ mod tests {
     enum Call {
         Insert(String, (usize, usize)),
         SetMarked(String, (usize, usize), (usize, usize)),
+        Substring,
     }
 
     struct FakeState {
         calls: RefCell<Vec<Call>>,
         bundle: Option<&'static str>,
         selection: NSRange,
+        selection_delay: Duration,
         document: String,
     }
 
@@ -97,6 +100,7 @@ mod tests {
                 calls: RefCell::new(Vec::new()),
                 bundle: None,
                 selection: NSRange::new(NOT_FOUND, 0),
+                selection_delay: Duration::ZERO,
                 document: String::new(),
             }
         }
@@ -134,11 +138,15 @@ mod tests {
 
             #[method(selectedRange)]
             fn selected_range(&self) -> NSRange {
+                if !self.ivars().selection_delay.is_zero() {
+                    std::thread::sleep(self.ivars().selection_delay);
+                }
                 self.ivars().selection
             }
 
             #[method_id(attributedSubstringFromRange:)]
             fn substring(&self, range: NSRange) -> Option<Id<AnyObject>> {
+                self.ivars().calls.borrow_mut().push(Call::Substring);
                 let units: Vec<_> = self.ivars().document.encode_utf16().collect();
                 units.get(range.location..range.location.saturating_add(range.length))
                     .map(|part| crate::platform::test_attributed_string(&String::from_utf16_lossy(part)))
@@ -168,12 +176,24 @@ mod tests {
             selection: NSRange::new(101, 0),
             ..FakeState::new()
         });
-        assert_eq!(client.preceding_text().as_deref(), Some(expected.as_str()));
+        assert_eq!(client.preceding_text(Instant::now() + Duration::from_secs(1)).as_deref(), Some(expected.as_str()));
+    }
+
+    #[test]
+    fn slow_selection_skips_the_substring_request() {
+        let (host, client) = make_fake(FakeState {
+            document: "前".into(),
+            selection: NSRange::new(1, 0),
+            selection_delay: Duration::from_millis(20),
+            ..FakeState::new()
+        });
+        assert_eq!(client.preceding_text(Instant::now() + Duration::from_millis(8)), None);
+        assert!(host.ivars().calls.borrow().is_empty());
     }
 
     #[test]
     fn preceding_text_distinguishes_start_from_missing_or_selected_text() {
-        assert_eq!(raising().preceding_text(), None);
+        assert_eq!(raising().preceding_text(Instant::now() + Duration::from_secs(1)), None);
         for (selection, expected) in [
             (NSRange::new(0, 0), Some("")),
             (NSRange::new(1, 1), None),
@@ -181,7 +201,7 @@ mod tests {
             (NSRange::new(4, 0), None),
         ] {
             let (_, client) = make_fake(FakeState { selection, document: "前後".into(), ..FakeState::new() });
-            assert_eq!(client.preceding_text().as_deref(), expected);
+            assert_eq!(client.preceding_text(Instant::now() + Duration::from_secs(1)).as_deref(), expected);
         }
     }
 

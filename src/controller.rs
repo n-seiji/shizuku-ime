@@ -7,6 +7,7 @@
 //! 本物のパネルは show / move_highlight の中から candidates: などを同期で呼び戻し、session を再借用する。
 
 use std::cell::{Cell, OnceCell, RefCell};
+use std::time::{Duration, Instant};
 
 use crate::composer::{Composer, Phase};
 use crate::deps::{EnglishMemory, Lexicon, ProdLexicon, ProdMemory};
@@ -17,12 +18,16 @@ use crate::kkc::RustEngine;
 use crate::outbound;
 use crate::session::{ConversionMode, Effect, Gates, Outcome, Session};
 
+// 120 Hz の 1 フレームを目安に、遅いホストにはカーソル移動が続いても毎回問い合わせない。
+const CONTEXT_BUDGET: Duration = Duration::from_millis(8);
+const CONTEXT_RETRY: Duration = Duration::from_secs(1);
+
 /// ホストアプリのテキスト入力。
 pub trait TextClient {
     fn insert(&self, text: &str);
     fn set_marked(&self, text: &str);
     fn bundle_id(&self) -> Option<String>;
-    fn preceding_text(&self) -> Option<String> { None }
+    fn preceding_text(&self, _deadline: Instant) -> Option<String> { None }
 }
 
 /// 候補パネル。行番号は問い合わせず、Controller が追跡する。
@@ -83,6 +88,8 @@ pub struct Controller<C, P, E, L: Lexicon = ProdLexicon, M: EnglishMemory = Prod
     /// 候補パネルがハイライトしている行。パネルの行番号 API は使えないので、こちらで追跡する。
     panel_line: Cell<usize>,
     suggestion: RefCell<Option<String>>,
+    needs_context: Cell<bool>,
+    retry_context_after: Cell<Option<Instant>>,
     /// クライアントの bundle id。コントローラは 1 つのクライアントに付くので、最初に取れたものを使い回す。
     /// 取れなかったときは入れず、次の機会に取り直す。
     bundle_id: OnceCell<String>,
@@ -99,6 +106,8 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
             syncing: Cell::new(false),
             panel_line: Cell::new(0),
             suggestion: RefCell::new(None),
+            needs_context: Cell::new(true),
+            retry_context_after: Cell::new(None),
             bundle_id: OnceCell::new(),
         }
     }
@@ -138,6 +147,9 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
     /// キー 1 打。処理したら true (false ならホストアプリへ素通しする)。
     fn on_key(&self, route: Route, client: C) -> bool {
         let handled = self.on_key_inner(route, client);
+        if !handled {
+            self.needs_context.set(true);
+        }
         self.sync_activity();
         handled
     }
@@ -233,10 +245,12 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
 
     /// クリックなど、ホストがカーソルを動かす操作の前触れ。組成中なら確定する (処理済みとは返さず、ホストにクリックを渡す)。
     pub fn on_mouse_down(&self, client: C) {
+        self.needs_context.set(true);
         self.commit_if_composing(&client);
     }
 
     pub fn on_commit_composition(&self, client: Option<C>) {
+        self.needs_context.set(true);
         let gates = self.gates(client.as_ref());
         let effects = self.session.borrow_mut().commit_composition(&gates);
         self.run(effects, client.as_ref());
@@ -326,19 +340,39 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         }
     }
 
+    fn read_context(&self, client: &C) -> Option<String> {
+        self.needs_context.set(false);
+        let start = Instant::now();
+        if self.retry_context_after.get().is_some_and(|retry| start < retry) {
+            return None;
+        }
+        let deadline = start + CONTEXT_BUDGET;
+        let before = client.preceding_text(deadline);
+        let end = Instant::now();
+        if end >= deadline {
+            self.retry_context_after.set(Some(end + CONTEXT_RETRY));
+            self.env.trace("contextTimeout", &format!("ms={:.1}", (end - start).as_secs_f64() * 1e3));
+            return None;
+        }
+        before
+    }
+
     fn start_context(&self, client: &C, key: Key, gates: &Gates) {
         if !gates.learning {
+            self.needs_context.set(true);
             self.session.borrow_mut().set_context("", None, false);
             return;
         }
         let (mut context, mut tail, english_app) = self.context_state(Some(client));
-        if self.bundle_id.get().is_some() && matches!(key, Key::Letter { .. } | Key::Punct | Key::Mark | Key::Hyphen) {
-            if let Some(before) = client.preceding_text() {
-                if tail.is_none() || before.is_empty() || !before.ends_with(&context) {
-                    tail = crate::kkc::particle_tail(&before);
-                }
-                context = before;
+        if self.needs_context.get() && self.bundle_id.get().is_some()
+            && matches!(key, Key::Letter { .. } | Key::Punct | Key::Mark | Key::Hyphen)
+            && let Some(before) = self.read_context(client)
+        {
+            let suffix = tail.as_ref().and_then(Tail::surface).unwrap_or(&context);
+            if tail.is_none() || suffix.is_empty() || !before.ends_with(suffix) {
+                tail = crate::kkc::particle_tail(&before);
             }
+            context = before;
         }
         self.session.borrow_mut().set_context(&context, tail, english_app);
     }
@@ -448,6 +482,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment> Controller<C, P, 
             }
             Err(_) => self.env.log("reset_after_panic: session is borrowed, not recreated"),
         }
+        self.needs_context.set(true);
         self.suggestion.take();
         self.panel.hide();
         self.syncing.set(false);
