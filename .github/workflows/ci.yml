@@ -63,6 +63,9 @@ jobs:
           expanded="$RUNNER_TEMP/pkg-expanded"
           rm -rf "$expanded"
           pkgutil --expand "$pkg" "$expanded"
+          version=$(plutil -extract CFBundleShortVersionString raw dist/Shizuku.app/Contents/Info.plist)
+          test "$pkg" = "dist/Shizuku-$version.pkg"
+          grep -Fq "<title>Shizuku $version</title>" "$expanded/Distribution"
           grep -q 'enable_currentUserHome="true"' "$expanded/Distribution"
           grep -q 'enable_localSystem="false"' "$expanded/Distribution"
           grep -q 'relocatable="false"' "$expanded/Shizuku.pkg/PackageInfo"

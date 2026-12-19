@@ -47,7 +47,7 @@ Not done: commit on the next key when `markedRange` = NSNotFound mid-composition
 `src/menu.rs` lists the items (no Cocoa, unit-tested); `imk.rs` maps each action to a selector and `platform::build_menu` builds the `NSMenu`. In order:
 - the live-conversion toggle (`toggleConversionMode:`);
 - `Shizuku <version>` (`CARGO_PKG_VERSION`), no action, so macOS shows it disabled;
-- `最新版をダウンロード…` (`openDownload:`): `platform::open_url` asks macOS (`NSWorkspace openURL:`) to open `menu::DOWNLOAD_URL`, the latest release's `Shizuku.pkg`, in the default browser. The browser downloads it; the IME never does (no `NSURLSession`, no network crate; `scripts/check-no-network.sh` guards this). It does not touch a composition in progress. Trace line `openDownload id=N ok=0|1`.
+- `最新版をダウンロード…` (`openDownload:`): `platform::open_url` asks macOS (`NSWorkspace openURL:`) to open `menu::DOWNLOAD_URL`, the latest release page with the versioned package link, in the default browser. The browser downloads it; the IME never does (no `NSURLSession`, no network crate; `scripts/check-no-network.sh` guards this). It does not touch a composition in progress. Trace line `openDownload id=N ok=0|1`.
 
 ## Process-wide settings
 

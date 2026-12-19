@@ -85,7 +85,7 @@ TXT
 cat > "$tmp/Distribution" <<XML
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>Shizuku</title>
+    <title>Shizuku $version</title>
     <options customize="never" require-scripts="true" hostArchitectures="arm64"/>
     <domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="false"/>
     <allowed-os-versions>

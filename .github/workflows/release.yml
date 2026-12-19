@@ -240,6 +240,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          pkg="Shizuku-${TAG#v}.pkg"
+          notes="[ダウンロード $pkg]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$TAG/$pkg)"
           files=(dist/*.pkg dist/*.pkg.sha256 dist/*.app.zip dist/*.app.zip.sha256)
           # Retried: a transient API error (HTTP 500) here should not cost a full rebuild and notarization.
           # If an earlier attempt left a draft, finish its uploads; never touch a published release.
@@ -247,7 +249,7 @@ jobs:
             draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
             case "$draft" in
               # The tag does not exist yet; GitHub creates it at --target when the draft is published.
-              missing) gh release create "$TAG" "${files[@]}" --draft --target "$GITHUB_SHA" --generate-notes && exit 0 ;;
+              missing) gh release create "$TAG" "${files[@]}" --draft --target "$GITHUB_SHA" --generate-notes --notes "$notes" && exit 0 ;;
               true) gh release upload "$TAG" "${files[@]}" --clobber && exit 0 ;;
               *) echo "release $TAG is already published" >&2; exit 1 ;;
             esac
