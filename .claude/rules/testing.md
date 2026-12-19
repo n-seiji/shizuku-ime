@@ -14,7 +14,7 @@ paths:
 
 - `mise run simulate -- 'kyouha<space><enter>'`: real key path, no Cocoa. `SHIZUKU_SIM_LEARNING=1`: English memory on.
 - Tokens (1-based): `<pick:N>` (click), `<highlight:N>`, `<live>` / `<space-mode>`, `<commit-all>` (commitComposition), `<click>` (mouseDown), `<sleep:N>` (wait N ms, N >= 0). Header of `src/simulate.rs`.
-- `SHIZUKU_SIM_PRELOAD=1`: start the launch warm-up (`src/warmup.rs`) and the judge load in the background like `main.rs` (default off, so the oracles stay deterministic). Only with it, and with `SHIZUKU_SIM_TIMING=1`, `--simulate` prints each key's ms and a `warmup: tables N ms` / `warmup: tables running` line (the output without it is unchanged; `tools/dogfood/simulator.py` parses it strictly).
+- `SHIZUKU_SIM_PRELOAD=1`: start the launch warm-up (`src/warmup.rs`) and the judge load in the background like `main.rs` (default off, so the oracles stay deterministic). Only with it, and with `SHIZUKU_SIM_TIMING=1`, `--simulate` prints each key's ms and a `warmup: tables N ms` / `warmup: tables running` line (the output without it is unchanged; `tools/imeeval/simulator.py` parses it strictly).
 - `SHIZUKU_SIM_TIMING=1` (`--simulate*`): time percentiles, RSS. Judge off by default (deterministic oracles); `SHIZUKU_JUDGE_DIR` loads it. Trace adds `keyTime`, `judge` (ms only).
 
 ## WYSIWYG oracle
@@ -51,13 +51,7 @@ Rule: the underline is what Enter commits.
 
 ## Typist
 
-`mise run typist`: an automatic typist (`tools/typist/`, no LLM) types each sentence in live conversion and corrects it the way a person would. Score = total extra keys / total minimal keys.
-
-- Details (moves, scoring, corpus tools, comparing runs): `tools/typist/README.md`.
-- `mise run typist-everyday`: the same typist on `tools/typist/everyday.tsv`, 283 hand-written sentences in 11 kinds (chat, polite mail, developer text with English words, numbers, katakana words, proper nouns, questions, long, fragments, daily, work).
-- Results go to `$SHIZUKU_TYPIST_DIR` (`~/.local/share/shizuku-typist/`), never the repo. Converted text only with `--text`; the typed keys (which spell the reading) are always recorded. Corpus text is never committed.
-- `tools/imeeval/` is the code shared with dogfood (kana, simulator launcher, run store, numeral notation), imported with `tools/` on the path.
-- `SHIZUKU_BIN` points every `imeeval` user at another binary. The launcher drops every other `SHIZUKU_*` variable, so a knob such as `SHIZUKU_TYPO=off` needs a wrapper script that execs the binary.
+`mise run typist` and `typist-everyday`: see `tools/typist/README.md` (moves, scoring, corpus tools, results location, `SHIZUKU_BIN`). `tools/imeeval/` is the code shared with dogfood.
 
 ## Other
 

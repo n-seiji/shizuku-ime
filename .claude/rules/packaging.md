@@ -12,7 +12,6 @@ paths:
 
 ## Build
 
-- `mise run app`: `output/Shizuku.app` + `Info.plist`, `resources/` (`resources/judge/` if any), `dictionary/`, `LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES`.
 - `mise run judge-model` (before `app`): pinned MIT rinna model -> `resources/judge/model_q8_0.gguf`, `tokenizer.json` (`tools/gen_judge_model.py`; `HF_HUB_OFFLINE=1` uses only the local HF cache). 41MB, gitignored. Absent: engine order, `judge: not configured` once.
 - `mise run install` / `uninstall`: `~/Library/Input Methods`; add in Input Sources to test.
 
@@ -38,7 +37,3 @@ Nothing under 7 days old.
 - Order: `SHIZUKU_DICTIONARY` (an invalid value is an error, no silent fallback) -> `<exe>/../Resources/dictionary` (app bundle) -> the repo's `dictionary/`, in debug builds and tests only.
 - Release binaries never fall back to the repo, so a missing bundle copy shows up in dev installs. The mise tasks set `SHIZUKU_DICTIONARY`.
 - When it cannot be opened: logged once (NSLog), reopening retried at most every 5 minutes, conversion degrades to hiragana / katakana / raw candidates.
-
-## Crates
-
-`objc2`, `objc2-foundation`, `regex`, `unicode-segmentation`, `unicode-normalization`, `serde_json`, `rayon` (the judge). The GGUF reader (`src/gguf.rs`) and the tokenizer (`src/tokenizer.rs`) are in-tree, and the matmuls call Accelerate directly from `platform.rs`.
