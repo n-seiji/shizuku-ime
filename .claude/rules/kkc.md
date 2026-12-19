@@ -19,7 +19,7 @@ paths:
 `lattice::ExtraWords` adds plain lattice nodes (`src=full`, judged).
 
 - `resources/dev_kana_words.txt` (env `SHIZUKU_DEV_KANA_WORDS`): katakana terms, ruby = word, value `EXTRA_WORD_VALUE`, skipped where the dictionary has the word. `リファクタ` otherwise gives 李ふぁ区た.
-- `resources/extra_words.tsv` (`reading<TAB>word`, hiragana; env `SHIZUKU_EXTRA_WORDS`): `げっしょ<TAB>月初`. 月末's ids (`READING_WORD_MID`, `READING_WORD_VALUE`; 月末 -12.42, 年初 -12.28), above all 〜ショ words (期初 -14.76): first without a judge; a judge can overrule. A reading maps to a list.
+- `resources/extra_words.tsv` (`reading<TAB>word`, hiragana; env `SHIZUKU_EXTRA_WORDS`): `げっしょ<TAB>月初`. 月末's ids (lcid = rcid `READING_WORD_CID`, mid `READING_WORD_MID`) and score band (`READING_WORD_VALUE`; 月末 -12.42, 年初 -12.28), above all 〜ショ words (期初 -14.76): first without a judge; a judge can overrule. A reading maps to a list.
 - Add only if the dictionary lacks it (`prefix_entries`) and it is a common business word.
 - Typo correction never reaches them (`push_corrected` walks the dictionary trie). No file: no extras, silently.
 
