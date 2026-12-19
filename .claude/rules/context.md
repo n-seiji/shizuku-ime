@@ -16,11 +16,11 @@ paths:
 
 `src/context.rs`: per-app (bundle id) text typed through Shizuku.
 
-- Process memory only: 10 apps, last 100 chars. Dropped after 12h of uptime without input (sleep not counted).
+- Process memory only (`MAX_APPS`, `MAX_CHARS`). Dropped after `STALE_AFTER` of uptime without input (sleep not counted).
 - Read text before the caret on first input and after a click, host commit or key passed to the app. Continuous typing uses app history, including after Enter or Space commits. Fall back to that history if the read is unavailable or late. An empty response after a move means the start of a field. Host text never enters the history. An unknown app, secure input, password manager or disabled learning skips the read and history.
-- The store keeps byte offsets for each insertion in those 100 characters. Live input can suggest the next Japanese segment or a dictionary English word after a space when the same head recurs. Truncation, deletion and expiry update the offsets with the text.
+- The store keeps byte offsets for each insertion in those `MAX_CHARS` characters. Live input can suggest the next Japanese segment or a dictionary English word after a space when the same head recurs. Truncation, deletion and expiry update the offsets with the text.
 - Enter is kept as `\n` so Backspace stays in step. Only a pass-through Backspace pops a char; Enter, cursor keys, shortcuts, commitComposition keep it.
-- `Controller` passes the initial context to `Session::set_context`; the judge scores after the whole text (last 32 tokens, `\n` as space).
+- `Controller` passes the initial context to `Session::set_context`; the judge scores after the whole text (last `CONTEXT_TOKENS` tokens, `\n` as space).
 
 ## Half-width at composition start
 
@@ -31,9 +31,9 @@ paths:
 ## English-app votes
 
 - `ContextStore::record`: one vote per insert (any kana / kanji / katakana: Japanese, else any ASCII letter: English; digits, symbols, spaces and newlines: no vote). Counts only, never text.
-- `is_english_app`: ≥12 votes (window 32), ≥75% English; passed via `Session::set_context(context, tail, english_app)`.
-- Then `RustEngine::prefers_text` (MARGIN 4.0: English beats a kana headword) also runs on a blank line, never mid-Japanese-line.
-- `rejects_english` (2.0) never vetoes a `resources/dev_words.txt` word (`Composer::judge_word`: `api`); such words must not be everyday romaji (`node` = ので). Learned and loanword words keep the veto.
+- `is_english_app`: ≥`MIN_VOTES` votes (window `WINDOW`), ≥75% English; passed via `Session::set_context(context, tail, english_app)`.
+- Then `RustEngine::prefers_text` (`MARGIN`: English beats a kana headword) also runs on a blank line, never mid-Japanese-line.
+- `rejects_english` (`VETO_MARGIN`) never vetoes a `resources/dev_words.txt` word (`Composer::judge_word`: `api`); such words must not be everyday romaji (`node` = ので). Learned and loanword words keep the veto.
 - `-` after such a whole word is ー (`api-ru` -> アピール) only if a headword starts with reading + ー (`CandidateEngine::has_reading_prefix`); else commit + `-`. Mid-Japanese (`kyouhaapi`) not covered.
 
 ## Left clause (`tail`)
@@ -41,7 +41,7 @@ paths:
 `tail: Option<Tail>` (`src/kkc/tail.rs`): the last word's rcid and, when it can be carried, the last clause of the commit (surface + katakana reading), if the text ends with a committed engine candidate. `Session::set_context` -> `CandidateEngine::set_context`; use: `src/kkc/` (kkc.md, Left context). Process memory only, per app, never on disk; `Debug` shows lengths, never the text; never logged or traced.
 
 - `CandidateEngine::committed_tail` in `Composer::commit`, before `Session::commit` calls `engine.cancel()`; via `Committed.tail`, `Effect::Insert { tail }`.
-- `Some` only for a pick or live Enter ending with the candidate's words and a kana, kanji or katakana (`context::ends_with_word`). The clause is dropped (rcid only) for a typo-corrected word, a non-kana reading or more than 12 kana.
+- `Some` only for a pick or live Enter ending with the candidate's words and a kana, kanji or katakana (`context::ends_with_word`). The clause is dropped (rcid only) for a typo-corrected word, a non-kana reading or a clause over `CARRY_MAX_READING`.
 - `None`: mark / symbol / digit / letter end, emoji, loanword, raw, kana fallback, English, translit, English segment without a converted Japanese ending, suffix (`commit_and_insert`), pass-through.
 - `ContextStore::record(app, text, tail, now)` replaces it each write; `pop`, stale clear, eviction drop it. `tail()` returns a clone (two short strings) per key.
 - `get` / `tail` / `is_english_app` share one freshness filter; `Controller::context_state` gates all via `context_app`.
