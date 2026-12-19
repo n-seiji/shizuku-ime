@@ -40,7 +40,7 @@ Not done: commit on the next key when `markedRange` = NSNotFound mid-composition
 
 ## Unsafe
 
-`src/platform.rs`: `objc2` glue (NSLog, `catch_unwind` dispatch, panel, defaults, secure input), `cblas_sgemm` (`sgemm_abt`), `q8_dot_rows`, QoS / App Nap. Keep new `unsafe` here. `src/imk_client.rs` and the Objective-C class declaration in `src/imk.rs` are the only other places with it. Rest (`src/judge.rs` too): `#![forbid(unsafe_code)]` or none.
+New `unsafe` goes in `src/platform.rs`; `src/imk.rs` has it only for the Objective-C class declaration (`src/imk_client.rs` is the other place). Enforced by `deny(unsafe_code)` in `src/main.rs`.
 
 ## Input menu
 
