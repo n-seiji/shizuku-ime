@@ -1684,10 +1684,21 @@ APIwo3.5<bs>kai<enter>	APIを3。かい
 <live>12:30<enter>	12:30\n
 <live>3.5baini<enter>	3.5倍に
 
-# ライブ中の別候補と次の語。下キーで採用し、Enter は下線をそのまま確定する。
-<live>node<down>	node
+# ライブ中の別候補と次の語。下キーで表示してもう一度下キーで採用し、Enter は下線をそのまま確定する。
+<live>node<down><down>	node
 <live>node<enter>	ので
 <live>node<space><enter>	ので
-<live>git<space>merge<space>git<down>	git merge git merge
-<live>git<space>node<down>	git ので
+<live>git<space>merge<space>git<down><down>	git merge git merge
+<live>git<space>node<down><down>	git ので
 <live>npm<space>install<enter>	npm install
+<live>kekkouu<enter>	結構う
+<live>kekkouuzai<enter>	結構うざい
+<live>I<space>whan<enter>	I whan
+<live>I<space>whant<enter>	I whant
+<live>join<space>this<enter>	join this
+
+# 英単語に続く日本語の最後の文節を、Enter の後も変換に使う。
+<live>yahoonimohyoujisareruyouni<enter>shitai<enter>	yahooにも表示されるようにしたい
+<live>googlenimo<enter>	googleにも
+<live>gitnimohyoujisareruyouni<enter>sitai<enter>	gitにも表示されるようにしたい
+<live>Yahoonimohyoujisareruyouni<enter>shitai<enter>	Yahooにも表示されるようにしたい

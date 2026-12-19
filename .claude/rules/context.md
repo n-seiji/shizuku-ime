@@ -42,7 +42,7 @@ paths:
 
 - `CandidateEngine::committed_tail` in `Composer::commit`, before `Session::commit` calls `engine.cancel()`; via `Committed.tail`, `Effect::Insert { tail }`.
 - `Some` only for a pick or live Enter ending with the candidate's words and a kana, kanji or katakana (`context::ends_with_word`). The clause is dropped (rcid only) for a typo-corrected word, a non-kana reading or more than 12 kana.
-- `None`: mark / symbol / digit / letter end, emoji, loanword, raw, kana fallback, English, translit, English segment, suffix (`commit_and_insert`), pass-through.
+- `None`: mark / symbol / digit / letter end, emoji, loanword, raw, kana fallback, English, translit, English segment without a converted Japanese ending, suffix (`commit_and_insert`), pass-through.
 - `ContextStore::record(app, text, tail, now)` replaces it each write; `pop`, stale clear, eviction drop it. `tail()` returns a clone (two short strings) per key.
 - `get` / `tail` / `is_english_app` share one freshness filter; `Controller::context_state` gates all via `context_app`.
 - The engine uses the clause only while the context still ends with its surface (`RustEngine::carried_prefix`).

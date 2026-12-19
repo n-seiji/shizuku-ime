@@ -395,6 +395,8 @@ lua
 zig
 apache
 github
+google
+yahoo
 datadog
 jira
 notion

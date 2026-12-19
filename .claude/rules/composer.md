@@ -19,7 +19,7 @@ During conversion, panel clicks and highlights apply only to candidates in the c
 
 ## Live suggestions
 
-During editing the panel can show one suggestion. Prefer a recent continuation from this app, then an alternative spelling (English or kana, or another kanji with the same okurigana), then a confident continuation from the local model. Down or a matching click commits the suggestion. Enter commits the underline. Space keeps its usual conversion or spacing behavior. The next edit, cancellation or mode change clears the old suggestion.
+During live editing, show one suggestion only when Down is pressed. Prefer a recent continuation from this app, then an alternative spelling (English or kana, or another kanji with the same okurigana), then a confident continuation from the local model. Down or a matching click commits the suggestion. Enter commits the underline. Space keeps its usual conversion or spacing behavior. The next edit, cancellation or mode change clears the old suggestion.
 
 ## English prefixes
 

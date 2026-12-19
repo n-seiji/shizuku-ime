@@ -352,6 +352,12 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
                 self.run(effects, Some(client));
                 return true;
             }
+            let suggestion = self.session.borrow().suggestion(self.bundle_id.get().map(String::as_str));
+            if suggestion.is_some() {
+                self.suggestion.replace(suggestion);
+                self.show_candidates(0);
+                return true;
+            }
         }
         if !self.is_composing() || !gates.learning {
             self.start_context(client, key, &gates);
@@ -362,13 +368,6 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
         };
         let Outcome { handled, action, phase, effects } = outcome;
         self.run(effects, Some(client));
-        if handled && gates.learning && matches!(key, Key::Letter { .. } | Key::Backspace) {
-            let suggestion = self.session.borrow().suggestion(self.bundle_id.get().map(String::as_str));
-            if suggestion.is_some() {
-                self.suggestion.replace(suggestion);
-                self.show_candidates(0);
-            }
-        }
         match action {
             None => self.env.trace(
                 "handleEvent",

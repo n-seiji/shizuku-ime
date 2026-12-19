@@ -27,6 +27,18 @@ def test_the_text_of_each_enter_is_added_to_its_sentence() -> None:
     assert run.sentence_texts(run_, chunks, 2) == ["いう、え。", "お。"]
 
 
+def test_enter_after_already_committed_punctuation_does_not_score_a_newline() -> None:
+    steps = (step(".", "Hi."), step("<enter>", "Hi.\n"))
+    result = VerboseRun(steps, "Hi.\n", "", False, False)
+    assert run.sentence_texts(result, (Chunk(0, 0, 1),), 1) == ["Hi."]
+
+
+def test_newline_inserted_with_the_composition_is_still_scored() -> None:
+    steps = (Step("i", "Hi", "", False, ()), step("<enter>", "Hi\n"))
+    result = VerboseRun(steps, "Hi\n", "", False, False)
+    assert run.sentence_texts(result, (Chunk(0, 0, 1),), 1) == ["Hi\n"]
+
+
 def test_text_that_changes_other_than_by_appending_is_refused() -> None:
     run_ = VerboseRun(
         (step("<enter>", "あ"), step("<enter>", "い")), "い", "", False, False
