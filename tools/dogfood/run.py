@@ -103,6 +103,14 @@ def sentence_texts(run: VerboseRun, chunks: tuple[Chunk, ...], count: int) -> li
         previous = step.committed
     if run.final != previous:
         raise SimulatorError("text was committed after the last Enter")
+    # English punctuation can commit before the last Enter, which then inserts a newline.
+    if (
+        len(run.steps) >= 2
+        and run.steps[-1].token == "<enter>"
+        and not run.steps[-2].marked
+        and run.final == run.steps[-2].committed + "\n"
+    ):
+        texts[-1] = texts[-1].removesuffix("\n")
     return texts
 
 

@@ -1073,6 +1073,8 @@ fn ライブの次の語は同じアプリだけに提案しクリックで採�
     let phrase = f.1.committed();
     type_letters(&f, "shashinwo");
     assert_eq!(f.1.marked(), head);
+    assert!(!f.2.visible());
+    assert!(press(&f, Key::Down, ""));
     assert!(f.2.visible());
     assert_eq!(f.0.candidate_texts(), [phrase.as_str()]);
     let other = fixture();

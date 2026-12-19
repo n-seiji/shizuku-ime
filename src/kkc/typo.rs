@@ -280,7 +280,8 @@ impl Walk<'_> {
                     self.step(tr, first, node, row, p + 1, Kind::NVowel);
                 }
             }
-            if typo.has(rule::DUP) && nx == prev && prev_plain && !is_small(prev) && p >= 2 {
+            // 末尾の反復は次の語の先頭かもしれない。ここで消すと「結構う」が「結構」に戻る。
+            if typo.has(rule::DUP) && nx == prev && prev_plain && !is_small(prev) && p >= 2 && p + 1 < self.t.len() {
                 self.explore(tr, first, node, p + 1, Some(Kind::Dup));
             }
         }

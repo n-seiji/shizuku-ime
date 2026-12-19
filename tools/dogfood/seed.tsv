@@ -49,3 +49,14 @@
 日常	文節ごと・数字	chunk	16	彼女は歌が上手い。|彼女は歌がうまい。‖三時に渋谷で待ち合わせしよう。	カノジョ|ハ|ウタ|ガ|ウマイ|。‖サンジ|ニ|シブヤ|デ|マチアワセ|シヨウ|。
 開発	文節ごと・表記揺れ	chunk	17	関数の引数が多すぎるので、構造体にまとめた。‖ログを見ても原因が分からなかった。|ログを見ても原因がわからなかった。	カンスウ|ノ|ヒキスウ|ガ|オオスギル|ノデ|、|コウゾウタイ|ニ|マトメタ|。‖ログ|ヲ|ミテモ|ゲンイン|ガ|ワカラナカッタ|。
 職場連絡	読点ごと・定型	punct	0	お疲れ様です。本日の進捗を報告します。|お疲れさまです。本日の進捗を報告します。‖来週の金曜日は祝日なので、締め切りを前倒しします。‖以上、よろしくお願いいたします。	オツカレサマ|デス|。|ホンジツ|ノ|シンチョク|ヲ|ホウコク|シマス|。‖ライシュウ|ノ|キンヨウビ|ハ|シュクジツ|ナノデ|、|シメキリ|ヲ|マエダオシ|シマス|。‖イジョウ|、|ヨロシク|オネガイ|イタシマス|。
+英文	綴り違い	whole	0	I whant to join this event.	I whant to join this event.
+英文	参加	whole	0	I want to join this event.	I want to join this event.
+英文	短い語	whole	0	Can you send me the link?	Can you send me the link?
+英文	連絡	whole	0	See you at the meeting.	See you at the meeting.
+英文	依頼	whole	0	Please review this code.	Please review this code.
+英文	同形語	whole	0	I need more time.	I need more time.
+日英混在	英語から助詞	whole	0	git mergeを試す。	git merge|ヲ|タメス|。
+日英混在	日本語から英語	whole	0	今日はZoomで会議です。	キョウ|ハ|Zoom|デ|カイギ|デス|。
+日英混在	英語から日本語	whole	0	pull requestを確認する。	pull request|ヲ|カクニン|スル|。
+日英混在	文中の英語	whole	0	明日Slackで連絡します。	アシタ|Slack|デ|レンラク|シマス|。
+日英混在	英単語と日本語を確定した次の文節	whole	0	yahooにも表示されるように‖したい	yahoo|ニ|モ|ヒョウジ|サレル|ヨウニ‖シタイ

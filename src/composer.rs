@@ -1113,7 +1113,18 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     fn contextual_prefix(&self, typed: &str) -> bool {
-        self.english_context && !typed.is_empty() && self.lexicon.is_english_prefix(typed)
+        if !self.english_context || typed.is_empty() {
+            return false;
+        }
+        if self.lexicon.is_english_prefix(typed) {
+            return true;
+        }
+        // 外来音の後ろの子音で英字表示を崩さない。次の母音で日本語の続きか再判定する。
+        self.segments.first().is_some_and(|head| {
+            head.reading().ends_with(['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ'])
+                && self.lexicon.is_english_prefix(head.keys())
+                && typed.strip_prefix(head.keys()).is_some_and(|tail| tail.bytes().all(|b| !b"aiueo".contains(&b)))
+        })
     }
 
     fn extends_dev_word(&self, typed: &str) -> bool {
@@ -2109,15 +2120,20 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     /// 確定する文字列 `text` が、見えている engine の候補の語で終わるときの、その最後の文節 (`Tail`)。`clear` の前に呼ぶ (読みの世代が進む前に engine へ聞く)。
-    /// 候補は構造で決める (候補選択中のカーソル、live 変換中の第 1 候補)。英字の区切りがある組成と英語分割の表示中は、候補の末尾が確定の末尾とは限らないので None。
+    /// 英字を含む組成では、英単語の後ろの読みを変換し直した分割だけが、末尾の候補と世代を特定できる。
     /// 末尾が一致するかは engine が表記で確かめる (未確定のローマ字や英字が続く確定、直前の変換と別の候補列は None)。
     /// 確定が語で終わらない (句読点・括弧・記号) ときも None: 次の文や文節は語の続きではなく、文頭から変換する。
     fn commit_tail(&self, text: &str) -> Option<Tail> {
-        if !context::ends_with_word(text) || !self.live_split.is_empty() || self.segments.iter().any(Segment::is_literal) {
+        if !context::ends_with_word(text) || !self.live_split.is_empty() {
+            return None;
+        }
+        let split = self.split_origin.is_some() || self.acronym_prefix.is_some();
+        if !split && self.segments.iter().any(Segment::is_literal) {
             return None;
         }
         let rank = match &self.stage {
             Stage::Selecting(s) => s.list[s.cursor].engine_rank(),
+            Stage::Editing if self.live && split => self.converted_first().and_then(Candidate::engine_rank),
             Stage::Editing if self.typing == Typing::Kana && self.live_converts_from_start(&self.hiragana) => {
                 self.converted_first().and_then(Candidate::engine_rank)
             }
