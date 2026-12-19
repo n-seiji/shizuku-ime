@@ -240,6 +240,7 @@ fn ライブ変換の切り替えはモードを反転する() {
 struct RecClient {
     before: Rc<RefCell<Option<String>>>,
     reads: Rc<Cell<usize>>,
+    read_delay: Rc<Cell<std::time::Duration>>,
     bundle: Rc<RefCell<Option<String>>>,
     bundle_calls: Rc<Cell<usize>>,
     marked: Rc<RefCell<String>>,
@@ -253,8 +254,11 @@ impl RecClient {
 }
 
 impl TextClient for RecClient {
-    fn preceding_text(&self) -> Option<String> {
+    fn preceding_text(&self, _deadline: Instant) -> Option<String> {
         self.reads.set(self.reads.get() + 1);
+        if !self.read_delay.get().is_zero() {
+            std::thread::sleep(self.read_delay.get());
+        }
         self.before.borrow().clone()
     }
     fn insert(&self, text: &str) {
@@ -1097,4 +1101,88 @@ fn 文脈を無効にしたときはホストを読まず組成も保存しな�
     assert_eq!(client.reads.get(), 0);
     assert_eq!(context_of("app.private"), "");
     assert_eq!(client.inserted.borrow().concat(), "か");
+}
+
+#[test]
+fn ターミナルが空の文脈を返しても確定した文節に続けて変換する() {
+    let client = RecClient::default();
+    client.set_bundle(Some("com.superlogical.rex"));
+    client.before.replace(Some(String::new()));
+    let env = RecEnv::default();
+    env.set_live_conversion(true);
+    let lexicon = FakeLexicon::default().with_dev_word(|word| word == "yahoo");
+    let memory = lexicon.memory();
+    let session = Session::new(Composer::new(RustEngine::new(), lexicon), memory, ConversionMode::Live);
+    let c = Controller::new(1, session, HookPanel::default(), env);
+    rec_type(&c, &client, "yahoonimohyoujisareruyouni");
+    rec_press(&c, &client, Key::Enter, "\r");
+    assert_eq!(client.inserted.borrow().concat(), "yahooにも表示されるように");
+    rec_type(&c, &client, "shitai");
+    assert_eq!(&*client.marked.borrow(), "したい");
+    assert_eq!(client.reads.get(), 1);
+}
+
+#[test]
+fn カーソル前と確定履歴の末尾の文節だけが一致しても引き継ぐ() {
+    let (c, client, _, env) = rec_fixture();
+    client.set_bundle(Some("app.short-context"));
+    env.set_live_conversion(true);
+    rec_type(&c, &client, "kyouha");
+    rec_press(&c, &client, Key::Enter, "\r");
+    rec_type(&c, &client, "hyoujisareruyouni");
+    rec_press(&c, &client, Key::Enter, "\r");
+    c.on_mouse_down(client.clone());
+    client.before.replace(Some("yahooにも表示されるように".into()));
+    rec_type(&c, &client, "shitai");
+    assert_eq!(&*client.marked.borrow(), "したい");
+}
+
+#[test]
+fn クリックして空の欄に移ったら前の文節を引き継がない() {
+    let (c, client, _, env) = rec_fixture();
+    client.set_bundle(Some("com.apple.TextEdit"));
+    env.set_live_conversion(true);
+    rec_type(&c, &client, "hyoujisareruyouni");
+    rec_press(&c, &client, Key::Enter, "\r");
+    c.on_mouse_down(client.clone());
+    client.before.replace(Some(String::new()));
+    rec_type(&c, &client, "shitai");
+    assert_eq!(&*client.marked.borrow(), "死体");
+}
+
+#[test]
+fn 英単語を空白で続ける間は読み直さず移動や貼り付けの後は読み直す() {
+    let (c, client, _, _) = rec_fixture();
+    client.set_bundle(Some("app.navigation"));
+    for _ in 0..3 {
+        rec_press(&c, &client, Key::Letter { upper: true }, "I");
+        rec_press(&c, &client, Key::Space, " ");
+    }
+    assert_eq!(client.reads.get(), 1);
+    for (index, route) in [Route::Navigation, Route::PassThrough].into_iter().enumerate() {
+        c.on_key(route, client.clone());
+        rec_type(&c, &client, "ka");
+        rec_press(&c, &client, Key::Enter, "\r");
+        assert_eq!(client.reads.get(), index + 2);
+    }
+}
+
+#[test]
+fn 取得できないか遅れたときは記憶した文節を使い遅い問い合わせを連発しない() {
+    let (c, client, _, env) = rec_fixture();
+    client.set_bundle(Some("app.slow"));
+    env.set_live_conversion(true);
+    for i in 0..3 {
+        rec_type(&c, &client, "hyoujisareruyouni");
+        rec_press(&c, &client, Key::Enter, "\r");
+        c.on_mouse_down(client.clone());
+        if i == 1 {
+            client.before.replace(Some(String::new()));
+            client.read_delay.set(std::time::Duration::from_millis(20));
+        }
+        rec_type(&c, &client, "shitai");
+        assert_eq!(&*client.marked.borrow(), "したい");
+        rec_press(&c, &client, Key::Enter, "\r");
+    }
+    assert_eq!(client.reads.get(), 3);
 }

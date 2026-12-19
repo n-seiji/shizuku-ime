@@ -354,21 +354,24 @@ pub fn lossy_string(string: &NSString) -> String {
     String::from_utf16_lossy(&utf16_units_with(string, true))
 }
 
-pub fn preceding_text(client: &AnyObject) -> Option<String> {
+pub fn preceding_text(client: &AnyObject, deadline: std::time::Instant) -> Option<String> {
+    // IMK の同期呼び出しは途中で止められないため、期限を過ぎたら次の問い合わせを送らない。
+    let expired = || std::time::Instant::now() >= deadline;
     const LIMIT: usize = 100;
     let responds = sel!(respondsToSelector:);
     let selected = sel!(selectedRange);
     let substring = sel!(attributedSubstringFromRange:);
     // SAFETY: IMKTextInput の selectedRange は NSRange を返す。respondsToSelector: は SEL を取り BOOL を返す。
     let caret = catch_objc(|s| unsafe {
-        if !send!(s, client, responds; (selected => Sel) -> Bool).as_bool()
-            || !send!(s, client, responds; (substring => Sel) -> Bool).as_bool()
+        if expired() || !send!(s, client, responds; (selected => Sel) -> Bool).as_bool()
+            || expired() || !send!(s, client, responds; (substring => Sel) -> Bool).as_bool()
+            || expired()
         {
             return None;
         }
         Some(send!(s, client, selected; () -> NSRange))
     })??;
-    if caret.length != 0 || caret.location >= objc2_foundation::NSNotFound as usize {
+    if expired() || caret.length != 0 || caret.location >= objc2_foundation::NSNotFound as usize {
         return None;
     }
     if caret.location == 0 {

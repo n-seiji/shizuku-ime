@@ -17,7 +17,7 @@ paths:
 `src/context.rs`: per-app (bundle id) text typed through Shizuku.
 
 - Process memory only: 10 apps, last 100 chars. Dropped after 12h of uptime without input (sleep not counted).
-- At the start of composition, prefer the host text immediately before the caret (imk.md). Fall back to the app history if unavailable. Host text never enters the history. An unknown app, secure input, password manager or disabled learning skips the read and history.
+- Read text before the caret on first input and after a click, host commit or key passed to the app. Continuous typing uses app history, including after Enter or Space commits. Fall back to that history if the read is unavailable or late. An empty response after a move means the start of a field. Host text never enters the history. An unknown app, secure input, password manager or disabled learning skips the read and history.
 - The store keeps byte offsets for each insertion in those 100 characters. Live input can suggest the next Japanese segment or a dictionary English word after a space when the same head recurs. Truncation, deletion and expiry update the offsets with the text.
 - Enter is kept as `\n` so Backspace stays in step. Only a pass-through Backspace pops a char; Enter, cursor keys, shortcuts, commitComposition keep it.
 - `Controller` passes the initial context to `Session::set_context`; the judge scores after the whole text (last 32 tokens, `\n` as space).
