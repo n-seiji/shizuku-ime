@@ -901,10 +901,21 @@ fn 対応する開き括弧が今の行にあれば閉じ括弧の幅はそれ�
 }
 
 #[test]
-fn ハイフンの直後の_gt_は長音をやめて矢印にする() {
+fn 空行の先頭だけハイフンを半角で表示する() {
+    for (context, want) in [("", "-"), ("前の行\n  ", "-"), ("コーヒ", "ー")] {
+        let mut session = Session::new(Composer::new(NullEngine, FakeLexicon::default()), FakeMemory::default(), ConversionMode::Live);
+        session.set_context(context, None, false);
+        session.handle(&ALLOW, classify('-'), "-");
+        assert_eq!(session.marked_text(), want, "{context:?}");
+        assert_eq!(session.composer.commit_preview(), want);
+    }
+}
+
+#[test]
+fn 行頭のハイフンの直後の_gt_は矢印にする() {
     let mut session = Session::new(Composer::new(NullEngine, FakeLexicon::default()), FakeMemory::default(), ConversionMode::Space);
     session.handle(&ALLOW, classify('-'), "-");
-    assert_eq!(session.marked_text(), "ー");
+    assert_eq!(session.marked_text(), "-");
     session.handle(&ALLOW, classify('>'), ">");
     assert_eq!(session.marked_text(), "->");
     assert_eq!(session.composer.commit_preview(), "->");
@@ -1015,10 +1026,25 @@ fn liveは_n_を_ん_にした読みで変換し表示のまま確定する() {
 }
 
 #[test]
-fn 矢印のgtを_bs_で消すと長音に戻る() {
-    let mut session = Session::new(Composer::new(NullEngine, FakeLexicon::default()), FakeMemory::default(), ConversionMode::Space);
-    session.handle(&ALLOW, classify('-'), "-");
-    session.handle(&ALLOW, classify('>'), ">");
-    session.handle(&ALLOW, Key::Backspace, "\u{7f}");
-    assert_eq!(session.marked_text(), "ー");
+fn 矢印のgtを_bs_で消すと直前の表記に戻る() {
+    for (context, want) in [("", "-"), ("コーヒ", "ー")] {
+        let mut session = Session::new(Composer::new(NullEngine, FakeLexicon::default()), FakeMemory::default(), ConversionMode::Space);
+        session.set_context(context, None, false);
+        session.handle(&ALLOW, classify('-'), "-");
+        session.handle(&ALLOW, classify('>'), ">");
+        session.handle(&ALLOW, Key::Backspace, "\u{7f}");
+        assert_eq!(session.marked_text(), want, "{context:?}");
+    }
+}
+
+#[test]
+fn 行頭の英語と判定した短い語を学習せず日本語の文中では変換する() {
+    let mut session = remembering_session();
+    session.set_live(true);
+    session.set_context("前の行\n  ", None, false);
+    assert_eq!(drive(&mut session, "can<space>").1, "can ");
+    assert!(session.memory.learned().is_empty());
+    session.set_context("この", None, false);
+    assert!(drive(&mut session, "can<space>").1.is_empty());
+    assert!(matches!(session.phase(), Phase::Converting { .. }));
 }

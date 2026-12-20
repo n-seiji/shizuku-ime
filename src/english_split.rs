@@ -11,8 +11,8 @@ const TAILS: &[&str] = &[
     "した", "しま", "され", "させ", "でき",
 ];
 
-/// 辞書の英単語を頭に使う最小の長さ (Composer::is_typing_english の MIN_LEN と同じ)。
-const DICTIONARY_MIN_LEN: usize = 4;
+/// 短い辞書語は日本語の打ちかけと紛れる (in, den)。
+pub const DICTIONARY_MIN_LEN: usize = 4;
 
 /// 続きの先頭をカタカナ語の読みと見なす最小のかな数 (`starts_with_katakana_word`)。
 const KATAKANA_WORD_MIN_KANA: usize = 3;
@@ -30,7 +30,7 @@ pub const JAPANESE_RUN_MIN: usize = 4;
 const COMPOUND_PART_MIN: usize = 4;
 
 /// 語のあとにそのまま付く活用・派生の語尾。
-const SUFFIXES: [&str; 8] = ["s", "es", "d", "ed", "ing", "er", "ers", "ly"];
+const SUFFIXES: [&str; 9] = ["s", "es", "d", "ed", "ing", "er", "ers", "ly", "ful"];
 
 /// 語尾が付くときに語末が変わる形 (generate → generating, commit → committed) の語尾。
 const STEM_CHANGING_SUFFIXES: [&str; 4] = ["ing", "ed", "er", "ers"];
@@ -185,11 +185,6 @@ fn convert_with_hyphen(raw: &str, finished: bool) -> (Vec<(String, String)>, Str
 
 fn has_ascii(units: &[(String, String)]) -> bool {
     units.iter().any(|(_, kana)| kana.chars().any(|c| c.is_ascii_alphabetic()))
-}
-
-/// 辞書の英単語を頭に使ってよいか。日本語の打ちかけと紛れないよう 4 文字以上で、かな読みが日本語の語なら使わない。
-fn dictionary_head(head: &str, is_word: &impl Fn(&str) -> bool, is_japanese: &impl Fn(&str) -> bool) -> bool {
-    head.len() >= DICTIONARY_MIN_LEN && is_word(head) && not_japanese(head, is_japanese)
 }
 
 /// 頭のかな読みが日本語の語でないか。かなにしきれない語 (commit の こっみt) は日本語の語になりえない。
@@ -350,12 +345,24 @@ pub fn split_by(
     is_dev_word: impl Fn(&str) -> bool,
 ) -> Option<Split> {
     let SplitMode { finished, known_head_only } = mode;
-    // 数字 (k8s) は開発用語の頭のときだけ通す。それ以外の分け方 (下の 2 つ) は小文字だけの打鍵に限る。
-    if raw.len() < 3 || !is_typed_word(raw) {
+    let hyphen = raw.contains('-');
+    if raw.len() < 3 || !(is_typed_word(raw) || (hyphen && !raw.contains("--") && raw.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'))) {
+        return None;
+    }
+    let (whole, pending_keys) = if hyphen { convert_with_hyphen(raw, finished) } else { convert(raw, finished) };
+    // 「のでの」のように助詞が三つ重なる場合、英単語 + の + 辞書の名詞を優先する。
+    if let [first, second, (_, particle), noun @ ..] = whole.as_slice()
+        && particle == "の" && [first, second].iter().all(|(_, kana)| PARTICLES.contains(&kana.as_str()))
+        && let head = &raw[..first.0.len() + second.0.len()]
+        && head.len() >= DICTIONARY_MIN_LEN && is_dictionary_word(head)
+        && !has_ascii(noun) && starts_with_noun(noun, NOUN_MIN_KANA, &is_japanese_reading, &is_dictionary_word)
+    {
+        return Some(Split { head: head.to_owned(), tail: whole.into_iter().skip(2).collect(), pending: pending_keys });
+    }
+    if hyphen {
         return None;
     }
     let letters_only = raw.bytes().all(|b| b.is_ascii_lowercase());
-    let (whole, _) = convert(raw, finished);
     let foreign = has_ascii(&whole);
     // 名詞の打鍵そのものが英単語 (gitmain の main) なら、英単語の並びとして名詞にしない。
     let is_english_keys = |keys: &str| is_dev_word(keys) || knows(keys) || is_dictionary_word(keys);
@@ -366,39 +373,44 @@ pub fn split_by(
         if has_ascii(&tail) {
             return None;
         }
-        let starts_with_tail = starts_with_particle(&tail);
-        // 末尾の未確定の n は、Enter と同じに ん として判定する (てすとn は てすとん で、名詞のあとに続かない)。
-        let settled = if pending == "n" { convert(rest, true).0 } else { tail.clone() };
-        let starts_with_noun = noun_ok && starts_with_noun(&settled, NOUN_MIN_KANA, &is_japanese_reading, &is_english_keys);
-        (starts_with_tail || starts_with_noun).then(|| Split { head: head.to_string(), tail, pending })
+        // webdeveloper の de は助詞ではない。できる、でも等の自然な読みは残す。
+        if rest.len() >= DICTIONARY_MIN_LEN && !natural_kana(&tail) && is_english_keys(rest) {
+            return None;
+        }
+        if !starts_with_particle(&tail) {
+            if !noun_ok {
+                return None;
+            }
+            // てすとn は Enter で「てすとん」になり、名詞として切れない。
+            let settled = if pending == "n" { &convert(rest, true).0 } else { &tail };
+            if !starts_with_noun(settled, NOUN_MIN_KANA, &is_japanese_reading, &is_english_keys) {
+                return None;
+            }
+        }
+        Some(Split { head: head.to_string(), tail, pending })
     };
     // 開発用語の一覧の語は、長さにも かな読みにもよらず頭にする (一覧は、読みが日常の日本語にならない語だけを入れる約束)。
     // ただし打鍵全体のかな (未確定の子音の手前まで) の先頭が、頭のかなより長い辞書の見出しになるなら (jointo = ジョイント, todonotumari = とどのつまり)、見出しをまたぐので頭にしない。
     // 見出しの前方一致 (とどが は とどがわ の先頭) までは見ない: todoga まで英語でなくなるため。打鍵の途中 (todono〜todonotumar) は todoの… で、見出しになった時点 (todonotumari) で日本語に戻る。
-    // 全体のかなは 1 回だけ作り (打ちかけでも Enter でも同じ判定になるよう、未確定の n は ん として)、見出しになる長さを覚える。
-    let whole_reading = std::cell::OnceCell::new();
-    // 全体を確定まで変換した単位 (crosses_headword と clean_units が共有する)。
-    let finished_units = std::cell::OnceCell::new();
-    let crosses_headword = |head: &str| {
-        // (単位の打鍵の始まる位置, その単位までのかなの数) の並びと、見出しになるかなの数。かなにならない単位 (未確定の子音) の手前まで。
-        let (starts, headword_lens): &(Vec<(usize, usize)>, Vec<usize>) = whole_reading.get_or_init(|| {
-            let units = finished_units.get_or_init(|| convert(raw, true).0);
-            let (mut at, mut count, mut kana) = (0, 0, String::new());
-            let mut starts = Vec::new();
-            for (typed, k) in units.iter().take_while(|(_, k)| !k.chars().any(|c| c.is_ascii_alphabetic())) {
-                kana.push_str(k);
-                count += k.chars().count();
-                starts.push((at, count));
-                at += typed.len();
+    // gitwo の two は t が頭にも掛かる。最長の見出しの最終単位に入る前に切ると日本語が壊れる。
+    let last_headword_start = std::cell::LazyCell::new(|| {
+        let units = if pending_keys.is_empty() { &whole } else { &convert(raw, true).0 };
+        let (mut at, mut last, mut reading) = (0, 0, String::new());
+        for (typed, kana) in units {
+            if kana.chars().any(|c| c.is_ascii_alphabetic()) {
+                break;
             }
-            let lens = kana.char_indices().map(|(i, c)| i + c.len_utf8()).filter(|&end| is_japanese_reading(&kana[..end])).map(|end| kana[..end].chars().count()).collect();
-            (starts, lens)
-        });
-        // 頭の打鍵に掛かる単位までが頭のかな (gitwo の two は t が頭にも掛かるので、ぎとぉ までが頭)。
-        let head_len = starts.iter().take_while(|(at, _)| *at < head.len()).last().map_or(0, |(_, count)| *count);
-        headword_lens.iter().any(|&n| n > head_len)
-    };
-    // 全体の変換で、かな 1 つ分 (と 1 つの英字) の打鍵が終わる位置。名詞が続く分け方は、日本語の音の途中 (dom|ineito は み の途中) では切らない。
+            for c in kana.chars() {
+                reading.push(c);
+                if is_japanese_reading(&reading) {
+                    last = at;
+                }
+            }
+            at += typed.len();
+        }
+        last
+    });
+    // 全体の変換で、かな 1 つ分 (と 1 つの英字) の打鍵が終わる位置。
     let unit_ends: Vec<usize> = whole
         .iter()
         .scan(0, |end, (typed, _)| {
@@ -406,13 +418,69 @@ pub fn split_by(
             Some(*end)
         })
         .collect();
-    let dev_head = |head: &str| is_dev_word(head) && !crosses_headword(head);
-    // 確定済みの語・辞書の英単語の頭も、打鍵全体のかなの先頭が頭より長い見出しになるなら頭にしない (meritto = メリット、merit + と にしない)。
-    let is_word = |head: &str| {
-        dev_head(head)
-            || (((knows(head) && not_japanese(head, &is_japanese_reading)) || dictionary_head(head, &is_dictionary_word, &is_japanese_reading))
-                && !crosses_headword(head))
+    // dom|ineito の「み」は切らない。web|apuri のように手前ですでに「うぇ」などの外来音になった場合は名詞を優先する。
+    let noun_boundary = |i| match unit_ends.binary_search(&i) {
+        Ok(_) => true,
+        Err(before) => !natural_kana(&whole[..before]) || (has_ascii(&whole[..before]) && !is_word_prefix(raw)),
     };
+    let known_word = |head: &str| knows(head) || (head.len() >= DICTIONARY_MIN_LEN && is_dictionary_word(head));
+    // 知られた語は長い順。日本語の見出しをまたぐ場合は開発用語でも切らない。
+    for i in (2..raw.len()).rev() {
+        let head = &raw[..i];
+        let dev = is_dev_word(head);
+        if !(dev || (known_word(head) && not_japanese(head, &is_japanese_reading))) {
+            continue;
+        }
+        if i > *last_headword_start && let Some(split) = split_at(i, dev && noun_boundary(i)) {
+            return Some(split);
+        }
+    }
+    // Go と「ご」のように読みが重なる語は大文字始まりに限る。Node を No + で に戻さない。
+    if known_head_only {
+        if is_word_prefix(raw) {
+            return None;
+        }
+        let i = unit_ends.iter().rev().copied().find(|&i| {
+            (2..=WORD_MAX_LEN).contains(&i) && i < raw.len() && is_dictionary_word(&raw[..i]) && !not_japanese(&raw[..i], &is_japanese_reading)
+        })?;
+        let split = split_at(i, false)?;
+        if i >= DICTIONARY_MIN_LEN && is_particle(&split.tail, &split.pending) {
+            return Some(split);
+        }
+        if is_english_keys(&raw[i..]) {
+            return None;
+        }
+        let tail = split.tail_kana();
+        let rest = TAILS.iter().find_map(|particle| tail.strip_prefix(particle))?;
+        // Gohan のような固有名詞を Go + はん と読まないよう、助詞の後ろにも語が必要。
+        let has_word = rest.char_indices().skip(1).take(NOUN_MAX_KANA - 1)
+            .any(|(i, c)| is_japanese_reading(&rest[..i + c.len_utf8()]));
+        return has_word.then_some(split);
+    }
+    if !letters_only {
+        return None;
+    }
+    // 未知の語は短い順。長い順だと artifactwokousinnsite を artifactwokousinn + して と切ってしまう。
+    if foreign {
+        let japanese_end = unit_ends.get(JAPANESE_RUN_MIN - 1).filter(|_| {
+            clean_run(whole.iter().take(JAPANESE_RUN_MIN).map(|(_, kana)| kana.as_str())) == JAPANESE_RUN_MIN
+        });
+        for i in 2..raw.len() {
+            let head = &raw[..i];
+            if head.ends_with(['a', 'i', 'u', 'e', 'o']) {
+                continue;
+            }
+            if japanese_end.is_some_and(|&end| i >= end) && !is_known_form(head, |w| is_dev_word(w) || known_word(w)) {
+                continue;
+            }
+            if let Some(split) = split_at(i, false) {
+                return Some(split);
+            }
+        }
+    }
+    if !raw.contains(FOREIGN_LETTERS) || is_word_prefix(raw) || knows(raw) {
+        return None;
+    }
     // 助詞で始まらない続きを許す分け方。外来語の綴りらしい頭と、日本語として自然な続きだけに絞る。
     // 打ちかけの未確定ローマ字 (loginj の j) は、かなにしきれない印にしない。
     // 全体の変換で かな 1 つ分の途中 (leann の lean|n は ん=nn の内側) になる位置では切らない。
@@ -422,9 +490,7 @@ pub fn split_by(
         if !unit_ends.contains(&i) || !head.contains(FOREIGN_LETTERS) || rest.contains(FOREIGN_TAIL_LETTERS) {
             return None;
         }
-        let word = (knows(head) && head.len() >= DICTIONARY_MIN_LEN && not_japanese(head, &is_japanese_reading))
-            || dictionary_head(head, &is_dictionary_word, &is_japanese_reading);
-        if !word {
+        if head.len() < DICTIONARY_MIN_LEN || !known_word(head) || !not_japanese(head, &is_japanese_reading) {
             return None;
         }
         let (tail, pending) = convert(rest, finished);
@@ -434,50 +500,15 @@ pub fn split_by(
         }
         // 続きの打鍵そのものが英単語 (fire, fan) やその前方一致なら、カタカナ語として切らない。末尾の未確定の n は、Enter と同じに ん として判定する。
         let katakana_word = !(is_dictionary_word(rest) || is_word_prefix(rest)) && {
-            let settled = if pending == "n" { convert(rest, true).0 } else { tail.clone() };
-            starts_with_katakana_word(&settled, &is_japanese_reading)
+            let settled = if pending == "n" { &convert(rest, true).0 } else { &tail };
+            starts_with_katakana_word(settled, &is_japanese_reading)
         };
         if !(katakana_word || (!foreign && natural_kana(&tail))) {
             return None;
         }
         Some(Split { head: head.to_string(), tail, pending })
     };
-    let relaxed = || {
-        if !raw.contains(FOREIGN_LETTERS) || is_word_prefix(raw) || knows(raw) {
-            return None;
-        }
-        (2..raw.len()).rev().find_map(relaxed_at)
-    };
-    // 知られた語の形 (parameters, deployed, datasource)。かなが長く続く頭でも、打ち間違いでなく英語の頭として切る。
-    let known_form = |head: &str| is_known_form(head, |w| knows(w) || is_dev_word(w) || (w.len() >= DICTIONARY_MIN_LEN && is_dictionary_word(w)));
-    // 先頭から数えた、ローマ字からかなになった単位の終わりの位置 (clean_run まで)。頭の手前のかなが何単位続くかの数え直しをしない。
-    let clean_ends = std::cell::OnceCell::new();
-    let clean_units = |i: usize| {
-        let ends: &Vec<usize> = clean_ends.get_or_init(|| {
-            let units = finished_units.get_or_init(|| convert(raw, true).0);
-            let run = clean_run(units.iter().map(|(_, kana)| kana.as_str()));
-            units.iter().take(run).scan(0, |end, (typed, _)| {
-                *end += typed.len();
-                Some(*end)
-            }).collect()
-        });
-        ends.iter().take_while(|&&end| end <= i).count()
-    };
-    // 語と分かる頭を先に、長い順で試す。語でない頭 (子音で終わる外来の綴り) は短い順で試す。長い順だと
-    // artifactwokousinnsite を artifactwokousinn + して と切ってしまうため。
-    (2..raw.len())
-        .rev()
-        .find_map(|i| is_word(&raw[..i]).then(|| split_at(i, dev_head(&raw[..i]) && unit_ends.contains(&i))).flatten())
-        .or_else(|| {
-            if known_head_only {
-                return None;
-            }
-            (2..raw.len()).find_map(|i| {
-                let consonant_end = !raw[..i].ends_with(['a', 'i', 'u', 'e', 'o']);
-                (letters_only && consonant_end && foreign && (clean_units(i) < JAPANESE_RUN_MIN || known_form(&raw[..i]))).then(|| split_at(i, false)).flatten()
-            })
-        })
-        .or_else(|| (letters_only && !known_head_only).then(relaxed).flatten())
+    (2..raw.len()).rev().find_map(relaxed_at)
 }
 
 /// 英単語の頭になりうる打鍵か。小文字で始まり、小文字・数字 (k8s) だけ。
@@ -499,8 +530,69 @@ fn is_particle(tail: &[(String, String)], pending: &str) -> bool {
     pending.is_empty() && PARTICLES.contains(&whole.as_str())
 }
 
+/// 助詞の後ろと形容詞の連体形の語尾。名詞の途中で英単語を拾わないための境界。
+pub fn can_precede_noun(kana: &str) -> bool {
+    kana == "い" || PARTICLES.contains(&kana)
+}
+
+pub fn dev_head_len(raw: &str, dev: impl Fn(&str) -> bool) -> Option<usize> {
+    (2..=raw.len().min(WORD_MAX_LEN)).rev().find(|&i| raw.is_char_boundary(i) && dev(&raw[..i]))
+}
+
+/// APIをcurlで… のように助詞の後で英語に戻るときも、削除用に元の打鍵を一文字ずつ残す。
+pub fn split_after_particle(head: &str, raw: &str, is_dev_word: impl Fn(&str) -> bool) -> Option<Split> {
+    if !raw.bytes().all(|b| b.is_ascii_lowercase()) {
+        return None;
+    }
+    let (units, _) = convert(raw, false);
+    let mut len = 0;
+    let mut particle = String::new();
+    let mut boundary = None;
+    for (i, (keys, kana)) in units.iter().enumerate() {
+        len += keys.len();
+        particle.push_str(kana);
+        if !PARTICLES.iter().any(|p| p.starts_with(&particle)) {
+            break;
+        }
+        let rest = &raw[len..];
+        if PARTICLES.contains(&particle.as_str()) && let Some(end) = dev_head_len(rest, &is_dev_word) {
+            boundary = Some((i + 1, rest, end));
+        }
+    }
+    let (count, rest, end) = boundary?;
+    let mut tail: Vec<_> = units.into_iter().take(count).collect();
+    let (word, suffix) = rest.split_at(end);
+    let (kana, pending) = convert(suffix, false);
+    if !kana.is_empty() && (has_ascii(&kana) || !starts_with_particle(&kana)) {
+        return None;
+    }
+    tail.extend(word.chars().map(|c| (c.to_string(), c.to_string())));
+    tail.extend(kana);
+    Some(Split { head: head.to_owned(), tail, pending })
+}
+
+/// web|sa-ba- や web|burauza の境界は、全体を先にかなにすると長音や促音に吸収される。
+pub fn dev_loanword(raw: &str, finished: bool, dev: impl Fn(&str) -> bool, reading: impl Fn(&str) -> bool, prefix: impl Fn(&str) -> bool, english: impl Fn(&str) -> bool) -> Option<Split> {
+    if !(raw.contains('-') || raw.as_bytes().windows(2).any(|w| w[0] == w[1]))
+        || !raw.bytes().all(|b| b.is_ascii_lowercase() || b == b'-') || raw.contains("--") {
+        return None;
+    }
+    let end = dev_head_len(raw, dev)?;
+    let (head, rest) = raw.split_at(end);
+    if rest.find('-').map_or_else(|| head.as_bytes().last() != rest.as_bytes().first(), |i| i < 2) {
+        return None;
+    }
+    let (tail, pending) = convert_with_hyphen(rest, finished);
+    if has_ascii(&tail) || english(rest) {
+        return None;
+    }
+    let split = Split { head: head.to_owned(), tail, pending };
+    (starts_with_noun(&split.tail, NOUN_MIN_KANA, &reading, &english)
+        || (rest.contains('-') && prefix(&split.tail_kana()))).then_some(split)
+}
+
 /// 打鍵 raw が全部かなになり、そのかな全体が `PARTICLES` の語か。
-fn stem_is_particle(raw: &str) -> bool {
+pub fn stem_is_particle(raw: &str) -> bool {
     let (tail, pending) = convert(raw, false);
     !has_ascii(&tail) && is_particle(&tail, &pending)
 }
@@ -589,7 +681,8 @@ pub fn split_acronym(
     // `-` を含む続きは、助詞で始まっていても名詞として読めるときだけ分ける (de-ta は データ、でー ではない)。
     if !starts_with_tail || hyphen {
         let settled = if pending == "n" { convert_with_hyphen(tail_raw, true).0 } else { tail.clone() };
-        if !starts_with_noun(&settled, NOUN_MIN_KANA, &is_japanese_reading, &is_english_keys) {
+        let min = if settled.get(1).is_some_and(|(_, kana)| kana == "ー") { 2 } else { NOUN_MIN_KANA };
+        if !starts_with_noun(&settled, min, &is_japanese_reading, &is_english_keys) {
             return None;
         }
         // 続きが英単語の綴りの途中 (URLencode の encode は encoder の途中、config は configure の途中) なら、名詞と助詞に読めても切らない。

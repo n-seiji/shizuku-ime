@@ -334,7 +334,7 @@ impl Segment {
     /// 子音が残っていれば (artifactwok の k) 打鍵のままのかなとして末尾に持つ。
     fn from_split(split: english_split::Split) -> impl Iterator<Item = Segment> {
         let english_split::Split { head, tail, pending } = split;
-        std::iter::once(Segment::Literal(head))
+        (!head.is_empty()).then_some(Segment::Literal(head)).into_iter()
             .chain(tail.into_iter().map(|(keys, kana)| Segment::Kana { keys, kana }))
             .chain((!pending.is_empty()).then(|| Segment::Kana { keys: pending.clone(), kana: pending }))
     }
@@ -475,8 +475,9 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.english_context = if context::at_line_start(context) {
             english_app
         } else {
-            context.ends_with(' ') && context.split_whitespace().next_back().is_some_and(|word| {
-                word.is_ascii() && word.bytes().any(|b| b.is_ascii_alphabetic())
+            context.split_whitespace().next_back().is_some_and(|word| {
+                (context.ends_with([' ', '.']) && word.is_ascii() && word.bytes().any(|b| b.is_ascii_alphabetic()))
+                    || word.strip_suffix('-').is_some_and(|w| self.lexicon.is_dev_word(w))
             })
         };
     }
@@ -1056,6 +1057,49 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.lowercase_split(raw, english_split::SplitMode { finished, known_head_only: false })
     }
 
+    fn dev_loanword(&self, raw: &str, finished: bool) -> Option<english_split::Split> {
+        if !self.live || self.is_english_word_raw(raw) {
+            return None;
+        }
+        english_split::dev_loanword(raw, finished, |w| self.lexicon.is_dev_word(w),
+            |kana| self.engine.has_reading(kana), |kana| self.engine.has_reading_prefix(kana), |w| self.is_english_word_raw(w))
+    }
+
+    fn after_japanese(&self, raw: &str, finished: bool) -> Option<english_split::Split> {
+        if !self.live || !raw.is_ascii() || self.segments.len() < 2 {
+            return None;
+        }
+        // ローマ字の途中では切らず、かなの区切りで始まる開発用語を探す。
+        let mut len = 0;
+        let (prefix, rest) = self.segments.iter().enumerate()
+            .take_while(|(_, s)| s.reading().chars().all(is_kana_char))
+            .find_map(|(i, segment)| {
+                len += segment.keys().len();
+                let rest = &raw[len..];
+                if i == 0 || rest.len() < 3 || !english_split::can_precede_noun(segment.reading()) {
+                    return None;
+                }
+                english_split::dev_head_len(rest, |w| w.len() >= 3 && self.lexicon.is_dev_word(w))
+                    .map(|_| (&self.segments[..=i], rest))
+            })?;
+        let plain = || english_split::Split { head: rest.to_owned(), tail: Vec::new(), pending: String::new() };
+        let split = if self.is_english_word_raw(rest) {
+            // 「荷物がとど…」のように後続がかなだけで読める間は、日本語の続きを優先する。
+            if !self.has_romaji() && !self.has_ascii_kana() {
+                return None;
+            }
+            plain()
+        } else {
+            self.split_uncached(rest, finished).filter(|s| self.lexicon.is_dev_word(&s.head))
+                .or_else(|| self.dev_loanword(rest, finished))
+                .or_else(|| (self.has_ascii_kana() && rest.bytes().all(|b| b.is_ascii_lowercase())).then(plain))?
+        };
+        let mut tail: Vec<_> = prefix.iter().map(|s| (s.keys().to_owned(), s.reading().to_owned())).collect();
+        tail.extend(split.head.chars().map(|c| (c.to_string(), c.to_string())));
+        tail.extend(split.tail);
+        Some(english_split::Split { head: String::new(), tail, pending: split.pending })
+    }
+
     /// 英単語のあとに助詞などが続く組成 (artifactni → artifact + に)。finished は打ち終えたとき。
     pub fn english_split(&self, finished: bool) -> Option<english_split::Split> {
         if !self.is_kana_editing() {
@@ -1065,7 +1109,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if let Some((_, split)) = self.split_memo.borrow()[usize::from(finished)].as_ref().filter(|(held, _)| *held == raw) {
             return split.clone();
         }
-        let split = self.split_uncached(&raw, finished).filter(|s| !self.cuts_unit(s.head.len()));
+        let split = self.after_japanese(&raw, finished).or_else(|| self.split_uncached(&raw, finished)).or_else(|| self.dev_loanword(&raw, finished))
+            .filter(|s| !self.cuts_unit(s.head.len()) && !self.unfinished_loanword(&self.hiragana));
         self.split_memo.borrow_mut()[usize::from(finished)] = Some((raw, split.clone()));
         split
     }
@@ -1105,18 +1150,35 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.is_kana_editing()
             && self.is_english_charset(typed)
             && (self.stray_consonant_is_english(typed)
-                || self.is_whole_word_pending()
+                || (self.has_romaji() && self.is_english_word_raw(typed))
                 || self.is_verdict(&raw, Verdict::Word)
                 || self.is_verdict(&raw, Verdict::Judged)
                 || self.contextual_prefix(typed)
                 || (self.has_romaji() && self.extends_dev_word(typed)))
     }
 
+    pub fn is_english_starter(&self) -> bool {
+        if !self.live || self.pin.is_some() {
+            return false;
+        }
+        let raw = self.raw();
+        if raw.len() < 2 || !crate::loanword::is_common_english(&raw) || english_split::stem_is_particle(&raw) {
+            return false;
+        }
+        // 外来語辞書にも出る綴りは、単独の漢字に変換できるときに英語と断定しない。
+        !self.converted_first().is_some_and(|c| {
+            (self.lexicon.is_english_word(&raw) && c.text.chars().all(crate::kkc::elem::is_kanji))
+                || (!self.hiragana.contains(['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ']) && c.text == translit::to_katakana(&self.hiragana))
+        })
+    }
+
     fn contextual_prefix(&self, typed: &str) -> bool {
         if !self.english_context || typed.is_empty() {
             return false;
         }
-        if self.lexicon.is_english_prefix(typed) {
+        if self.lexicon.is_english_prefix(typed)
+            || english_split::is_known_form(typed, |w| w.len() >= 3 && self.lexicon.is_english_word(w))
+        {
             return true;
         }
         // 外来音の後ろの子音で英字表示を崩さない。次の母音で日本語の続きか再判定する。
@@ -1218,6 +1280,15 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.word_verdict = Some((raw, verdict));
     }
 
+    // flush で「このwebsa」が英字のまま固定される前に、長音を含む読みを調べる。
+    pub fn continues_dev_loanword(&self) -> bool {
+        if !self.live || self.has_romaji() || self.pin.is_some() || !matches!(self.phase(), Phase::Dangling | Phase::Composing) {
+            return false;
+        }
+        let extended = self.raw() + "-";
+        self.dev_loanword(&extended, false).is_some() || self.after_japanese(&extended, false).is_some()
+    }
+
     /// Dangling の英単語の直後の `-` を、英単語の区切りではなく長音として読みに続けるか。
     /// 英語と判定された語のかな読み + ー で始まる見出しがあるときだけ (api-ru → アピール)。なければ英語のまま確定して `-` を入れる (repo-name, test-case)。
     /// 組成の途中の日本語に続く英単語 (kyouhaapi-) は対象外 (全体が 1 つの英単語のときだけ)。
@@ -1265,11 +1336,6 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.is_whole_word_typed() && (self.has_romaji() || self.is_typing_english())
     }
 
-    /// かなにしきれない打鍵が残っていて、打鍵列全体 (先頭の `/` は除く) が英単語か。表示も Enter も、英語分割より先にこれで語そのものにする。
-    fn is_whole_word_pending(&self) -> bool {
-        !self.romaji.buffer().is_empty() && self.is_whole_word_typed()
-    }
-
     /// 打鍵列全体 (先頭の `/` は除く) が英単語か。ローマ字が確定済みでもよい。
     fn is_whole_word_typed(&self) -> bool {
         let raw = self.raw();
@@ -1301,10 +1367,9 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 打鍵列全体が英語として確定したことのある語か、開発用語の一覧の語か、4 文字以上の英単語か。
     /// 表の短い語は日本語の打ちかけと紛れる (in, den) ので、4 文字未満は一覧の語 (git) だけ。
     fn is_english_word_raw(&self, raw: &str) -> bool {
-        const MIN_LEN: usize = 4;
         self.lexicon.knows_english(raw)
             || self.lexicon.is_dev_word(raw)
-            || (raw.len() >= MIN_LEN && self.lexicon.is_english_word(raw))
+            || (raw.len() >= english_split::DICTIONARY_MIN_LEN && self.lexicon.is_english_word(raw))
     }
 
     /// 変換できずに ASCII のまま残った文字が組成に含まれるか。英単語の合図の 1 つだが、これだけでは英語にしない (`stray_consonant_is_english`)。英字の区切りは数えない。
@@ -1381,6 +1446,15 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.push_kana(keys, &kana);
     }
 
+    // Literal で始めると、続きの日本語や矢印まで英字入力になる。
+    pub fn start_hyphen(&mut self) {
+        self.push_kana("-".to_string(), "-");
+    }
+
+    pub fn is_leading_hyphen(&self) -> bool {
+        self.hiragana == "-" && !self.has_romaji()
+    }
+
     /// 数字・記号をそのままの打鍵として追加する (既定の和文表記があればそれをかなとして使う)。
     pub fn type_text(&mut self, text: &str) {
         debug_assert!(self.romaji.buffer().is_empty(), "romaji is flushed before text keys");
@@ -1396,12 +1470,19 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             }
         }
         // 矢印: `-` の直後の `>` は長音をやめて `->` にする。`<` の直後の `-` は長音にしない (`<-`)。
-        let last_keys = match self.segments.last() {
-            Some(Segment::Kana { keys, .. }) => Some(keys.as_str()),
+        let last_kana = match self.segments.last() {
+            Some(Segment::Kana { kana, .. }) => Some(kana.as_str()),
             _ => None,
         };
-        match (last_keys, text) {
-            (Some("-"), ">") => {
+        match (last_kana, text) {
+            (Some("。"), "/") if matches!(self.raw().as_str(), "." | "..") => {
+                for segment in &mut self.segments {
+                    *segment = Segment::Literal(".".to_string());
+                }
+                self.push_literal("/");
+            }
+            (Some("-"), "-") if self.is_leading_hyphen() => self.push_literal("-"),
+            (Some("ー"), ">") => {
                 self.segments.pop();
                 self.push_kana("->".to_string(), "->");
             }
@@ -1672,6 +1753,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
                 return None;
             }
         }
+        if english_split::is_acronym(head)
+            && !self.lexicon.is_english_prefix(tail_raw) && !self.is_english_word_raw(tail_raw)
+            && let Some(split) = english_split::split_after_particle(head, tail_raw, |w| self.lexicon.is_dev_word(w))
+        {
+            return Some(split);
+        }
         english_split::split_acronym(
             head,
             tail_raw,
@@ -1799,7 +1886,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// live で続きが `LIVE_MIN_KANA` かな以下なら、変換しないひらがなの候補を先頭に入れる (変換結果は後ろに残るので、Space で変換できる)。
     fn put_hiragana_first(&self, list: &mut Vec<Candidate>, base: &str, head: &str, tail_kana: &str, pending: &str) {
-        if !self.live || self.live_converts(tail_kana) {
+        if !self.live || self.live_converts(tail_kana) || (tail_kana.ends_with('ー') && self.engine.has_reading(tail_kana)) {
             return;
         }
         let hiragana = format!("{base}{head}{tail_kana}{pending}");
@@ -1811,7 +1898,9 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 英字入力を含む組成の打鍵の解釈。英字だけなら Literal、かなが混じれば Mixed。
     fn literal_typing(&self) -> Typing {
-        if self.segments.iter().all(Segment::is_literal) {
+        // -- の1文字目は、2文字目を消したとき日本語に戻れるよう Kana のまま残す。
+        let start = usize::from(self.hiragana.starts_with("--"));
+        if self.segments[start..].iter().all(Segment::is_literal) {
             Typing::Literal
         } else {
             Typing::Mixed
@@ -1873,6 +1962,13 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
     }
 
+    // 外来語の途中で英語と日本語に切ると、webusai が web + 雨際 になる。
+    fn unfinished_loanword(&self, reading: &str) -> bool {
+        reading.contains(['ぁ', 'ぃ', 'ぅ', 'ぇ', 'ぉ'])
+            && self.engine.has_reading_prefix(reading)
+            && !self.engine.has_reading(reading)
+    }
+
     /// live 変換が表示を変換する長さの読みか。かなだけを数え、未確定のローマ字・記号・数字・長音は数えない。
     fn live_converts(&self, reading: &str) -> bool {
         self.live && reading.chars().filter(|&c| is_kana_letter(c)).count() > LIVE_MIN_KANA
@@ -1882,7 +1978,14 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 確定済みの数字のすぐ後ろで 2 音節の読みは、エンジンが数字の後ろに助数詞を読んだとき (10 + にち = 日) だけ変換する。名詞 (3 + あさ) と語尾 (かも) は変換せず、1 音節 (か・や・は・つ) は数え方と助詞や並べる印を区別できないので変換しない。
     /// 確定した文節を頭に付けて変換するときは、その読みも数える (確定せずに続けて打ったのと同じ長さ)。
     fn live_converts_from_start(&self, reading: &str) -> bool {
-        self.live_converts(reading) || self.counter_after_digits(reading) || self.carried_converts(reading)
+        if !(self.live_converts(reading) || self.counter_after_digits(reading) || self.carried_converts(reading)) {
+            return false;
+        }
+        // 「フィード馬」のような途中の当て字だけを避ける。「設定ファ」の先頭や「チェックで」は戻さない。
+        match self.converted_first().and_then(|c| c.text.find(crate::kkc::elem::is_kanji)) {
+            None | Some(0) => true,
+            Some(_) => !self.unfinished_loanword(reading),
+        }
     }
 
     /// 打った読みがかなで始まり (エンジンが文節を頭に付けるのと同じ条件)、かなが 2 つ以上あり、持ち回す文節の読みと合わせて `LIVE_MIN_KANA` を超える。

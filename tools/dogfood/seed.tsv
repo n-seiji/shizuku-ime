@@ -60,3 +60,109 @@
 日英混在	英語から日本語	whole	0	pull requestを確認する。	pull request|ヲ|カクニン|スル|。
 日英混在	文中の英語	whole	0	明日Slackで連絡します。	アシタ|Slack|デ|レンラク|シマス|。
 日英混在	英単語と日本語を確定した次の文節	whole	0	yahooにも表示されるように‖したい	yahoo|ニ|モ|ヒョウジ|サレル|ヨウニ‖シタイ
+英文	短い依頼	whole	0	Can we ship it?	Can we ship it?
+英文	短い返答	whole	0	It works for me.	It works for me.
+英文	小文字	whole	0	we use go on the server	we use go on the server
+英文	レビュー	whole	0	Can you review my PR?	Can you review my PR?
+英文	修正依頼	whole	0	Please fix the failing test.	Please fix the failing test.
+英文	進捗	whole	0	I pushed a fix.	I pushed a fix.
+英文	再現	whole	0	It only fails on CI.	It only fails on CI.
+英文	動作確認	whole	0	Does it work on the web?	Does it work on the web?
+英文	サイト	whole	0	The website is down.	The website is down.
+英文	通知	whole	0	The webhook timed out.	The webhook timed out.
+英文	通信	whole	0	We use WebSocket here.	We use WebSocket here.
+英文	ビルド	whole	0	Run npm test before you merge.	Run npm test before you merge.
+開発英単語	単独	whole	0	web	web
+開発英単語	単独	whole	0	Web	Web
+開発英単語	単独	whole	0	website	website
+開発英単語	単独	whole	0	webhook	webhook
+開発英単語	単独	whole	0	webpack	webpack
+開発英単語	単独	whole	0	WebSocket	WebSocket
+開発英単語	単独	whole	0	node	node
+開発英単語	単独	whole	0	react	react
+開発英単語	単独	whole	0	rust	rust
+開発英単語	単独	whole	0	go	go
+開発英単語	単独	whole	0	site	site
+開発英単語	単独	whole	0	cache	cache
+日英混在	サイト	whole	0	ウェブサイト|webサイト	web|サイト
+日英混在	カタカナ	whole	0	ウェブサイト	ウェブ|サイト
+日英混在	英字と助詞	whole	0	webで見る。	web|デ|ミル|。
+日英混在	英字と助詞	whole	0	webにも表示する。	web|ニ|モ|ヒョウジ|スル|。
+日英混在	英字と助詞	whole	0	webの設定を変える。	web|ノ|セッテイ|ヲ|カエル|。
+日英混在	複合語	whole	0	ウェブサイトを開く。|webサイトを開く。	web|サイト|ヲ|ヒラク|。
+日英混在	複合語	whole	0	ウェブアプリを作る。|webアプリを作る。	web|アプリ|ヲ|ツクル|。
+日英混在	確定を挟む	whole	0	web‖サイトを開く。	web‖サイト|ヲ|ヒラク|。
+日英混在	英単語と助詞	whole	0	websiteを更新する。	website|ヲ|コウシン|スル|。
+日英混在	英単語と助詞	whole	0	webhookを設定する。	webhook|ヲ|セッテイ|スル|。
+日英混在	英単語と助詞	whole	0	webpackの設定を確認する。	webpack|ノ|セッテイ|ヲ|カクニン|スル|。
+日英混在	大文字混在	whole	0	WebSocketで接続する。	WebSocket|デ|セツゾク|スル|。
+日英混在	同形語	whole	0	nodeのバージョンを上げる。	node|ノ|バージョン|ヲ|アゲル|。
+日英混在	同形語	whole	0	Goで書いた。	Go|デ|カイタ|。
+日英混在	日本語から英語	whole	0	次はRustで書きたい。	ツギ|ハ|Rust|デ|カキタイ|。
+日英混在	日本語から英語	whole	0	このPRを見てください。	コノ|PR|ヲ|ミテ|クダサイ|。
+日英混在	往復	whole	0	今日はReactでUIを作る。	キョウ|ハ|React|デ|UI|ヲ|ツクル|。
+日英混在	往復	whole	0	本番のAPIをcurlで試す。	ホンバン|ノ|API|ヲ|curl|デ|タメス|。
+日英混在	略語	whole	0	CIが落ちた。	CI|ガ|オチタ|。
+日英混在	コマンド	whole	0	npm testが通らない。	npm test|ガ|トオラナイ|。
+日英混在	コマンド	whole	0	git statusを確認した。	git status|ヲ|カクニン|シタ|。
+日英混在	確定を挟む	whole	0	Please review this PR‖修正しました。	Please review this PR‖シュウセイ|シマシタ|。
+日英混在	確定を挟む	whole	0	修正しました。‖Please try again.	シュウセイ|シマシタ|。‖Please try again.
+日本語	英単語と同じ打鍵	whole	0	テストが落ちた‖ので	テスト|ガ|オチタ‖ノデ
+日本語	英単語と同じ打鍵	whole	0	確認‖して	カクニン‖シテ
+日本語	英単語と同じ打鍵	whole	0	見るだけなので大丈夫です。	ミル|ダケ|ナノデ|ダイジョウブ|デス|。
+日本語	英単語と同じ打鍵	whole	0	変更してから試す。	ヘンコウ|シテ|カラ|タメス|。
+英文	小文字	whole	0	we need to fix this	we need to fix this
+英文	小文字	whole	0	it works on my machine	it works on my machine
+英文	小文字	whole	0	can you review this?	can you review this?
+英文	小文字	whole	0	web server is down	web server is down
+英文	小文字	whole	0	go test	go test
+日英混在	往復	whole	0	APIをgitで管理する。	API|ヲ|git|デ|カンリ|スル|。
+日英混在	往復	whole	0	URLをwebで開く。	URL|ヲ|web|デ|ヒラク|。
+日英混在	往復	whole	0	JSONをpythonで読む。	JSON|ヲ|python|デ|ヨム|。
+日英混在	往復	whole	0	SQLをdockerで実行する。	SQL|ヲ|docker|デ|ジッコウ|スル|。
+日英混在	往復	whole	0	このAPIをRustで使う。	コノ|API|ヲ|Rust|デ|ツカウ|。
+日英混在	往復	whole	0	このURLをSlackに貼る。	コノ|URL|ヲ|Slack|ニ|ハル|。
+日英混在	往復	whole	0	画面のUIをReactで作る。	ガメン|ノ|UI|ヲ|React|デ|ツクル|。
+日英混在	往復	whole	0	APIのURLを変更する。	API|ノ|URL|ヲ|ヘンコウ|スル|。
+日英混在	往復	whole	0	PRのCIが落ちた。	PR|ノ|CI|ガ|オチタ|。
+日英混在	往復	whole	0	webのAPIを使う。	web|ノ|API|ヲ|ツカウ|。
+日英混在	往復	whole	0	gitの設定を確認する。	git|ノ|セッテイ|ヲ|カクニン|スル|。
+日英混在	往復	whole	0	このwebサイトを開く。	コノ|web|サイト|ヲ|ヒラク|。
+日英混在	開発用語	whole	0	webサーバーを起動する。	web|サーバー|ヲ|キドウ|スル|。
+日英混在	開発用語	whole	0	webブラウザで確認する。	web|ブラウザ|デ|カクニン|スル|。
+日英混在	開発用語	whole	0	webページを更新する。	web|ページ|ヲ|コウシン|スル|。
+日英混在	開発用語	whole	0	webサービスを作る。	web|サービス|ヲ|ツクル|。
+日英混在	開発用語	whole	0	APIキーを設定する。	API|キー|ヲ|セッテイ|スル|。
+日英混在	開発用語	whole	0	テスト用のデータを作る。	テスト|ヨウ|ノ|データ|ヲ|ツクル|。
+日英混在	確定後	whole	0	yahooにも表示されるように‖したい。	yahoo|ニ|モ|ヒョウジ|サレル|ヨウニ‖シタイ|。
+日英混在	確定後	whole	0	googleで検索‖してみた。	google|デ|ケンサク‖シテ|ミタ|。
+日英混在	確定後	whole	0	webサイトを‖開いてみた。	web|サイト|ヲ‖ヒライテ|ミタ|。
+日英混在	確定後	whole	0	このPRを‖確認しました。	コノ|PR|ヲ‖カクニン|シマシタ|。
+開発作業	コマンド	whole	0	go test ./...	go test ./...
+開発作業	コマンド	whole	0	go run main.go	go run main.go
+開発作業	コマンド	whole	0	go mod tidy	go mod tidy
+開発作業	コマンド	whole	0	git diff --stat	git diff --stat
+開発作業	コマンド	whole	0	git switch main	git switch main
+開発作業	コマンド	whole	0	npm run build	npm run build
+開発作業	コマンド	whole	0	cargo test --release	cargo test --release
+開発作業	パス	whole	0	./src/main.rs	./src/main.rs
+開発作業	パス	whole	0	../package.json	../package.json
+開発作業	ドメイン	whole	0	example.com	example.com
+開発作業	数字	whole	0	APIを3回呼ぶ。	API|ヲ|3|カイ|ヨブ|。
+開発作業	数字	whole	0	HTTPの404を返す。	HTTP|ノ|404|ヲ|カエス|。
+開発作業	数字	whole	0	今日は15時から会議です。	キョウ|ハ|15|ジ|カラ|カイギ|デス|。
+英文	会話	whole	0	we can try again	we can try again
+英文	会話	whole	0	please check the logs	please check the logs
+英文	会話	whole	0	this is a test	this is a test
+英文	会話	whole	0	are you free today?	are you free today?
+英文	会話	whole	0	how do we fix this?	how do we fix this?
+英文	会話	whole	0	can we merge this PR?	can we merge this PR?
+日本語	補助動詞	whole	0	試して‖みたり	タメシテ‖ミタリ
+日本語	動詞	whole	0	映画を‖見たり	エイガ|ヲ‖ミタリ
+日本語	列挙	whole	0	本を読んだり映画を見たりする。	ホン|ヲ|ヨンダリ|エイガ|ヲ|ミタリ|スル|。
+日本語	人数	whole	0	三人で出かけた。	サンニン|デ|デカケタ|。
+日本語	人数	whole	0	二人で話す。	フタリ|デ|ハナス|。
+日本語	依頼	whole	0	ご確認お願いします。	ゴ|カクニン|オネガイ|シマス|。
+日本語	口語	whole	0	結構うざい。	ケッコウ|ウザイ|。
+日本語	同音異義	whole	0	公園を散歩する。	コウエン|ヲ|サンポ|スル|。
+日本語	同音異義	whole	0	問題を解いて答えを確認する。	モンダイ|ヲ|トイテ|コタエ|ヲ|カクニン|スル|。

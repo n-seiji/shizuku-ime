@@ -149,8 +149,13 @@ ko-hi-<space><enter>	コーヒー
 :<enter>	：
 ;<space><enter>	；
 {<space><enter>	｛
--<enter>	ー
--<space><enter>	ー
+-<enter>	-
+-<space>tesuto<enter>	- てすと
+<live>-<space>tesuto<enter>	- テスト
+<live>--help<enter>	--help
+--<enter>	--
+--<bs>tesuto<enter>	-てすと
+<live>--help<space>test<enter>	--help test
 kyou<bs><bs><enter>	き
 kyou<bs><bs><bs><bs><bs><enter>	\n
 kyo<bs>u<enter>	きう
@@ -737,6 +742,15 @@ Rustdekakimasen<enter>	Rustでかきません
 Made<enter>	Made
 Rustdesk<enter>	Rustdesk
 Nodemon<enter>	Nodemon
+<live>Godekaita<enter>	Goで書いた
+<live>Gohan<enter>	Gohan
+<live>Gorilla<enter>	Gorilla
+<live>Godot<enter>	Godot
+<live>Nodewotukau<enter>	Nodeを使う
+<live>Nodeno<enter>	Nodeの
+<live>Godekaku<enter>	Goで書く
+<live>Godekaitakotogaaru<enter>	Goで書いたことがある
+<live>Nodemonitor<enter>	Nodemonitor
 Custom<enter>	Custom
 <live>History<enter>	History
 Insignia<enter>	Insignia
@@ -982,20 +996,22 @@ kittok<enter>	きっとk
 <live>kiku1<enter>	きく1
 # 2 かなの英単語は、エンジンの第 1 候補が英語でも live ではひらがなのまま (Space なら候補に出る)。
 <live>on<enter>	おん
-# 矢印: `-` の直後の `>` は長音をやめて `->` (Space で変わらない)。`<` の直後の `-` も半角。単独の `-` は長音のまま。
+# 矢印: `-` の直後の `>` は長音をやめて `->` (Space で変わらない)。`<` の直後の `-` も半角。行頭の `-` は半角。
 -><space><enter>	->
 a-><enter>	あ->
 <live>-><enter>	->
 hello<space>-><enter>	hello ->
 foo-><enter>	ふぉお->
 ra-men<enter>	らーめん
--<enter>	ー
+<live>-<enter>	-
+<live>sa-ba-<enter>	さーばー
+a-><bs><enter>	あー
 <lt>-a<enter>	<-あ
 <lt>-<gt>a<enter>	<->あ
 a<lt>-<gt><enter>	あ<->
 kyou->asita<space><enter>	今日->明日
 <live>kyou->asita<enter>	今日->明日
--><bs><enter>	ー
+-><bs><enter>	-
 <lt><right>-<enter>	<ー
 <lt><up>-<enter>	<ー
 <lt><esc>-<enter>	<ー
@@ -1255,6 +1271,23 @@ kyou<C-h><enter>	きょ
 kyou<C-m>	きょう
 <C-h>	
 # 開発用語 (dev_words.txt) + 辞書の名詞 (3 かな以上の見出し) は、助詞が続かなくても英語の頭にする (devkankyou → dev環境)。名詞のあとは何も無いか、助詞か、別の名詞。打鍵全体のかなが見出しになる日本語 (毎日) や、辞書の英単語・語でない綴りの頭では分けない。
+<live>websaito<enter>	webサイト
+<live>websaitowohiraku<enter>	webサイトを開く
+<live>webapuri<enter>	webアプリ
+<live>website<enter>	website
+<live>webusai<enter>	うぇぶさい
+<live>setteifa<enter>	設定ファ
+<live>fi-doba<enter>	ふぃーどば
+<live>webude<enter>	Webで
+<live>tyekkude<enter>	チェックで
+<live>kafemo<enter>	カフェも
+<live>webkitto<enter>	webkitと
+<live>webapp<enter>	webapp
+<live>webapi<enter>	webapi
+<live>webdeveloper<enter>	webdeveloper
+<live>webusaito<enter>	ウェブサイト
+<live>webhook<enter>	webhook
+<live>webpack<enter>	webpack
 devkankyou<space><enter>	dev環境
 devkankyou<enter>	devかんきょう
 <live>devkankyou<enter>	dev環境
@@ -1696,6 +1729,34 @@ APIwo3.5<bs>kai<enter>	APIを3。かい
 <live>I<space>whan<enter>	I whan
 <live>I<space>whant<enter>	I whant
 <live>join<space>this<enter>	join this
+<live>we<space>use<space>go<space>on<space>the<space>server<enter>	we use go on the server
+<live>we<space>need<space>to<space>fix<space>this<enter>	we need to fix this
+<live>can<space>you<space>review<space>this?<enter>	can you review this?\n
+<live>thi<space><enter>	ティ
+<live>fi<space><enter>	フィ
+<live>con<space><enter>	今
+<live>the<space>server<space>is<space>down<enter>	the server is down
+<live>who<space>can<space>review<space>this?<enter>	who can review this?\n
+<live>she<space>can<space>join<enter>	she can join
+<live>we<enter>	うぇ
+<live>she<S-space><enter>	シェ
+<space-mode>can<space><enter>	官
+<live>can<enter>	かん
+<live>kan<space><enter>	官
+<live>go<enter>	ご
+<live>go<space>run<space>main.go<enter>	go run main.go
+<live>go<space>mod<space>tidy<enter>	go mod tidy
+<live>go<space>test<space>./...<enter>	go test ./...\n
+<live>main.go<enter>	main.go
+<live>example.com<enter>	example.com
+<live>go<space>test<enter>	go test
+<live>go<space>build<enter>	go build
+<live>go<space>to<space>the<space>server<enter>	go to the server
+<live>go<S-space><enter>	ご
+<space-mode>go<space><enter>	ご
+<live>goannnai<enter>	ご案内
+<live>chizu<space><enter>	地図
+<live>kafe<space><enter>	カフェ
 
 # 英単語に続く日本語の最後の文節を、Enter の後も変換に使う。
 <live>yahoonimohyoujisareruyouni<enter>shitai<enter>	yahooにも表示されるようにしたい
@@ -1797,3 +1858,89 @@ ceilingfan<enter>	ceilingfan
 jointo<enter>	じょいんと
 wildfire<enter>	wildfire
 domineito<enter>	どみねいと
+<live>honnbannnoAPIwocurldetamesu.<enter>	本番のAPIをcurlで試す。
+<live>URLwocurldehiraku<enter>	URLをcurlで開く
+<live>APIwocurl<enter>	APIをcurl
+<live>APIworker<enter>	APIworker
+<live>nodenoba-zyonnwoageru.<enter>	nodeのバージョンを上げる。
+<live>nodenosettei<enter>	nodeの設定
+<live>nodenokousinn<enter>	nodeの更新
+<live>APIwocurll<bs>detamesu<enter>	APIをcurlで試す
+<live>APIwocurld<enter>	APIをcurld
+<live>APIwogit<enter>	APIをgit
+<live>APIwocurldetamesu<F10><enter>	APIwocurldetamesu
+
+# 人数の古い読みより動詞を優先する。
+<live>mitari<enter>	みたり
+<live>mitari.<enter>	みたり。
+<live>tamesitemitari<enter>	試してみたり
+<live>mitarisuru<enter>	見たりする
+<live>hitori<enter>	1人
+<live>futari<enter>	2人
+<live>sannninn<enter>	3人
+<live>./src<enter>	./src
+<live>../src<enter>	../src
+<live>./src<bs><enter>	./sr
+<live>websa-ba-<bs>-<enter>	webサーバー
+<live>webpe-zi<bs>zi<enter>	webページ
+<live>websa-bisu<enter>	webサービス
+<live>webburauza<enter>	webブラウザ
+<live>APIki-wosetteisuru<enter>	APIキーを設定する
+<live>git<space>diff<space>--stat<enter>	git diff --stat
+<live>npm<space>run<space>build<space>--help<enter>	npm run build --help
+<live>websa-ba-<F10><enter>	websa-ba-
+<live>pre-commit<enter>	pre-commit
+<live>web-server<enter>	web-server
+<live>are<enter>	あれ
+<live>arewo<enter>	あれを
+<live>konowebsaitowohiraku.<enter>	このwebサイトを開く。
+<live>sonowebapuri<enter>	そのwebアプリ
+<live>anowebsaito<F10><enter>	anowebsaito
+<live>donowebsaito<enter>	どのwebサイト
+<live>konowebsaito<bs>to<enter>	このwebサイト
+<live>are<space>you<space>free<space>today?<enter>	are you free today?\n
+<live>are<S-space><enter>	あれ
+<live>konoweb<enter>	このweb
+<live>konowebsa-ba-<enter>	このwebサーバー
+<live>sonowebpe-ziwo<enter>	そのwebページを
+<live>konowebsaito<space><F10><enter>	konowebsaito
+<live>konowebsaito<space><esc><enter>	このwebサイト
+<live>web-app<enter>	web-app
+<live>web-api<enter>	web-api
+<live>web-site<enter>	web-site
+<live>konowebusaito<enter>	このウェブサイト
+<live>konosagyou<enter>	この作業
+<live>sonomama<enter>	そのまま
+<live>konogitno<enter>	このgitの
+<live>donopurojekuto<enter>	どのプロジェクト
+<live>arega<enter>	あれが
+<live>arekore<enter>	あれこれ
+<live>APIki-<enter>	APIキー
+<live>git<space>diff<space>--<bs>-stat<enter>	git diff --stat
+<live>konowebs<enter>	このwebs
+<live>konowebsai<enter>	このwebsai
+<live>konowebsait<enter>	このwebsait
+<live>webu<F7><enter>	ウェブ
+<live>konowebsite<enter>	このwebsite
+<live>tuginogitnosettei<enter>	次のgitの設定
+<live>atarasiidockernosettei<enter>	新しいdockerの設定
+<live>kinounoredisnosettei<enter>	昨日のredisの設定
+<live>tuginogitnosettei<F10><enter>	tuginogitnosettei
+<live>JSONkarapythondetamesu<enter>	JSONからpythonで試す
+<live>JSONnimorustdetamesu<enter>	JSONにもrustで試す
+<live>mysqlkuraiannto<enter>	mysqlクライアント
+<live>do<space>you<space>need<space>help<enter>	do you need help
+<live>when<space>can<space>we<space>start<enter>	when can we start
+<live>here<space>we<space>go<enter>	here we go
+<live>has<space>it<space>shipped<enter>	has it shipped
+<live>was<space>it<space>useful<enter>	was it useful
+<live>no<space><enter>	の
+<live>made<space><enter>	間で
+<live>he<space><enter>	へ
+<live>to<space><enter>	と
+<live>me<space><enter>	目
+<live>you<space><enter>	幼
+<live>take<space><enter>	竹
+<live>same<space><enter>	サメ
+<live>pretti<enter>	pretti
+<live>nimotugatodo<enter>	荷物がとど

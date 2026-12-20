@@ -709,6 +709,16 @@ impl RustEngine {
             }
         }
         order.extend(demoted.into_iter().map(|k| slots[k]));
+        // 三人以上を「〜たり」と数える古い読みは、動詞と紛れるので手動選択用に残す。
+        if katakana.contains("タリ") {
+            let old_count = |i: usize| top[i].data.iter().find(|e| {
+                e.ruby.ends_with("タリ") && e.word.strip_suffix('人').and_then(|n| n.parse::<u32>().ok()).is_some_and(|n| n >= 3)
+            });
+            if let Some(count) = order.first().and_then(|&i| old_count(i)) {
+                let bare = count.ruby_len == body.unwrap_or(hiragana).chars().count();
+                order.sort_by_cached_key(|&i| (old_count(i).is_some(), bare && top[i].text.replace('\u{1F}', "") != hiragana));
+            }
+        }
         // 審判にかけた枠の合計。かけなかった枠は持たない
         let mut totals: Vec<Option<f64>> = vec![None; top.len()];
         for (&i, &total) in slots.iter().zip(&slot_totals) {

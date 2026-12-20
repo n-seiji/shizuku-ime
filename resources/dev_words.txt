@@ -577,6 +577,10 @@ marshal
 unmarshal
 provision
 orchestrator
+web
+webapi
+webapp
+webkit
 webhook
 websocket
 mutation
@@ -614,6 +618,7 @@ rustup
 clippy
 rustfmt
 gofmt
+tidy
 gopls
 pytest
 mypy

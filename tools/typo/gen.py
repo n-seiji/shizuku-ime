@@ -214,9 +214,20 @@ PREFIX_WORDS = (
 ).split()
 
 
-def prefixes(words: list[str]) -> list[str]:
-    """`word<TAB>prefix` for every proper prefix of length >= 3, typed live without Enter."""
-    return [f"{w}\t{w[:n]}" for w in words for n in range(3, len(w))]
+LANGUAGE_WORDS = (
+    "website websaito webusaito websaitowo webapuri webde webnimo webno "
+    "webhook webpack WebSocket node site react rust cache"
+).split()
+
+
+def prefixes(words: list[str], min_length: int = 3) -> list[str]:
+    # The baseline is keyed by keystrokes, so shared prefixes count only once.
+    rows = {}
+    for word in words:
+        for n in range(min_length, len(word)):
+            keys = word[:n]
+            rows.setdefault(keys, f"{word}\t{keys}")
+    return list(rows.values())
 
 
 def default_out() -> Path:
@@ -244,7 +255,7 @@ def main() -> None:
     sentences = render(read_pairs(HERE / "sentences.tsv"), args.sentence_variants)
     (args.out / "variants.tsv").write_text("\n".join(words + sentences) + "\n", encoding="utf-8")
     (args.out / "variants_sentences.tsv").write_text("\n".join(sentences) + "\n", encoding="utf-8")
-    pre = prefixes(PREFIX_WORDS)
+    pre = prefixes(PREFIX_WORDS) + prefixes(LANGUAGE_WORDS, min_length=2)
     (HERE / "prefixes.tsv").write_text("\n".join(pre) + "\n", encoding="utf-8")
     print(f"{len(pre)} prefixes -> {HERE / 'prefixes.tsv'}")
     print(f"{len(words)} word variants, {len(sentences)} sentence variants -> {args.out}")
