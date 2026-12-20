@@ -101,3 +101,10 @@ def test_consonants_are_substituted_more_often_than_vowels():
 
 def test_prefixes_are_proper_and_at_least_three_long():
     assert gen.prefixes(["admin"]) == ["admin\tadm", "admin\tadmi"]
+
+
+def test_shared_language_prefixes_are_measured_once_from_two_keys():
+    rows = gen.prefixes(["website", "websaito"], min_length=2)
+    assert [row.split("\t")[1] for row in rows] == [
+        "we", "web", "webs", "websi", "websit", "websa", "websai", "websait",
+    ]

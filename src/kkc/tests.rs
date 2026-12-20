@@ -1626,3 +1626,11 @@ fn context_before_the_cursor_can_supply_a_particle_without_a_committed_tail() {
         assert_eq!(engine.convert(1, "かく")[0], expected);
     }
 }
+
+#[test]
+fn archaic_person_counts_stay_behind_the_verb() {
+    let mut engine = ime_engine();
+    let shown = engine.convert(1, "みたり");
+    let position = |word: &str| shown.iter().position(|s| s == word).unwrap();
+    assert!(position("見たり") < position("3人"), "{shown:?}");
+}

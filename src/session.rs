@@ -7,6 +7,7 @@ use crate::composer::{CandidateEngine, Committed, Composer, Phase};
 use crate::deps::{EnglishMemory, Lexicon};
 use crate::keymap::{self, Action, Key};
 use crate::kkc::tail::Tail;
+use crate::translit::{Case, Form};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
@@ -49,13 +50,9 @@ pub struct Gates {
 pub struct Session<E: CandidateEngine, L: Lexicon, M: EnglishMemory> {
     composer: Composer<E, L>,
     memory: M,
-    /// アプリで直前に打った文字列の今の行の末尾が ASCII か (`set_context` が更新する)。
-    after_ascii: bool,
     /// 直近の `set_context` の文脈と、英語を打つアプリか。確定してすぐ次の組成を始めるキーで、engine の文脈を確定の分だけ進めるのに使う。
     context: String,
     english_app: bool,
-    /// 直前に打った文字が `<` か (`<-` の `-` を長音にしないため)。
-    after_lt: bool,
     /// このセッションが最後に処理したキーが、`<` の直接挿入だったか。
     last_key_was_lt: bool,
 }
@@ -69,10 +66,8 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         Self {
             composer,
             memory,
-            after_ascii: false,
             context: String::new(),
             english_app: false,
-            after_lt: false,
             last_key_was_lt: false,
         }
     }
@@ -86,8 +81,6 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
         self.context.clear();
         self.context.push_str(context);
         self.english_app = english_app;
-        self.after_ascii = crate::context::ends_ascii(context);
-        self.after_lt = context.ends_with('<');
     }
 
     pub fn english_app(&self) -> bool {
@@ -149,7 +142,8 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
                 None => {}
             }
         }
-        self.after_ascii && HALF_WIDTH_AFTER_ASCII.contains(text)
+        (text == "/" && self.context.ends_with('.'))
+            || (HALF_WIDTH_AFTER_ASCII.contains(text) && crate::context::ends_ascii(&self.context))
     }
 
     /// 組成に入る `)` を全角にするか。今の行 (文脈 + 組成中の文字列) の、閉じていない開き括弧のうちいちばん内側が `（` のとき。
@@ -183,7 +177,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
 
     /// キー処理の入口。キーを動作表で解決して実行する。
     pub fn handle(&mut self, gates: &Gates, key: Key, text: &str) -> Outcome {
-        let after_lt = self.after_lt && self.last_key_was_lt;
+        let after_lt = self.last_key_was_lt && self.context.ends_with('<');
         self.last_key_was_lt = false;
         let outcome = self.handle_key(gates, key, text, after_lt);
         self.last_key_was_lt = outcome.action == Some(Action::InsertDirect) && text == "<";
@@ -213,16 +207,14 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
             }
             _ => key,
         };
-        if let Some(handled) = self.prepare(key, &mut fx) {
+        let loanword = key == Key::Hyphen && self.composer.continues_dev_loanword();
+        if !loanword && let Some(handled) = self.prepare(key, &mut fx) {
             return Outcome { handled, action: None, phase, effects: fx };
         }
         let phase = self.phase();
-        if phase == Phase::Empty && matches!(key, Key::Punct | Key::Mark) && text.len() == 1 && self.half_width_at_start(text) {
-            fx.push(Effect::Insert { text: text.to_string(), tail: None });
-            return Outcome { handled: true, action: Some(Action::InsertDirect), phase, effects: fx };
-        }
-        // `<` を打った直後の `-` は長音にせず半角のまま入れる (`<-`)。
-        if phase == Phase::Empty && after_lt && key == Key::Hyphen {
+        if phase == Phase::Empty && ((after_lt && key == Key::Hyphen)
+            || (matches!(key, Key::Punct | Key::Mark) && text.len() == 1 && self.half_width_at_start(text)))
+        {
             fx.push(Effect::Insert { text: text.to_string(), tail: None });
             return Outcome { handled: true, action: Some(Action::InsertDirect), phase, effects: fx };
         }
@@ -233,10 +225,20 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
             || (matches!(key, Key::Digit(_)) && self.composer.digit_continues_kana())
             // 数字のあとかなに戻した組成は、記号 (: /) もかなだけの組成と同じ。小文字の頭は、記号の flush で英語分割が Mixed に組み直されるので、ここで読みへ続ける。
             || (key == Key::Mark && self.composer.kana_after_digit() && self.composer.digit_continues_kana());
-        let action = if continues_kana || continues_word {
+        let action = if loanword || continues_kana || continues_word {
             Action::TypeText
         } else {
             match keymap::action_for(phase, key) {
+                Action::Convert if phase == Phase::Composing && key == Key::Space => {
+                    if self.composer.is_leading_hyphen() {
+                        Action::CommitThenSpace
+                    } else if crate::context::at_line_start(&self.context) && self.composer.is_english_starter() {
+                        self.composer.transliterate(Form::HalfAlnum(Case::Typed));
+                        Action::CommitThenSpace
+                    } else {
+                        Action::Convert
+                    }
+                }
                 Action::TypeRomaji | Action::TypeLiteral | Action::TypeText
                     if self.composer.closed_by_punct_after_english_head() && !(matches!(key, Key::Digit(_)) && self.composer.symbol_after_digit()) =>
                 {
@@ -390,7 +392,11 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
                 self.show_typing(fx)
             }
             Action::TypeText => {
-                self.composer.type_text(text);
+                if text == "-" && self.composer.is_empty() && (crate::context::at_line_start(&self.context) || (self.context.ends_with(' ') && crate::context::ends_ascii(&self.context))) {
+                    self.composer.start_hyphen();
+                } else {
+                    self.composer.type_text(text);
+                }
                 self.show_typing(fx)
             }
             Action::Convert => {

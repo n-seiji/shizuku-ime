@@ -85,9 +85,25 @@ static WORDS: LazyLock<Vec<String>> = LazyLock::new(|| {
     all
 });
 
+// macOS 付属の頻出語は和語と重なるため、通常の英単語判定には混ぜない。
+static COMMON_ENGLISH: LazyLock<HashSet<String>> = LazyLock::new(|| {
+    match std::fs::read_to_string("/usr/share/dict/connectives") {
+        Ok(text) => parse_words(&text),
+        Err(err) => {
+            crate::platform::log(&format!("English connectives unavailable: {err}"));
+            HashSet::new()
+        }
+    }
+});
+
+pub fn is_common_english(word: &str) -> bool {
+    COMMON_ENGLISH.contains(word)
+}
+
 /// 表と語の一覧を今作る (起動時の warm-up 用。初回の打鍵で作るのを避ける)。作り済みなら何もしない。
 pub fn warm() {
     LazyLock::force(&WORDS);
+    LazyLock::force(&COMMON_ENGLISH);
 }
 
 /// 打鍵列が表に載っている英単語か。
