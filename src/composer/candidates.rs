@@ -71,6 +71,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.insert_raw_candidate(&mut list, phase, false);
         // 文節を差し替えた候補は、ここまでに作った一覧の後ろに足す (前の候補の番号を動かさない)。
         if from_reading {
+            self.insert_surnames(&mut list);
             let shown: Vec<String> = list.iter().map(|c| c.text.clone()).collect();
             let swapped = self.engine.swapped_candidates(self.reading.generation, &shown);
             list.extend(swapped.into_iter().map(|(index, text)| Candidate { text, source: Source::Engine(EngineRank(index)) }));
@@ -176,6 +177,30 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
         let position = list.len() - usize::from(list.last().is_some_and(|c| c.source == Source::Raw));
         list.splice(position..position, fresh);
+    }
+
+    fn insert_surnames(&self, list: &mut Vec<Candidate>) {
+        let names = self.engine.surnames_for(&self.hiragana);
+        if names.is_empty() || list.is_empty() {
+            return;
+        }
+        // 最初のページに姓が一つもなければ第 1 候補の直後から補う。
+        // 既に姓があるときは先頭 6 件と表示中の姓の番号を保つ。
+        let mut pos = list.iter().take(9).rposition(|c| names.iter().any(|(name, _)| name == &c.text)).map_or(1, |i| (i + 1).max(6));
+        for (text, preferred) in names {
+            let candidate = match list.iter().position(|c| c.text == text) {
+                Some(i) if !preferred || i < 9 || pos >= 9 => continue,
+                Some(i) => list.remove(i),
+                None => Candidate { text, source: Source::Surname },
+            };
+            let end = list.len() - usize::from(list.last().is_some_and(|c| c.source == Source::Raw));
+            if preferred && pos < 9 {
+                list.insert(pos.min(end), candidate);
+                pos += 1;
+            } else {
+                list.insert(end, candidate);
+            }
+        }
     }
 
     fn emoji_position(list: &[Candidate]) -> usize {
