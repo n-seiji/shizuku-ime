@@ -187,6 +187,19 @@ glosses were extracted and normalized by tools/gen_loanwords.py. The resulting
 resources/loanwords.tsv is distributed under the same CC BY-SA 4.0 license.
 Source: https://www.edrdg.org/jmdict/j_jmdict.html
 
+JMnedict (EDRDG)
+----------------
+The surname table (resources/surnames.tsv) is derived from the JMnedict
+dictionary file, which is the property of the Electronic Dictionary Research
+and Development Group (EDRDG) and is used in conformance with the Group's
+licence (https://www.edrdg.org/edrdg/licence.html). The dictionary and the
+derived table are licensed under Creative Commons Attribution-ShareAlike 4.0
+International (CC BY-SA 4.0), https://creativecommons.org/licenses/by-sa/4.0/.
+tools/gen_surnames.py extracts surname spellings with their applicable kana
+readings, filters them, and groups distinct spellings by reading. It also
+includes unclassified readings corroborated by surname spelling pairs.
+Source: https://www.edrdg.org/pub/Nihongo/JMnedict.xml.gz (2026-12-20)
+
 Unicode emoji data and CLDR annotations
 ---------------------------------------
 The emoji table (resources/emoji.tsv) is built by tools/gen_emoji.py from

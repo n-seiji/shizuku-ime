@@ -36,6 +36,7 @@ pub enum Source {
     Katakana,
     /// カタカナ語に対応する英単語。
     Loanword,
+    Surname,
     Emoji,
     /// かな混じり (Mixed) で表示中の読みそのもの。
     MixedReading,
@@ -109,6 +110,8 @@ pub trait CandidateEngine {
     fn has_dictionary(&self) -> bool {
         true
     }
+    /// Space で補う姓の表記と、最初のページに出せるかどうか。
+    fn surnames_for(&self, _hiragana: &str) -> Vec<(String, bool)> { Vec::new() }
     /// 読み全体がちょうど `hiragana` の記号語 (かっこ -> `()` `（）`、かお -> 顔文字)。変換には入れず、Space の候補にだけ並べる。辞書の順。
     fn symbols_for(&self, _hiragana: &str) -> Vec<String> {
         Vec::new()

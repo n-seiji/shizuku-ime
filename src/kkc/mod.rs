@@ -19,6 +19,7 @@ pub mod typo;
 pub mod variants;
 pub mod wise;
 mod prune;
+mod surname;
 
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
@@ -76,6 +77,7 @@ pub struct KkcCore {
     scratch: RefCell<lattice::Scratch>,
     /// 辞書にない語 (`dev_kana_words.txt` のカタカナ語と `extra_words.tsv` の読みつきの語)。`open` は空のまま (azooKey と同じ結果を保つ)。上限 (`Limits`) も `open` は PARITY、`open_with_config` は IME。
     extra: lattice::ExtraWords,
+    surnames: surname::Table,
     /// 打ち間違いの補正。`open` は off (azooKey と同じ結果を保つ)、`open_with_config` は設定のとおり。
     typo: typo::Typo,
     limits: Limits,
@@ -91,12 +93,14 @@ impl KkcCore {
 
     /// 辞書にないカタカナ語の一覧 (設定の `dev_kana_words_path`) も使って開く。IME 本体用。
     pub fn open_with_config(config: &crate::config::Config) -> Result<Self, DictError> {
-        Self::open_with_extra(lattice::ExtraWords::from_files(config.dev_kana_words_path.as_deref(), config.extra_words_path.as_deref()), Limits::IME, true, if config.typo_correction { typo::Typo::new(typo::rule::ALL) } else { typo::Typo::off() })
+        let mut core = Self::open_with_extra(lattice::ExtraWords::from_files(config.dev_kana_words_path.as_deref(), config.extra_words_path.as_deref()), Limits::IME, true, if config.typo_correction { typo::Typo::new(typo::rule::ALL) } else { typo::Typo::off() })?;
+        core.surnames = surname::Table::new(config.surnames_path.clone());
+        Ok(core)
     }
 
     fn open_with_extra(extra: lattice::ExtraWords, limits: Limits, skip_symbols: bool, typo: typo::Typo) -> Result<Self, DictError> {
         let cache = if skip_symbols { lattice::LookupCache::skipping_symbols() } else { lattice::LookupCache::new() };
-        Ok(Self { dict: Dictionary::open_default()?, cache: RefCell::new(cache), scratch: RefCell::new(lattice::Scratch::default()), extra, typo, limits, suru_noun: std::cell::OnceCell::new() })
+        Ok(Self { dict: Dictionary::open_default()?, cache: RefCell::new(cache), scratch: RefCell::new(lattice::Scratch::default()), extra, surnames: surname::Table::default(), typo, limits, suru_noun: std::cell::OnceCell::new() })
     }
 
     /// 一覧の語を文字列で渡して開く (テスト用)。
@@ -586,7 +590,10 @@ impl RustEngine {
     /// `tail` は読みの左隣の確定した文節。None なら文頭から変換する。`after_english_head` は英単語のあとの読み (`prune_implausible` が助詞の位置の 1 語の一覧も落とす)。
     fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<&tail::Tail>, after_english_head: bool) -> Vec<String> {
         let Inner { entries, pool, start_rcid, lead } = self.convert_inner(hiragana, tail);
-        let entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana), after_english_head);
+        let mut entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana), after_english_head);
+        if let Some(core) = self.core.as_ref().filter(|_| !after_english_head && lead.is_empty()) {
+            surname::promote(core, hiragana, &mut entries);
+        }
         self.counter_revision = entries.first().is_some_and(|e| e.counter).then_some(revision);
         // 文節の差し替え (`swap`) は候補一覧を開くときだけ作る。ここでは、先頭と全経路を持っておくだけ (キーごとに増える仕事はない)。
         self.swap = entries
@@ -857,6 +864,10 @@ impl CandidateEngine for RustEngine {
 
     fn has_dictionary(&self) -> bool {
         self.core.is_some()
+    }
+
+    fn surnames_for(&self, hiragana: &str) -> Vec<(String, bool)> {
+        self.core.as_ref().map_or_else(Vec::new, |core| core.surnames.lookup(core, hiragana))
     }
 
     fn symbols_for(&self, hiragana: &str) -> Vec<String> {

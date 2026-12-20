@@ -1634,3 +1634,57 @@ fn archaic_person_counts_stay_behind_the_verb() {
     let position = |word: &str| shown.iter().position(|s| s == word).unwrap();
     assert!(position("見たり") < position("3人"), "{shown:?}");
 }
+
+#[test]
+fn surname_candidates_on_the_first_page() {
+    use crate::composer::Composer;
+    let mut config = crate::config::Config::inert();
+    config.surnames_path = Some("resources/surnames.tsv".into());
+    let core = Rc::new(KkcCore::open_with_config(&config).unwrap());
+    for (keys, reading, wanted) in [
+        ("kyan", "きゃん", "喜屋武"),
+        ("iyonaga", "いよなが", "彌永"),
+        ("iyonagasann", "いよながさん", "彌永さん"),
+        ("iyonagasann", "いよながさん", "弥永さん"),
+        ("atariyamasama", "あたりやまさま", "當山様"),
+        ("iibamasann", "いいばまさん", "飯濱さん"),
+        ("kadosann", "かどさん", "角さん"),
+        ("kinosama", "きのさま", "木野様"),
+        ("kounosennsei", "こうのせんせい", "河野先生"),
+        ("saitousann", "さいとうさん", "齋藤さん"),
+    ] {
+        let mut c = Composer::new(RustEngine::with_core(core.clone()).with_judge(no_judge), crate::deps::ProdLexicon);
+        c.push_input(keys, reading, "");
+        assert!(c.begin_conversion());
+        let list: Vec<_> = c.candidates().iter().map(|x| x.text.as_str()).collect();
+        assert!(list.iter().take(9).any(|&s| s == wanted), "{wanted}: {list:?}");
+        assert_eq!(list.iter().filter(|&&s| s == wanted).count(), 1);
+    }
+}
+
+#[test]
+fn surname_before_teacher_beats_a_spurious_split() {
+    let mut engine = ime_engine();
+    for (reading, wanted) in [("こうのせんせい。", "河野先生。"), ("こうのせんせい", "河野先生"), ("なかのせんせい", "中野先生"), ("がっこうのせんせい", "学校の先生"), ("ひろい", "広い")] {
+        assert_eq!(engine.convert(1, reading)[0], wanted);
+    }
+}
+
+#[test]
+fn ordinary_words_keep_their_positions_ahead_of_a_rare_surname() {
+    use crate::composer::Composer;
+    let candidates = |config: &crate::config::Config| {
+        let core = Rc::new(KkcCore::open_with_config(config).unwrap());
+        let mut c = Composer::new(RustEngine::with_core(core).with_judge(no_judge), crate::deps::ProdLexicon);
+        c.push_input("sennseki", "せんせき", "");
+        assert!(c.begin_conversion());
+        c.candidates().iter().map(|x| x.text.clone()).collect::<Vec<_>>()
+    };
+    let mut config = crate::config::Config::inert();
+    let before = candidates(&config);
+    config.surnames_path = Some("resources/surnames.tsv".into());
+    let after = candidates(&config);
+    assert!(after.iter().any(|s| s == "仙石"));
+    assert_eq!(before[..9], after[..9]);
+    assert_eq!(before.last(), after.last());
+}
