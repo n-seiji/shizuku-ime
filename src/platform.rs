@@ -357,7 +357,7 @@ pub fn lossy_string(string: &NSString) -> String {
 pub fn preceding_text(client: &AnyObject, deadline: std::time::Instant) -> Option<String> {
     // IMK の同期呼び出しは途中で止められないため、期限を過ぎたら次の問い合わせを送らない。
     let expired = || std::time::Instant::now() >= deadline;
-    const LIMIT: usize = 100;
+    const LIMIT: usize = crate::context::MAX_CHARS;
     let responds = sel!(respondsToSelector:);
     let selected = sel!(selectedRange);
     let substring = sel!(attributedSubstringFromRange:);

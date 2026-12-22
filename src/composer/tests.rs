@@ -4349,3 +4349,22 @@ fn 長音の組み替えのあと複数かなの末尾を_backspaceで消して�
         }
     }
 }
+
+#[test]
+fn url_does_not_force_an_english_prefix() {
+    let link = format!("https://example.org/{}?page=2&sort=date ", "path/".repeat(24));
+    let clipped = &link[link.len() - crate::context::MAX_CHARS..];
+    for context in [clipped, "https://example.org/path?q=x ", "HTTP://example.org ", "参照：https://example.org ", "www.example.org "] {
+        let mut c = dev_composer(context, true);
+        type_keys(&mut c, "me");
+        assert_eq!(c.preedit(), "め", "{context}");
+        c.flush_romaji_for_commit();
+        assert_eq!(c.commit().text, "め");
+    }
+    let sentence = format!("{}git ", "word ".repeat(20));
+    for context in ["https://example.org git ", &sentence[sentence.len() - crate::context::MAX_CHARS..]] {
+        let mut c = dev_composer(context, false);
+        type_keys(&mut c, "me");
+        assert_eq!(c.preedit(), "me");
+    }
+}

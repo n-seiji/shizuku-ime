@@ -478,7 +478,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.english_context = if context::at_line_start(context) {
             english_app
         } else {
-            context.split_whitespace().next_back().is_some_and(|word| {
+            context::last_language_word(context).is_some_and(|word| {
                 (context.ends_with([' ', '.']) && word.is_ascii() && word.bytes().any(|b| b.is_ascii_alphabetic()))
                     || word.strip_suffix('-').is_some_and(|w| self.lexicon.is_dev_word(w))
             })
@@ -1079,16 +1079,21 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             .find_map(|(i, segment)| {
                 len += segment.keys().len();
                 let rest = &raw[len..];
-                if i == 0 || rest.len() < 3 || !english_split::can_precede_noun(segment.reading()) {
+                if rest.len() < 3 || !english_split::can_precede_noun(segment.reading(), i > 0) {
                     return None;
                 }
                 english_split::dev_head_len(rest, |w| w.len() >= 3 && self.lexicon.is_dev_word(w))
+                    // 名詞を先に確定すると助詞から始まる。deserialize の de などは切らない。
+                    .filter(|&end| i > 0 || !self.lexicon.is_english_prefix(&raw[..len + end]))
                     .map(|_| (&self.segments[..=i], rest))
             })?;
         let plain = || english_split::Split { head: rest.to_owned(), tail: Vec::new(), pending: String::new() };
         let split = if self.is_english_word_raw(rest) {
             // 「荷物がとど…」のように後続がかなだけで読める間は、日本語の続きを優先する。
-            if !self.has_romaji() && !self.has_ascii_kana() {
+            if !self.has_romaji() && !self.has_ascii_kana()
+                && (prefix.len() > 1 || self.engine.has_reading(&self.hiragana)
+                    || self.hiragana.strip_prefix(prefix[0].reading()).is_some_and(|kana| self.engine.has_reading(kana)))
+            {
                 return None;
             }
             plain()
@@ -2077,6 +2082,17 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             return false;
         }
         self.split_origin = None;
+        // 英字で見えている末尾は、裏のかな (ve → ゔぇ、ge → げ) でなく打鍵を 1 文字戻す。
+        if self.is_kana_editing() && !self.has_romaji()
+            && let Some(Segment::Kana { keys, .. }) = self.segments.last()
+            && keys.len() > 1 && keys.bytes().all(|b| b.is_ascii_lowercase())
+            && self.shown_split().is_some_and(|s| s.display().ends_with(keys))
+        {
+            self.romaji.set_buffer(&keys[..keys.len() - 1]);
+            self.segments.pop();
+            self.refresh();
+            return true;
+        }
         // 組み替えた略語を含む組成は、句読点を足して Typing::Kana に戻っていても、英字入力 (Literal / Mixed) として消し、打鍵のとおり判定し直す。
         let acronym = matches!(self.stage, Stage::Editing) && self.romaji.buffer().is_empty() && self.has_folded_acronym();
         // 略語のあとのかなは、打った小文字に戻してから 1 打鍵消し、もう一度判定する。

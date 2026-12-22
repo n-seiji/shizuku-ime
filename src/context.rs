@@ -11,7 +11,7 @@ use crate::kkc::tail::Tail;
 /// 覚えるアプリの数。使った順に新しい 10 個。
 const MAX_APPS: usize = 10;
 /// 1 アプリで覚える文字数 (後ろから残す)。文字で持つのはこの量で、審判が使うのは後ろの `judge::CONTEXT_TOKENS` (32 トークン) だけ。
-const MAX_CHARS: usize = 100;
+pub(crate) const MAX_CHARS: usize = 100;
 /// 最後の入力からこれだけ経つと、別の作業と見て文脈を捨てる。`Instant` なので、スリープの間は数えない (起動中の 12 時間)。
 const STALE_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
 
@@ -196,6 +196,19 @@ fn current_line(context: &str) -> &str {
 /// true なら、半角で書いている最中と見て `! ? ( ) { } . , : ;` を半角のまま入れる。
 pub fn ends_ascii(context: &str) -> bool {
     current_line(context).trim_end().chars().next_back().is_some_and(|c| c.is_ascii() && !c.is_ascii_control())
+}
+
+/// 日本語の文にも貼るリンクは言語の手がかりから外す。取得範囲いっぱいに
+/// 空白なしで続く語も、先頭のスキームが切れたリンクと区別できない。
+pub fn last_language_word(context: &str) -> Option<&str> {
+    let line = current_line(context);
+    let word = line.split_whitespace().next_back()?;
+    if word.contains("://") || word.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www."))
+        || (line.trim_end() == word && line.encode_utf16().count() >= MAX_CHARS)
+    {
+        return None;
+    }
+    Some(word)
 }
 
 /// 今の行で閉じられていない開き括弧 (`(` か `（`) のうち、いちばん内側のもの。閉じ括弧は幅によらず直前の開き括弧と対にする。
