@@ -1186,3 +1186,29 @@ fn 取得できないか遅れたときは記憶した文節を使い遅い問�
     }
     assert_eq!(client.reads.get(), 3);
 }
+
+#[test]
+fn 英単語を確定しても同じ入力欄の日本語を判定に使う() {
+    let client = RecClient::default();
+    client.set_bundle(Some("app.mixed"));
+    client.before.replace(Some(format!("例 https://example.org/{} ", "a".repeat(160))));
+    let env = RecEnv::default();
+    env.set_live_conversion(true);
+    let lexicon = FakeLexicon::default()
+        .with_dev_word(|w| w == "git")
+        .with_english_prefix(|p| ["git", "merge"].iter().any(|w| w.starts_with(p)));
+    let memory = lexicon.memory();
+    let session = Session::new(Composer::new(RustEngine::new(), lexicon), memory, ConversionMode::Live);
+    let c = Controller::new(1, session, HookPanel::default(), env);
+    rec_type(&c, &client, "git");
+    rec_press(&c, &client, Key::Space, " ");
+    rec_type(&c, &client, "me");
+    assert_eq!(context_of("app.mixed"), "git ");
+    assert_eq!(client.reads.get(), 1);
+    assert_eq!(&*client.marked.borrow(), "め");
+    c.on_mouse_down(client.clone());
+    client.before.replace(Some("Please ".into()));
+    rec_type(&c, &client, "me");
+    assert_eq!(&*client.marked.borrow(), "me");
+    assert_eq!(client.reads.get(), 2);
+}

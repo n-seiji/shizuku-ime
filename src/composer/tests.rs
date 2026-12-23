@@ -4368,3 +4368,26 @@ fn url_does_not_force_an_english_prefix() {
         assert_eq!(c.preedit(), "me");
     }
 }
+
+#[test]
+fn language_follows_the_phrase_around_links_and_product_names() {
+    for (context, expected) in [
+        ("See https://example.org ", "me"),
+        ("Please check https://example.org/a https://example.org/b ", "me"),
+        ("Please check GitHub ", "me"),
+        ("この機能は GitHub ", "め"),
+        ("この機能は GitHub Actions ", "め"),
+        ("詳しくは https://example.org GitHub ", "め"),
+        ("この機能は GitHub https://example.org ", "め"),
+        ("今日は。Please check GitHub ", "me"),
+        ("日本語から we use GitHub ", "me"),
+        ("Please check GitHub\n説明は API ", "め"),
+        ("See https://example.org\n", "め"),
+    ] {
+        let mut c = dev_composer(context, false);
+        type_keys(&mut c, "me");
+        assert_eq!(c.preedit(), expected, "{context}");
+        c.flush_romaji_for_commit();
+        assert_eq!(c.commit().text, expected, "{context}");
+    }
+}

@@ -475,14 +475,11 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     pub fn set_language_context(&mut self, context: &str, english_app: bool) {
-        self.english_context = if context::at_line_start(context) {
-            english_app
-        } else {
-            context::last_language_word(context).is_some_and(|word| {
-                (context.ends_with([' ', '.']) && word.is_ascii() && word.bytes().any(|b| b.is_ascii_alphabetic()))
-                    || word.strip_suffix('-').is_some_and(|w| self.lexicon.is_dev_word(w))
-            })
-        };
+        self.english_context = context::english_lead(context, english_app).is_some_and(|lead| {
+            let Some(word) = context::current_line(lead).split_whitespace().next_back() else { return true };
+            (context.ends_with([' ', '.']) && word.is_ascii() && word.bytes().any(|b| b.is_ascii_alphabetic()))
+                || word.strip_suffix('-').is_some_and(|w| self.lexicon.is_dev_word(w))
+        });
     }
 
     pub fn set_live(&mut self, live: bool) {

@@ -12,6 +12,8 @@ use crate::kkc::tail::Tail;
 const MAX_APPS: usize = 10;
 /// 1 アプリで覚える文字数 (後ろから残す)。文字で持つのはこの量で、審判が使うのは後ろの `judge::CONTEXT_TOKENS` (32 トークン) だけ。
 pub(crate) const MAX_CHARS: usize = 100;
+/// URL が通常の取得範囲に収まらないときだけ、手前の文章を含めて読む上限。
+pub(crate) const LINK_LIMIT: usize = 512;
 /// 最後の入力からこれだけ経つと、別の作業と見て文脈を捨てる。`Instant` なので、スリープの間は数えない (起動中の 12 時間)。
 const STALE_AFTER: Duration = Duration::from_secs(12 * 60 * 60);
 
@@ -75,6 +77,14 @@ pub struct ContextStore {
     entries: Vec<Entry>,
 }
 
+/// 末尾の MAX_CHARS 文字を残し、削ったバイト数を返す。
+pub(crate) fn append_bounded(buffer: &mut String, text: &str) -> usize {
+    buffer.push_str(text);
+    let Some((cut, _)) = buffer.char_indices().rev().nth(MAX_CHARS - 1) else { return 0 };
+    buffer.drain(..cut);
+    cut
+}
+
 impl ContextStore {
     /// `text` を `app` の文脈の末尾に足す。改行は文の切れ目として残す (素通しの Backspace と数が合うよう、続く改行も全部残す)。
     /// `tail` は足した文字列が engine の候補で終わるときだけ Some。足すたびに置き換わるので、素通しの文字 (None) は前の `tail` を消す。
@@ -96,12 +106,9 @@ impl ContextStore {
             entry.push_vote(english);
         }
         entry.starts.push(entry.text.len());
-        entry.text.push_str(text);
         entry.tail = tail;
-        let extra = entry.text.chars().count().saturating_sub(MAX_CHARS);
-        if extra > 0 {
-            let cut = entry.text.char_indices().nth(extra).map_or(entry.text.len(), |(i, _)| i);
-            entry.text.drain(..cut);
+        let cut = append_bounded(&mut entry.text, text);
+        if cut > 0 {
             entry.starts.retain(|&start| start >= cut);
             entry.starts.iter_mut().for_each(|start| *start -= cut);
         }
@@ -188,7 +195,7 @@ pub fn with<T>(f: impl FnOnce(&mut ContextStore) -> T) -> T {
 }
 
 /// 文脈の最後の行 (最後の改行より後ろ)。新しい行の頭では空になる。
-fn current_line(context: &str) -> &str {
+pub(crate) fn current_line(context: &str) -> &str {
     context.rsplit('\n').next().unwrap_or("")
 }
 
@@ -198,17 +205,42 @@ pub fn ends_ascii(context: &str) -> bool {
     current_line(context).trim_end().chars().next_back().is_some_and(|c| c.is_ascii() && !c.is_ascii_control())
 }
 
-/// 日本語の文にも貼るリンクは言語の手がかりから外す。取得範囲いっぱいに
-/// 空白なしで続く語も、先頭のスキームが切れたリンクと区別できない。
-pub fn last_language_word(context: &str) -> Option<&str> {
-    let line = current_line(context);
-    let word = line.split_whitespace().next_back()?;
-    if word.contains("://") || word.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www."))
-        || (line.trim_end() == word && line.encode_utf16().count() >= MAX_CHARS)
-    {
-        return None;
+pub(crate) fn is_link(word: &str) -> bool {
+    word.contains("://") || word.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("www."))
+}
+
+/// リンクそのものを採点すると、リンクの前の文がモデルの入力範囲から押し出される。
+pub fn language_context(context: &str) -> &str {
+    let mut lead = context;
+    for word in current_line(context).split_whitespace().rev() {
+        if !is_link(word) {
+            // 空白のない長い語は、先頭が取得範囲から切れたリンクと区別できない。
+            if lead.trim_end() == word && lead.encode_utf16().count() >= MAX_CHARS {
+                return "";
+            }
+            break;
+        }
+        lead = &lead[..lead.trim_end().len() - word.len()];
     }
-    Some(word)
+    lead
+}
+
+/// 日本語の直後は製品名やコマンドだけで英語に切り替えない。
+/// 続く語列に英文でよく使う語があれば、途中で英語に移ったと判断する。
+pub fn english_lead(context: &str, english_app: bool) -> Option<&str> {
+    let lead = language_context(context);
+    let line = current_line(lead);
+    if line.trim().is_empty() {
+        return (english_app && at_line_start(context)).then_some(lead);
+    }
+    let sentence = line.rsplit(['。', '！', '？']).next()?;
+    if let Some((_, rest)) = sentence.rsplit_once(is_japanese) {
+        let mut words = rest.split_whitespace().filter(|w| !is_link(w) && w.bytes().any(|b| b.is_ascii_alphabetic()));
+        if words.clone().nth(1).is_none() || !words.any(|w| crate::loanword::is_common_english(&w.to_ascii_lowercase())) {
+            return None;
+        }
+    }
+    Some(lead)
 }
 
 /// 今の行で閉じられていない開き括弧 (`(` か `（`) のうち、いちばん内側のもの。閉じ括弧は幅によらず直前の開き括弧と対にする。

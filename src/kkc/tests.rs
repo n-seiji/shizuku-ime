@@ -1698,3 +1698,13 @@ fn url_does_not_favor_an_english_homophone() {
         assert!(!e.prefers_text("made", "まで"), "{context}");
     }
 }
+
+#[test]
+fn english_comparison_uses_the_phrase_before_the_link() {
+    let mut e = ime_engine().with_compare(margin_of_four);
+    e.set_context("See https://example.org/a?q=x ", None, false);
+    assert!(e.prefers_text("more", "漏れ"));
+    assert_eq!(COMPARED.with(|c| c.borrow().last().unwrap().0.clone()), "See ");
+    e.set_context("この機能は GitHub ", None, true);
+    assert!(!e.prefers_text("more", "漏れ"));
+}
