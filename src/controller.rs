@@ -75,6 +75,13 @@ impl Drop for FlagGuard<'_> {
     }
 }
 
+/// ホストの文章は連続入力の間だけ使い、アプリ別の履歴には入れない。
+enum CursorContext {
+    Unread,
+    History,
+    Active(String),
+}
+
 /// L / M の既定は本番の語彙と記憶。テストだけが fake に差し替える。
 pub struct Controller<C, P, E, L: Lexicon = ProdLexicon, M: EnglishMemory = ProdMemory> {
     /// トレース用の通し番号 (コントローラの見分け)。
@@ -88,7 +95,7 @@ pub struct Controller<C, P, E, L: Lexicon = ProdLexicon, M: EnglishMemory = Prod
     /// 候補パネルがハイライトしている行。パネルの行番号 API は使えないので、こちらで追跡する。
     panel_line: Cell<usize>,
     suggestion: RefCell<Option<String>>,
-    needs_context: Cell<bool>,
+    cursor_context: RefCell<CursorContext>,
     retry_context_after: Cell<Option<Instant>>,
     /// クライアントの bundle id。コントローラは 1 つのクライアントに付くので、最初に取れたものを使い回す。
     /// 取れなかったときは入れず、次の機会に取り直す。
@@ -106,7 +113,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
             syncing: Cell::new(false),
             panel_line: Cell::new(0),
             suggestion: RefCell::new(None),
-            needs_context: Cell::new(true),
+            cursor_context: RefCell::new(CursorContext::Unread),
             retry_context_after: Cell::new(None),
             bundle_id: OnceCell::new(),
         }
@@ -148,7 +155,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
     fn on_key(&self, route: Route, client: C) -> bool {
         let handled = self.on_key_inner(route, client);
         if !handled {
-            self.needs_context.set(true);
+            self.cursor_context.replace(CursorContext::Unread);
         }
         self.sync_activity();
         handled
@@ -245,12 +252,12 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
 
     /// クリックなど、ホストがカーソルを動かす操作の前触れ。組成中なら確定する (処理済みとは返さず、ホストにクリックを渡す)。
     pub fn on_mouse_down(&self, client: C) {
-        self.needs_context.set(true);
+        self.cursor_context.replace(CursorContext::Unread);
         self.commit_if_composing(&client);
     }
 
     pub fn on_commit_composition(&self, client: Option<C>) {
-        self.needs_context.set(true);
+        self.cursor_context.replace(CursorContext::Unread);
         let gates = self.gates(client.as_ref());
         let effects = self.session.borrow_mut().commit_composition(&gates);
         self.run(effects, client.as_ref());
@@ -325,6 +332,14 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
     /// アプリに入った文字列を文脈に足す。`tail` (最後の文節) は engine の候補で終わる確定のときだけ Some。
     fn remember(&self, text: &str, tail: Option<Tail>, client: Option<&C>) {
         if let Some(app) = self.context_app(client) {
+            if let CursorContext::Active(before) = &mut *self.cursor_context.borrow_mut() {
+                // 長いリンクの手前まで読んだ場合も、次の確定で元の文章を押し出さない。
+                if before.encode_utf16().count() > crate::context::MAX_CHARS {
+                    let end = crate::context::language_context(before).len();
+                    before.truncate(end);
+                }
+                crate::context::append_bounded(before, text);
+            }
             crate::context::with(|store| store.record(&app, text, tail, std::time::Instant::now()));
         }
     }
@@ -341,7 +356,6 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
     }
 
     fn read_context(&self, client: &C) -> Option<String> {
-        self.needs_context.set(false);
         let start = Instant::now();
         if self.retry_context_after.get().is_some_and(|retry| start < retry) {
             return None;
@@ -359,20 +373,31 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment, L: Lexicon, M: En
 
     fn start_context(&self, client: &C, key: Key, gates: &Gates) {
         if !gates.learning {
-            self.needs_context.set(true);
+            self.cursor_context.replace(CursorContext::Unread);
             self.session.borrow_mut().set_context("", None, false);
             return;
         }
         let (mut context, mut tail, english_app) = self.context_state(Some(client));
-        if self.needs_context.get() && self.bundle_id.get().is_some()
-            && matches!(key, Key::Letter { .. } | Key::Punct | Key::Mark | Key::Hyphen)
-            && let Some(before) = self.read_context(client)
-        {
-            let suffix = tail.as_ref().and_then(Tail::surface).unwrap_or(&context);
-            if tail.is_none() || suffix.is_empty() || !before.ends_with(suffix) {
-                tail = crate::kkc::particle_tail(&before);
+        let unread = match &*self.cursor_context.borrow() {
+            CursorContext::Unread => true,
+            CursorContext::History => false,
+            CursorContext::Active(before) => {
+                context.clone_from(before);
+                false
             }
-            context = before;
+        };
+        if unread && self.bundle_id.get().is_some()
+            && matches!(key, Key::Letter { .. } | Key::Punct | Key::Mark | Key::Hyphen)
+        {
+            self.cursor_context.replace(CursorContext::History);
+            if let Some(before) = self.read_context(client) {
+                self.cursor_context.replace(CursorContext::Active(before.clone()));
+                let suffix = tail.as_ref().and_then(Tail::surface).unwrap_or(&context);
+                if tail.is_none() || suffix.is_empty() || !before.ends_with(suffix) {
+                    tail = crate::kkc::particle_tail(&before);
+                }
+                context = before;
+            }
         }
         self.session.borrow_mut().set_context(&context, tail, english_app);
     }
@@ -482,7 +507,7 @@ impl<C: TextClient + Clone, P: CandidatePanel, E: Environment> Controller<C, P, 
             }
             Err(_) => self.env.log("reset_after_panic: session is borrowed, not recreated"),
         }
-        self.needs_context.set(true);
+        self.cursor_context.replace(CursorContext::Unread);
         self.suggestion.take();
         self.panel.hide();
         self.syncing.set(false);

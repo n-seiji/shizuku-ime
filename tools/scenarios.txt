@@ -1944,3 +1944,15 @@ domineito<enter>	どみねいと
 <live>same<space><enter>	サメ
 <live>pretti<enter>	pretti
 <live>nimotugatodo<enter>	荷物がとど
+# 直前の名詞を確定していても、助詞の後ろで開発用語に戻れる
+<live>moapprove<enter>	もapprove
+<live>komennto<enter>moapprovemo<enter>	コメントもapproveも
+<live>komenntomoapprovemo<enter>	コメントもapproveも
+<live>momerge<enter>	もmerge
+<live>nideploy<enter>	にdeploy
+<live>moapprove<bs>e<enter>	もapprove
+<live>moapprovemo<F10><enter>	moapprovemo
+<live>deserializewo<enter>	deserializeを
+<live>momerge<bs>e<enter>	もmerge
+<live>morelease<enter>	もrelease
+<live>mocache<enter>	もcache

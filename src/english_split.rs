@@ -531,8 +531,8 @@ fn is_particle(tail: &[(String, String)], pending: &str) -> bool {
 }
 
 /// 助詞の後ろと形容詞の連体形の語尾。名詞の途中で英単語を拾わないための境界。
-pub fn can_precede_noun(kana: &str) -> bool {
-    kana == "い" || PARTICLES.contains(&kana)
+pub fn can_precede_noun(kana: &str, has_prefix: bool) -> bool {
+    (has_prefix && kana == "い") || PARTICLES.contains(&kana)
 }
 
 pub fn dev_head_len(raw: &str, dev: impl Fn(&str) -> bool) -> Option<usize> {

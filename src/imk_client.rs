@@ -180,6 +180,35 @@ mod tests {
     }
 
     #[test]
+    fn long_link_keeps_its_leading_phrase_without_reading_past_the_caret() {
+        let url = format!("https://example.org/{}?ref=123 ", "a".repeat(160));
+        for lead in ["See ", "詳しくは "] {
+            let before = format!("{lead}{url}");
+            let (host, client) = make_fake(FakeState {
+                document: format!("{before}後"),
+                selection: NSRange::new(before.encode_utf16().count(), 0),
+                ..FakeState::new()
+            });
+            let text = client.preceding_text(Instant::now() + Duration::from_secs(1)).unwrap();
+            assert_eq!(crate::context::language_context(&text), lead);
+            assert_eq!(host.ivars().calls.borrow().len(), 2);
+        }
+    }
+
+    #[test]
+    fn ordinary_text_needs_only_one_substring_request() {
+        let document = "Please review this change. ".repeat(12);
+        let (host, client) = make_fake(FakeState {
+            selection: NSRange::new(document.len(), 0),
+            document,
+            ..FakeState::new()
+        });
+        let text = client.preceding_text(Instant::now() + Duration::from_secs(1)).unwrap();
+        assert_eq!(text.len(), 100);
+        assert_eq!(host.ivars().calls.borrow().len(), 1);
+    }
+
+    #[test]
     fn slow_selection_skips_the_substring_request() {
         let (host, client) = make_fake(FakeState {
             document: "前".into(),

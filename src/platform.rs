@@ -357,7 +357,7 @@ pub fn lossy_string(string: &NSString) -> String {
 pub fn preceding_text(client: &AnyObject, deadline: std::time::Instant) -> Option<String> {
     // IMK の同期呼び出しは途中で止められないため、期限を過ぎたら次の問い合わせを送らない。
     let expired = || std::time::Instant::now() >= deadline;
-    const LIMIT: usize = 100;
+    const LIMIT: usize = crate::context::MAX_CHARS;
     let responds = sel!(respondsToSelector:);
     let selected = sel!(selectedRange);
     let substring = sel!(attributedSubstringFromRange:);
@@ -378,9 +378,29 @@ pub fn preceding_text(client: &AnyObject, deadline: std::time::Instant) -> Optio
         return Some(String::new());
     }
     let count = caret.location.min(LIMIT);
-    let range = NSRange::new(caret.location - count, count);
+    let start = caret.location - count;
+    let text = read_substring(client, NSRange::new(start, count))?;
+    let token = text.trim_end();
+    if start == 0 || token.is_empty() || !token.bytes().all(|b| b.is_ascii_graphic()) || expired() {
+        return Some(text);
+    }
+    // URL の先頭まで戻れた場合だけ、リンクの前の文章を判定に使う。
+    let extra = start.min(crate::context::LINK_LIMIT - count);
+    if let Some(mut extended) = read_substring(client, NSRange::new(start - extra, extra)) {
+        extended.push_str(&text);
+        if extended.split_whitespace().next_back().is_some_and(crate::context::is_link) {
+            return Some(extended);
+        }
+    }
+    Some(text)
+}
+
+fn read_substring(client: &AnyObject, range: NSRange) -> Option<String> {
+    let substring = sel!(attributedSubstringFromRange:);
+    let count = range.length;
     let (string, length, copy) = (sel!(string), sel!(length), sel!(getCharacters:range:));
-    let mut units = [0u16; LIMIT];
+    let mut units = [0u16; crate::context::LINK_LIMIT];
+    if count > units.len() { return None; }
     let out = units.as_mut_ptr();
     let local = NSRange::new(0, count);
     // SAFETY: IMKTextInput は NSAttributedString (+0、nil 可) を返す。string は NSString (+0)。

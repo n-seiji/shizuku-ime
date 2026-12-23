@@ -4349,3 +4349,45 @@ fn 長音の組み替えのあと複数かなの末尾を_backspaceで消して�
         }
     }
 }
+
+#[test]
+fn url_does_not_force_an_english_prefix() {
+    let link = format!("https://example.org/{}?page=2&sort=date ", "path/".repeat(24));
+    let clipped = &link[link.len() - crate::context::MAX_CHARS..];
+    for context in [clipped, "https://example.org/path?q=x ", "HTTP://example.org ", "参照：https://example.org ", "www.example.org "] {
+        let mut c = dev_composer(context, true);
+        type_keys(&mut c, "me");
+        assert_eq!(c.preedit(), "め", "{context}");
+        c.flush_romaji_for_commit();
+        assert_eq!(c.commit().text, "め");
+    }
+    let sentence = format!("{}git ", "word ".repeat(20));
+    for context in ["https://example.org git ", &sentence[sentence.len() - crate::context::MAX_CHARS..]] {
+        let mut c = dev_composer(context, false);
+        type_keys(&mut c, "me");
+        assert_eq!(c.preedit(), "me");
+    }
+}
+
+#[test]
+fn language_follows_the_phrase_around_links_and_product_names() {
+    for (context, expected) in [
+        ("See https://example.org ", "me"),
+        ("Please check https://example.org/a https://example.org/b ", "me"),
+        ("Please check GitHub ", "me"),
+        ("この機能は GitHub ", "め"),
+        ("この機能は GitHub Actions ", "め"),
+        ("詳しくは https://example.org GitHub ", "め"),
+        ("この機能は GitHub https://example.org ", "め"),
+        ("今日は。Please check GitHub ", "me"),
+        ("日本語から we use GitHub ", "me"),
+        ("Please check GitHub\n説明は API ", "め"),
+        ("See https://example.org\n", "め"),
+    ] {
+        let mut c = dev_composer(context, false);
+        type_keys(&mut c, "me");
+        assert_eq!(c.preedit(), expected, "{context}");
+        c.flush_romaji_for_commit();
+        assert_eq!(c.commit().text, expected, "{context}");
+    }
+}

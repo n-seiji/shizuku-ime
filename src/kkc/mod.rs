@@ -883,13 +883,14 @@ impl CandidateEngine for RustEngine {
     /// 英語を打つアプリでは、行頭 (空の行・インデントだけ) でも聞く。行の途中が日本語のときは聞かない。
     /// 審判が使えない・失敗したときは false (engine の順のまま)。
     fn prefers_text(&mut self, text: &str, over: &str) -> bool {
-        (crate::context::ends_ascii(&self.context) || (self.english_app && crate::context::at_line_start(&self.context)))
-            && (self.compare)(&self.context, text, over).is_some_and(|diff| diff >= MARGIN)
+        let Some(lead) = crate::context::english_lead(&self.context, self.english_app) else { return false };
+        (crate::context::at_line_start(lead) || crate::context::ends_ascii(lead))
+            && (self.compare)(lead, text, over).is_some_and(|diff| diff >= MARGIN)
     }
 
     /// 英字より読みの方が文として自然か。審判が使えない・失敗したときは false (英語のまま)。
     fn rejects_english(&mut self, raw: &str, reading: &str) -> bool {
-        (self.compare)(&self.context, raw, reading).is_some_and(|diff| diff <= -VETO_MARGIN)
+        (self.compare)(crate::context::language_context(&self.context), raw, reading).is_some_and(|diff| diff <= -VETO_MARGIN)
     }
 
     fn words(&self, revision: u64, index: usize) -> Option<Vec<(String, String)>> {

@@ -27,7 +27,7 @@ Marked text follows the host cursor, so these commit first (`Controller::commit_
 
 ## Text before the caret
 
-`Client::preceding_text` reads at most 100 UTF-16 units before the insertion point via IMKTextInput's `selectedRange` and `attributedSubstringFromRange:`. A caret at the start returns an empty string. A selection, unsupported access, an exception, or a different returned length gives `None`. The IMK bridge never logs or saves the text. Cursor and substring requests share an 8 ms deadline. In-flight synchronous calls cannot be interrupted. Skip further requests after the deadline, discard late replies, and suppress reads for one second on that controller.
+`Client::preceding_text` normally reads up to 100 UTF-16 units before the insertion point via IMKTextInput's `selectedRange` and `attributedSubstringFromRange:`. If a single ASCII token fills that window, one additional substring request within the same deadline can bring the total to 512 UTF-16 units. Keep the extra text only for a confirmed trailing link. A caret at the start returns an empty string. A selection, unsupported access, an exception, or a different returned length gives `None`. The IMK bridge never logs or saves the text. Cursor and substring requests share an 8 ms deadline. In-flight synchronous calls cannot be interrupted. Skip further requests after the deadline, discard late replies, and suppress reads for one second on that controller.
 
 ## Mouse down
 
