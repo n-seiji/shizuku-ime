@@ -23,6 +23,10 @@ pub const MID_SMALL_NUMBER: usize = 361;
 
 /// この値以下のスコアを持つエントリは無視する (`DicdataStore.threshold`)
 const THRESHOLD: f32 = -17.0;
+/// これより低い値 (-30 の旧字・異体字など) の語は `Elem::revived` でも戻さない。
+const REVIVE_MIN: f32 = -20.0;
+/// 戻した 1 字の語の値。1 字の語を捨てる境目 (`THRESHOLD` + 2)。
+const REVIVED_SINGLE: f32 = THRESHOLD + 2.0;
 
 /// 結合文字・正規化の影響を受けない (1 文字 = 1 grapheme、NFC で不変) と分かっている文字
 fn is_simple_char(c: char) -> bool {
@@ -72,13 +76,15 @@ pub struct Elem {
     pub removed: bool,
     /// 打ち間違いを補正した語か (`ruby` は打った読みで、表記は辞書の語のまま。`kkc::typo`)
     pub typo: bool,
+    /// `revived` で戻した語か。
+    pub revived: bool,
 }
 
 impl Elem {
     pub fn new(word: String, ruby: String, lcid: usize, rcid: usize, mid: usize, base: f32) -> Self {
         let word_len = count_graphemes(&word);
         let ruby_len = if ruby == word { word_len } else { count_graphemes(&ruby) };
-        let mut e = Self { word, ruby, lcid, rcid, mid, base, word_len, ruby_len, removed: false, typo: false };
+        let mut e = Self { word, ruby, lcid, rcid, mid, base, word_len, ruby_len, removed: false, typo: false, revived: false };
         e.removed = e.compute_removed();
         e
     }
@@ -88,6 +94,16 @@ impl Elem {
         let mut e = Self::new(self.word.clone(), typed, self.lcid, self.rcid, self.mid, self.value() - penalty);
         e.typo = true;
         e
+    }
+
+    /// `removed` で捨てる語のうち、漢字で始まる語を使えるようにする (IME だけ)。辞書は頻度の分からない語に下限 (-18.2 付近) の値を付けていて、図形・夜 (ヨ)・端のような普通の語もそこにある。
+    /// 使うのは審判が採点できるときだけ (`RustEngine::convert_inner`)。審判がなければ値で並べるしかなく、椴 のような語が とど の上に来る。
+    /// 1 字の語は、捨てる境目の値にそろえる: 下限のままでは同音の語に負けて、審判にかかる経路に残らない。2 音以下の 2 字以上の語は、戻すと候補が増えるだけで打鍵は減らなかったので戻さない。
+    /// 戻さない語なら `None`。
+    pub fn revived(&self) -> Option<Self> {
+        let single = self.word_len == 1;
+        let usable = self.removed && self.value() >= REVIVE_MIN && (single || self.ruby_len >= 3) && self.word.starts_with(is_kanji);
+        usable.then(|| Self { base: if single { REVIVED_SINGLE } else { self.base }, removed: false, revived: true, ..self.clone() })
     }
 
     /// `DicdataElement.value()`: `min(0, base + adjust)`。`adjust` は常に 0 なので持たない。
@@ -252,6 +268,17 @@ mod tests {
         assert!(mk("あ", -16.0).removed);
         // 同じ値でも 3 文字なら penalty = -0.667 で残る
         assert!(!mk("あいう", -16.0).removed);
+    }
+
+    #[test]
+    fn 捨てた漢字の語だけを戻し_1字の語は境目の値にそろえる() {
+        let mk = |w: &str, r: &str, v| Elem::new(w.into(), r.into(), 1, 1, 1, v).revived().map(|e| (e.removed, e.value()));
+        assert_eq!(mk("図形", "ズケイ", -18.2), Some((false, -18.2)));
+        assert_eq!(mk("夜", "ヨ", -18.2), Some((false, -15.0)));
+        assert_eq!(mk("橋", "ハシ", -9.5), None, "捨てていない語は変えない");
+        assert_eq!(mk("階", "ハシ", -30.0), None, "旧字などの値は戻さない");
+        assert_eq!(mk("ズケイ", "ズケイ", -18.2), None, "かなの語は戻さない");
+        assert_eq!(mk("世画", "ヨガ", -18.2), None, "2 音以下の 2 字の語は戻さない");
     }
 
     #[test]

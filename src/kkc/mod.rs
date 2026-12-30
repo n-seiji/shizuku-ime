@@ -66,7 +66,7 @@ const TOP_N: usize = 15;
 const MAX_SHOWN: usize = 30;
 
 /// 審判が動くときだけ、`Limits::full` に入らなかった全文候補から足して採点する数。審判がなければ、engine の順で下位の合成候補が並ぶだけなので使わない。
-const JUDGE_RESERVE: usize = 15;
+const JUDGE_RESERVE: usize = 20;
 
 /// 候補一覧を開くときに足す、文節を差し替えた候補 (`swap`) の最大数。審判にかける数で、engine の value が高い順。
 /// 8 と 24 は同じ結果で、4 では 9 文節のうち 1 文節少ない (dev の全文入力)。多くは表示に値しない合成なので、少ない方を採る。
@@ -677,8 +677,23 @@ impl RustEngine {
         self.convert_inner(hiragana, tail).entries
     }
 
-    /// `convert_from` の本体。間引く前の、表示順の候補と審判の合計、と、ラティスの全文経路 (数字経路では空)。
+    /// 辞書の値が低くて捨てる漢字の語 (`Elem::revived`) も入れて変換する。審判が採点できなかったときは、それらを入れずに変換し直す (値だけでは良し悪しが分からない)。
     fn convert_inner(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Inner {
+        let Some(core) = self.core.clone().filter(|c| c.judge_reserve > 0) else {
+            return self.convert_once(hiragana, tail);
+        };
+        core.cache.borrow_mut().revive = true;
+        let inner = self.convert_once(hiragana, tail);
+        core.cache.borrow_mut().revive = false;
+        if inner.entries.iter().any(|e| e.judge_total.is_some()) {
+            inner
+        } else {
+            self.convert_once(hiragana, tail)
+        }
+    }
+
+    /// `convert_from` の本体。間引く前の、表示順の候補と審判の合計、と、ラティスの全文経路 (数字経路では空)。
+    fn convert_once(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Inner {
         let Some(core) = &self.core else {
             return Inner::default();
         };
@@ -721,12 +736,15 @@ impl RustEngine {
         let pool = if plain.is_none() || carried_used { std::mem::take(&mut converted.pool) } else { Vec::new() };
         // 打ち間違いを補正した全文候補は別にして、打った読みのままの候補だけで main と同じ並びを作る。補正した候補は審判にかける枠として、その後ろに足す
         let (corrected, typed): (Vec<result::Cand>, Vec<result::Cand>) = std::mem::take(&mut converted.main).into_iter().partition(|c| c.source == result::Source::Full && c.is_corrected());
+        let (revived, typed): (Vec<result::Cand>, Vec<result::Cand>) = typed.into_iter().partition(|c| c.source == result::Source::Full && c.is_revived());
         converted.main = typed;
         let mut top: Vec<result::Cand> = converted.main[..converted.main.len().min(TOP_N)].to_vec();
         let katakana = dict::to_katakana(hiragana);
         let preferred = add_variants(core, &mut top, &katakana, body.map_or("", |b| &hiragana[b.len()..]), left);
         let compare_spellings = carried_used && corrected.is_empty() && preferred.is_empty();
         top.extend(corrected);
+        let revived_count = revived.len();
+        top.extend(revived);
         let head_len = top.len();
         // 数字から始まる語の候補や、頭を付けた変換の候補が上限を使い切っても、読みそのまま (ひらがな、カタカナ) は候補に残す。
         if let Some(plain) = plain.as_ref().filter(|_| has_digit_start_word || carried_used) {
@@ -740,7 +758,7 @@ impl RustEngine {
         let reserve_start = top.len();
         // 1 音の読みは同音の 1 語の一覧で、足りない全文候補はない。
         if katakana.chars().count() > 1 {
-            let reserve = judge_reserve(&pool, &top, core.judge_reserve);
+            let reserve = judge_reserve(&pool, &top, core.judge_reserve.saturating_sub(revived_count));
             top.extend(reserve);
         }
         let spelling = top.first()

@@ -1779,3 +1779,26 @@ fn 文脈で助詞と接尾辞を選び分ける() {
         }
     }
 }
+
+#[test]
+fn 辞書の値が下限の普通の語も_ime_では全文候補になる() {
+    let ime = KkcCore::open_with_config(&crate::config::Config::inert()).unwrap();
+    let parity = KkcCore::open().unwrap();
+    ime.cache.borrow_mut().revive = true;
+    let has = |core: &KkcCore, reading: &str, text: &str| core.convert_all(reading).pool.iter().any(|c| c.text == text);
+    for (reading, text) in [("ずけいをえがく", "図形を描く"), ("よがあける", "夜が明ける"), ("はしのはしをあるく", "橋の端を歩く")] {
+        assert!(has(&ime, reading, text), "{text}");
+        assert!(!has(&parity, reading, text), "azooKey と同じ経路は変えない: {text}");
+    }
+}
+
+#[test]
+fn 審判が採点できないときは捨てた語を戻さない() {
+    let listed = |judge: Judge| {
+        let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+        RustEngine::with_core(core).with_judge(judge).convert(1, "にもつがとど").contains(&"荷物が椴".to_string())
+    };
+    let engine_order: Judge = |_, texts, scores| Some(Judged { order: (0..texts.len()).collect(), totals: scores.iter().map(|&s| f64::from(s)).collect() });
+    assert!(!listed(no_judge));
+    assert!(listed(engine_order));
+}
