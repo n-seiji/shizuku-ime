@@ -1,5 +1,5 @@
 [tools]
-rust = "1.99.1"
+rust = "1.100.1"
 uv = "0.13.1"
 actionlint = "1.7.12"
 "cargo:cargo-about" = { version = "0.9.2", features = "cli" }
