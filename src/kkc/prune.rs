@@ -51,12 +51,18 @@ fn is_short_word(e: &elem::Elem) -> bool {
     (e.ruby_len <= SHORT_RUBY && e.word.chars().any(char::is_alphanumeric) && !kana_only) || (e.word_len == 1 && morae <= SHORT_RUBY && e.word.chars().all(elem::is_kanji))
 }
 
-/// 短い語の (読みの先頭からの音数, 表記)。同じ位置に同じ語があるかで、最良の候補と見比べる。
+/// 続きを打つ途中の活用形か (明日は空い|て、もう着い|た)。送り仮名があり、言い切りの形 (う段で終わる 増す 書く) ではない。
+fn is_unfinished_inflection(e: &elem::Elem) -> bool {
+    e.word.starts_with(elem::is_kanji) && e.word.ends_with(|c| elem::is_hiragana(c) && !"うくぐすつぬぶむる".contains(c))
+}
+
+/// 短い語の (読みの先頭からの音数, 表記)。末尾の語が活用の途中なら、続きしだいで正しいので数えない。同じ位置に同じ語があるかで、最良の候補と見比べる。
 pub(super) fn short_words(words: &[Rc<elem::Elem>]) -> Vec<(usize, &str)> {
     let mut at = 0;
     let mut found = Vec::new();
-    for w in words {
-        if is_short_word(w) {
+    for (i, w) in words.iter().enumerate() {
+        let unfinished = i + 1 == words.len() && is_unfinished_inflection(w);
+        if is_short_word(w) && !unfinished {
             found.push((at, w.word.as_str()));
         }
         at += w.ruby_len;
@@ -177,6 +183,18 @@ mod tests {
         assert!(is_short_word(&word("十", "ジュウ")), "漢数字も短い語 (五連絡 の 五 は ご の差し替え)");
         assert!(!is_short_word(&word("強", "キョウジ")), "3 拍");
         assert!(!is_short_word(&word("今日", "キョウ")), "2 字の語は 2 音まで");
+    }
+
+    #[test]
+    fn 活用の途中で終わる末尾の語は短い語と数えない() {
+        let found = |words: &[(&str, &str)]| {
+            let data: Vec<_> = words.iter().map(|w| word(w.0, w.1)).collect();
+            short_words(&data).into_iter().map(|(at, w)| (at, w.to_string())).collect::<Vec<_>>()
+        };
+        assert!(found(&[("明日", "アシタ"), ("は", "ハ"), ("空い", "アイ")]).is_empty());
+        assert!(found(&[("で", "デ"), ("買え", "カエ")]).is_empty());
+        assert_eq!(found(&[("確認", "カクニン"), ("し", "シ"), ("増す", "マス")]), [(5, "増す".to_string())], "言い切りの形");
+        assert_eq!(found(&[("着い", "ツイ"), ("は", "ハ")]), [(0, "着い".to_string())], "後ろに語が続く");
     }
 
     #[test]

@@ -80,9 +80,9 @@ fn 採点の途中で_panic_しても木を捨て_次の呼び出しは正しい
     assert_eq!(m.lock_work().cache.nodes.len(), 0, "壊れた木は捨てる");
     let got = m.score(&seqs).unwrap().0;
     for (g, w) in got.iter().zip(&want) {
-        assert!((g - w).abs() < 1e-3, "{got:?} {want:?}");
+        assert!((g.whole() - w.whole()).abs() < 1e-3, "{got:?} {want:?}");
     }
-    assert!(got.iter().all(|v| v.is_finite()));
+    assert!(got.iter().all(|v| v.whole().is_finite()));
 }
 
 #[test]
@@ -98,7 +98,7 @@ fn 毒されたロックでも_木を作り直して使える() {
     }));
     assert!(m.work.is_poisoned());
     let got = m.score(&seqs).unwrap().0;
-    assert!((got[0] - want[0]).abs() < 1e-3);
+    assert!((got[0].whole() - want[0].whole()).abs() < 1e-3);
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn real_judge() -> Option<Judge> {
 /// 文脈の下での審判だけの順位 (engine のスコアは同じとして)。
 fn judged_order(judge: &Judge, context: &str, texts: &[&str]) -> Vec<usize> {
     let (scores, unknown, _) = judge.score(context, texts).unwrap();
-    order_by_total(&combine(&vec![0.0; texts.len()], &floor_unknown(&scores, &unknown).unwrap()).unwrap())
+    rank(&vec![0.0; texts.len()], &scores, &unknown).unwrap().order
 }
 
 /// 実際の審判で、`text` の対数尤度 − `over` の対数尤度 (文脈なし)。
@@ -332,4 +332,13 @@ fn continuation_uses_only_a_scored_sequence() {
     assert_eq!(judge.continuation("", "ありがとうござ"), None);
     assert_eq!(judge.continuation("", "ありがとう"), None);
     assert_eq!(judge.continuation("", "ありがとうございます"), None);
+}
+
+#[test]
+fn 並びでは_eos_を軽く見て_間引き用の合計にはそのまま入れる() {
+    // 1 つ目は文末らしい形、2 つ目は続きがある形
+    let scores = [Score { text: -10.0, eos: -1.0 }, Score { text: -8.0, eos: -4.0 }];
+    let judged = rank(&[0.0, 0.0], &scores, &[false, false]).unwrap();
+    assert_eq!(judged.order, [1, 0]);
+    assert_eq!(judged.totals, [-11.0, -12.0]);
 }

@@ -14,6 +14,10 @@ paths:
 
 `src/judge.rs`: rinna/japanese-gpt2-xsmall (GPT-2), q8_0. `RustEngine::convert` reorders `Source::Full` by log-likelihood + engine score (live and Space).
 
+- EOS counts `RANK_EOS` in the order and in full in `Judged::totals`, because the pruning gaps were fitted on the full sum. Weights measured (1.0 / 0.75 / 0.5 / 0.25 / 0): `tools/typo/correct.tsv` live cost 394 / 385 / 346 / 386 / 401; engine-rank cost over 7177 dev chunks 2425 / 2407 / 2399 / 2408 / 2424. At 0.25 and below `deployhasita` turns into deploy端.
+- Tried and dropped: a judge weight of 1.2 or more against the engine score. Everyday typing improves a little, but dogfood breaks Slackに貼る -> 張る.
+
+
 - Small batches: NEON sdot (`platform::q8_dot_rows`); large: per-layer dequant + Accelerate sgemm. Shared-prefix KV cache across keys.
 - `judge::continuation` only reads a cached, scored sequence matching the context and marked text. Both softmax paths retain the top token when its probability reaches `MIN_PROBABILITY`. Only Japanese tokens of at least two characters qualify. A cold model, busy cache or miss returns no suggestion without running inference.
 - `preload` on a background thread; workers QOS_USER_INTERACTIVE. Keys before load: engine order.

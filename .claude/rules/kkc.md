@@ -80,6 +80,7 @@ Measured (dev corpus, 922 sentences, judge on; old = main at fe924d3; typist = `
 - Always kept: the top; one-word (`kaku` keeps 32); `Additional` (but not the combining-mark rule below); the hiragana or katakana reading (`append_tail` drops its `Additional` twin; pruning it lost みず). Ranks 2 and 3 (`PRUNE_KEEP`) go only when they swap in a short word and the judge total is `PRUNE_TOP_JUDGE_GAP` behind; the gap rules below do not apply to them.
 - Why not one gap: junk (賈詡にします) and rare real words (較正します) both sit 15 to 22 behind, at equal dictionary values (賈詡, 厚生 -12.1); the swapped word's reading length differs.
 - `is_short_word`: at most `SHORT_RUBY` kana of reading, with a letter, kanji, digit or katakana, not hiragana-only (not ます, 、; katakana so 確認しマス is strict); or one kanji read in 2 morae or fewer (a contracted sound counts as one mora: 強 供 教 in 山田さんは強休みです; 3-mora kun readings such as 兎 迎 薬 are ordinary words and stay out).
+- The last word does not count as short when it is an unfinished inflection (明日は空い, もう着い: kanji + okurigana, not ending in an う-row kana), because the rest is still to be typed. Exempting every okurigana word brings back 書くにします and 確認し増す.
 - A swap only if the best Full lacks it at that offset (`short_words`): shared 本 (ほんをこうせいします) is no swap.
 - Judged: `Judged.totals` from `judge::rerank` (engine + log-likelihood). Swap: drop beyond `PRUNE_JUDGE_GAP`; no swap: beyond `PRUNE_JUDGE_GAP_LONG`.
 - Corrected totals carry `JUDGE_EXTRA`: gap minus its value, competing mostly among themselves (intended).
