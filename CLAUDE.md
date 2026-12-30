@@ -12,18 +12,7 @@ This file is loaded into every session, so it holds only what every task needs. 
 - Committed kanji choices are not learned. Only the judge's context, the last committed clause (its connection id, reading and surface, in memory only; `Tail` is never logged) and the English memory carry over.
 - Never run `installer` against the real `~/Library/Input Methods` to test a package: it replaces the working install.
 
-## Checks
-
-`mise tasks` has the descriptions. These checks run headless, start no IME, and leave the installed Shizuku and its memory alone: `cargo test`, `cargo test --release` (debug assertions run only in the first), and `mise run` `scenarios`, `scenarios-learning`, `characterization`, `wysiwyg`, `dev-words`, `main-queue`, `kkc-compare`. Run them, fix what the change broke and run them again without asking. Warnings fail only in CI (`RUSTFLAGS=-Dwarnings`, `.github/workflows/ci.yml`), not in a local build.
-
-- `scripts/check-kkc.sh` (the CI gate) holds top-1/3/9 at 100% on `tools/golden/fresh.jsonl.gz` only; `typed.jsonl.gz` is already below (top-3 98.27%).
-- By hand, `./target/release/shizuku --simulate*` / `--kkc-*` need `SHIZUKU_DICTIONARY=$PWD/dictionary`.
-- `mise run dogfood` and `mise run typist` (`tools/typist/README.md`) record each run outside the repo. Before a `chore: release` commit, run dogfood and explain any broken clause or higher score.
-
-## A behaviour change is done when
-
-- a line in `tools/scenarios.txt` (or a unit test) shows the new behaviour, and the checks above pass;
-- the matching `.claude/rules/*.md` file records only what the code cannot say: a limit you chose to leave, a measurement, something tried and dropped, and why.
+For conversion changes and regression scoring, use [shizuku-score](.claude/skills/shizuku-score/SKILL.md). See [testing.md](.claude/rules/testing.md#checks) for shared checks.
 
 ## Map
 
