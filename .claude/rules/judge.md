@@ -15,7 +15,8 @@ paths:
 `src/judge.rs`: rinna/japanese-gpt2-xsmall (GPT-2), q8_0. `RustEngine::convert` reorders `Source::Full` by log-likelihood + engine score (live and Space).
 
 - EOS counts `RANK_EOS` in the order and in full in `Judged::totals`, because the pruning gaps were fitted on the full sum. Weights measured (1.0 / 0.75 / 0.5 / 0.25 / 0): `tools/typo/correct.tsv` live cost 394 / 385 / 346 / 386 / 401; engine-rank cost over 7177 dev chunks 2425 / 2407 / 2399 / 2408 / 2424. At 0.25 and below `deployhasita` turns into deploy端.
-- Tried and dropped: a judge weight of 1.2 or more against the engine score. Everyday typing improves a little, but dogfood breaks Slackに貼る -> 張る.
+- `SHORT_WEIGHT`: the order counts the judge twice when the shortest candidate has 4 to 9 characters (`SHORT_CHARS`). First candidates right with weight 2 against 1, by length, dev + everyday chunks: 5-6 +39/-20, 7-9 +22/-8, 10 and more +4/-1, 1-2 +9/-16. Typist everyday 194 -> 184, dev 3120 -> 3091. Weight 2 to 2.5 and other bounds give the same within 10 chunks; 3 is worse on dev.
+- Tried and dropped: a judge weight of 1.2 or more at every length. It breaks Slackに貼る -> 張る in dogfood (the two totals differ by 0.1), and long candidates gain nothing. Counting the likelihood gain over an empty context (4 weights), fitting the weights (linear and gradient boosting, cross-validated) and passing the English word on the left as context did not beat it either.
 
 
 - Small batches: NEON sdot (`platform::q8_dot_rows`); large: per-layer dequant + Accelerate sgemm. Shared-prefix KV cache across keys.

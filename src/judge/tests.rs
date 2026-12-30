@@ -342,3 +342,12 @@ fn 並びでは_eos_を軽く見て_間引き用の合計にはそのまま入�
     assert_eq!(judged.order, [1, 0]);
     assert_eq!(judged.totals, [-11.0, -12.0]);
 }
+
+#[test]
+fn 審判の重みを上げると_僅差のときだけ審判の順になる() {
+    let scores = [Score { text: -20.0, eos: -4.0 }, Score { text: -18.0, eos: -4.0 }];
+    let order = |engine: [f32; 2], weight: f64| rank_order(&engine, &scores, &[false, false], weight).unwrap();
+    assert_eq!(order([-10.0, -13.0], 1.0), [0, 1], "engine の差 3 が審判の差 2 より大きい");
+    assert_eq!(order([-10.0, -13.0], SHORT_WEIGHT), [1, 0], "審判の差は 4 になる");
+    assert_eq!(order([-10.0, -15.0], SHORT_WEIGHT), [0, 1], "engine の差が大きければ変わらない");
+}

@@ -30,6 +30,10 @@ const EOS: u32 = 2;
 /// 並べ替えで残す EOS の対数尤度の割合。確定の多くは文の途中なので、そのまま足すと、そこで文が終わる形が勝ちすぎる。
 /// 0 にすると、文末の「deployはした」が「deploy端」に負ける。
 const RANK_EOS: f64 = 0.5;
+/// 並べ替えで審判の点を `SHORT_WEIGHT` 倍にする、いちばん短い候補の字数。
+/// 3 字以下は審判の手がかりが少なく、語の頻度を持つ engine の方が当たる。10 字以上は倍にしても正解が増えず、僅差の同音語 (Slackに貼る / 張る) が入れ替わるだけ。
+const SHORT_CHARS: std::ops::RangeInclusive<usize> = 4..=9;
+const SHORT_WEIGHT: f64 = 2.0;
 /// これより長い系列 (トークン数) は審判にかけない。
 const MAX_TOKENS: usize = 200;
 /// 文脈 (直前に確定した文字列) として使うトークン数の上限。後ろ側を残す。
@@ -1031,16 +1035,29 @@ pub fn rerank(context: &str, texts: &[&str], engine_scores: &[f32]) -> Option<Ju
         return None;
     }
     let (scores, unknown) = score_texts(context, texts)?;
-    rank(engine_scores, &scores, &unknown)
+    rank_texts(texts, engine_scores, &scores, &unknown)
+}
+
+/// `rank` の並びを、短い候補 (`SHORT_CHARS`) では審判の重みを上げたものにする。
+fn rank_texts(texts: &[&str], engine_scores: &[f32], scores: &[Score], unknown: &[bool]) -> Option<Judged> {
+    let judged = rank(engine_scores, scores, unknown)?;
+    let shortest = texts.iter().map(|t| t.chars().count()).min()?;
+    if !SHORT_CHARS.contains(&shortest) {
+        return Some(judged);
+    }
+    Some(Judged { order: rank_order(engine_scores, scores, unknown, SHORT_WEIGHT)?, ..judged })
 }
 
 /// 審判の対数尤度 `scores` (`unknown` は未知トークンを含む入力) と engine のスコアから並べ替えの結果を作る。
 fn rank(engine_scores: &[f32], scores: &[Score], unknown: &[bool]) -> Option<Judged> {
-    let total = |part: fn(Score) -> f64| {
-        let part: Vec<f64> = scores.iter().copied().map(part).collect();
-        combine(engine_scores, &floor_unknown(&part, unknown)?)
-    };
-    Some(Judged { order: order_by_total(&total(|s| s.text + RANK_EOS * s.eos)?), totals: total(Score::whole)? })
+    let whole: Vec<f64> = scores.iter().copied().map(Score::whole).collect();
+    Some(Judged { order: rank_order(engine_scores, scores, unknown, 1.0)?, totals: combine(engine_scores, &floor_unknown(&whole, unknown)?)? })
+}
+
+/// 審判の点を `weight` 倍して engine のスコアに足し、良い順の添字を返す。
+fn rank_order(engine_scores: &[f32], scores: &[Score], unknown: &[bool], weight: f64) -> Option<Vec<usize>> {
+    let part: Vec<f64> = scores.iter().map(|s| weight * (s.text + RANK_EOS * s.eos)).collect();
+    Some(order_by_total(&combine(engine_scores, &floor_unknown(&part, unknown)?)?))
 }
 
 #[cfg(test)]
@@ -1060,7 +1077,7 @@ pub fn rerank_test_model(context: &str, texts: &[&str], engine_scores: &[f32]) -
     }
     TEST_JUDGE.with(|j| {
         let (scores, unknown, _) = j.as_ref()?.score(context, texts).ok()?;
-        rank(engine_scores, &scores, &unknown)
+        rank_texts(texts, engine_scores, &scores, &unknown)
     })
 }
 
