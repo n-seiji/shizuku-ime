@@ -1186,3 +1186,75 @@ fn 取得できないか遅れたときは記憶した文節を使い遅い問�
     }
     assert_eq!(client.reads.get(), 3);
 }
+
+#[test]
+fn 英単語を確定しても同じ入力欄の日本語を判定に使う() {
+    let client = RecClient::default();
+    client.set_bundle(Some("app.mixed"));
+    client.before.replace(Some(format!("例 https://example.org/{} ", "a".repeat(160))));
+    let env = RecEnv::default();
+    env.set_live_conversion(true);
+    let lexicon = FakeLexicon::default()
+        .with_dev_word(|w| w == "git")
+        .with_english_prefix(|p| ["git", "merge"].iter().any(|w| w.starts_with(p)));
+    let memory = lexicon.memory();
+    let session = Session::new(Composer::new(RustEngine::new(), lexicon), memory, ConversionMode::Live);
+    let c = Controller::new(1, session, HookPanel::default(), env);
+    rec_type(&c, &client, "git");
+    rec_press(&c, &client, Key::Space, " ");
+    rec_type(&c, &client, "me");
+    assert_eq!(context_of("app.mixed"), "git ");
+    assert_eq!(client.reads.get(), 1);
+    assert_eq!(&*client.marked.borrow(), "め");
+    c.on_mouse_down(client.clone());
+    client.before.replace(Some("Please ".into()));
+    rec_type(&c, &client, "me");
+    assert_eq!(&*client.marked.borrow(), "me");
+    assert_eq!(client.reads.get(), 2);
+}
+
+#[test]
+fn 確定した語と一語になる一かなだけをライブ変換する() {
+    for (head, surface, key, expected) in [
+        ("saiteki", "最適", "ka", "化"),
+        ("kousoku", "高速", "ka", "化"),
+        ("seikatsu", "生活", "hi", "費"),
+        ("denwa", "電話", "ki", "機"),
+        ("hontou", "本当", "ka", "か"),
+        ("kyouha", "今日は", "ni", "に"),
+        ("kyouha", "今日は", "ke", "け"),
+        ("kaigi", "会議", "ni", "に"),
+        ("nihonn", "日本", "ga", "が"),
+        ("denki", "電気", "ka", "か"),
+        ("toukyou", "東京", "to", "と"),
+    ] {
+        let f = fixture();
+        f.1.set_bundle(&format!("app.{head}.{key}"));
+        f.0.env.set_live_conversion(true);
+        type_letters(&f, head);
+        press(&f, Key::Space, " ");
+        press(&f, Key::Space, " ");
+        f.0.on_candidate_selected(surface);
+        assert_eq!(f.1.committed(), surface);
+        let before = f.1.committed();
+        type_letters(&f, key);
+        assert_eq!(f.1.marked(), expected, "{before}+{key}");
+        press(&f, Key::Enter, "\r");
+        assert_eq!(f.1.committed(), format!("{before}{expected}"));
+    }
+}
+
+#[test]
+fn 英字の後の一かなは接尾辞を提案し通常の候補にも残す() {
+    for (key, expected) in [("ka", "化"), ("hi", "費")] {
+        let (c, client, _, env) = rec_fixture();
+        client.set_bundle(Some("app.suffix"));
+        client.before.replace(Some("API".into()));
+        env.set_live_conversion(true);
+        rec_type(&c, &client, key);
+        rec_press(&c, &client, Key::Down, "");
+        assert_eq!(c.candidate_texts(), [expected]);
+        rec_press(&c, &client, Key::Space, " ");
+        assert!(c.candidate_texts().iter().take(2).any(|s| s == expected));
+    }
+}
