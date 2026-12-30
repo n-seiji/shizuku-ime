@@ -543,9 +543,15 @@ impl Model {
         })
     }
 
-    /// 各系列 (BOS に続くトークン列。EOS は含めない) の対数尤度と、今回新しく計算したトークン数。
+    /// 各系列の対数尤度 (BOS の後から EOS まで) の合計と、今回新しく計算したトークン数。
+    fn score(&self, seqs: &[Vec<u32>]) -> R<(Vec<f64>, usize)> {
+        let (scores, rows) = self.score_parts(seqs)?;
+        Ok((scores.into_iter().map(Score::whole).collect(), rows))
+    }
+
+    /// 各系列 (BOS に続くトークン列。EOS は含めない) の対数尤度の内訳と、今回新しく計算したトークン数。
     /// 共通の接頭辞と前回までに計算した分は木から使い回し、足りない分だけを 1 まとめにして流す。
-    fn score(&self, seqs: &[Vec<u32>]) -> R<(Vec<Score>, usize)> {
+    fn score_parts(&self, seqs: &[Vec<u32>]) -> R<(Vec<Score>, usize)> {
         let mut guard = self.lock_work();
         let work: &mut Work = &mut guard;
         // forward の途中で panic すると、K / V が 0・対数確率が NaN のノードが木に残り、後の呼び出しがそれを信用してしまう。
@@ -869,11 +875,17 @@ impl Judge {
         Ok(judge)
     }
 
-    /// 各文の対数尤度、候補部分に未知トークンを含むか、今回新しく計算したトークン数。
+    /// 各文の対数尤度 (BOS から EOS まで)、候補部分に未知トークンを含むか、今回新しく計算したトークン数。
+    fn score(&self, context: &str, texts: &[&str]) -> R<(Vec<f64>, Vec<bool>, usize)> {
+        let (scores, unknown, rows) = self.score_parts(context, texts)?;
+        Ok((scores.into_iter().map(Score::whole).collect(), unknown, rows))
+    }
+
+    /// 各文の対数尤度の内訳、候補部分に未知トークンを含むか、今回新しく計算したトークン数。
     /// `context` は全候補の前に置く共通の接頭辞なので、候補の並びは P(候補 | 文脈) の順と同じになる。
-    fn score(&self, context: &str, texts: &[&str]) -> R<(Vec<Score>, Vec<bool>, usize)> {
+    fn score_parts(&self, context: &str, texts: &[&str]) -> R<(Vec<Score>, Vec<bool>, usize)> {
         let (seqs, unknown) = build_sequences(&self.tok, context, texts)?;
-        let (scores, rows) = self.model.score(&seqs)?;
+        let (scores, rows) = self.model.score_parts(&seqs)?;
         Ok((scores, unknown, rows))
     }
 }
@@ -1034,7 +1046,7 @@ pub fn rerank(context: &str, texts: &[&str], engine_scores: &[f32]) -> Option<Ju
     if texts.len() < 2 || texts.len() != engine_scores.len() {
         return None;
     }
-    let (scores, unknown) = score_texts(context, texts)?;
+    let (scores, unknown) = score_texts(context, texts, Judge::score_parts)?;
     rank_texts(texts, engine_scores, &scores, &unknown)
 }
 
@@ -1076,7 +1088,7 @@ pub fn rerank_test_model(context: &str, texts: &[&str], engine_scores: &[f32]) -
         return None;
     }
     TEST_JUDGE.with(|j| {
-        let (scores, unknown, _) = j.as_ref()?.score(context, texts).ok()?;
+        let (scores, unknown, _) = j.as_ref()?.score_parts(context, texts).ok()?;
         rank_texts(texts, engine_scores, &scores, &unknown)
     })
 }
@@ -1108,11 +1120,11 @@ fn ready() -> Option<&'static Judge> {
     }
 }
 
-/// `texts` それぞれの審判の対数尤度と、未知トークンを含むか。審判が使えない・失敗したときは `None`。
-fn score_texts(context: &str, texts: &[&str]) -> Option<(Vec<Score>, Vec<bool>)> {
+/// `score` (`Judge::score` か `Judge::score_parts`) で採点した、`texts` それぞれの対数尤度と、未知トークンを含むか。審判が使えない・失敗したときは `None`。
+fn score_texts<T>(context: &str, texts: &[&str], score: impl Fn(&Judge, &str, &[&str]) -> R<(Vec<T>, Vec<bool>, usize)>) -> Option<(Vec<T>, Vec<bool>)> {
     let judge = ready()?;
     let t0 = Instant::now();
-    let (scores, unknown, rows) = match judge.score(context, texts) {
+    let (scores, unknown, rows) = match score(judge, context, texts) {
         Ok(s) => s,
         Err(err) => {
             log_once(&SCORE_LOGGED, &format!("judge: scoring failed; this key keeps the engine order ({err})"));
@@ -1129,16 +1141,16 @@ fn score_texts(context: &str, texts: &[&str]) -> Option<(Vec<Score>, Vec<bool>)>
 /// `text` の対数尤度 − `over` の対数尤度 (文脈つき)。大きいほど `text` の方が文として自然。
 /// 審判が使えない・失敗した・どちらかが未知トークンを含む (比べられない)・有限でないときは `None`。
 pub fn margin(context: &str, text: &str, over: &str) -> Option<f64> {
-    let (scores, unknown) = score_texts(context, &[text, over])?;
+    let (scores, unknown) = score_texts(context, &[text, over], Judge::score)?;
     margin_of(&scores, &unknown)
 }
 
 /// `margin` の、[text, over] の採点結果から差を出す部分。
-fn margin_of(scores: &[Score], unknown: &[bool]) -> Option<f64> {
+fn margin_of(scores: &[f64], unknown: &[bool]) -> Option<f64> {
     if unknown.iter().any(|&u| u) {
         return None;
     }
-    let diff = scores.first()?.whole() - scores.get(1)?.whole();
+    let diff = scores.first()? - scores.get(1)?;
     diff.is_finite().then_some(diff)
 }
 
