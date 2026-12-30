@@ -1708,3 +1708,38 @@ fn english_comparison_uses_the_phrase_before_the_link() {
     e.set_context("この機能は GitHub ", None, true);
     assert!(!e.prefers_text("more", "漏れ"));
 }
+
+#[test]
+fn 文脈で助詞と接尾辞を選び分ける() {
+    if !crate::judge::has_test_model() { return }
+    let core = Rc::new(KkcCore::open_with_typo(typo::rule::ALL).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    for (reading, expected) in [
+        ("どのげんごか", "どの言語か"),
+        ("これはげんごか？", "これは言語か？"),
+        ("ないようをぶんしょうか", "内容を文章化"),
+        ("げんごかどうか", "言語かどうか"),
+        ("どんなげんごか", "どんな言語か"),
+        ("どんあげんごか", "どんな言語か"),
+        ("どのぶんしょうか", "どの文章か"),
+        ("どれがさいてきか", "どれが最適か"),
+        ("もんだいか", "問題か"),
+        ("かんがえをげんごか", "考えを言語化"),
+        ("ぶんしょうか", "文章化"),
+        ("さいてきか", "最適化"),
+        ("にほんごか", "日本語化"),
+    ] {
+        engine.set_context("", None, false);
+        let list = engine.convert(1, reading);
+        assert_eq!(list[0], expected, "{reading}: {list:?}");
+        if let Some(head) = reading.strip_suffix('か') {
+            let noun = &expected[..expected.len() - 'か'.len_utf8()];
+            let heads = engine.convert(2, head);
+            let index = heads.iter().position(|t| t == noun).unwrap_or_else(|| panic!("{noun} がない: {heads:?}"));
+            let tail = engine.committed_tail(2, index, noun);
+            engine.set_context(noun, tail, false);
+            let suffix = engine.convert(3, "か");
+            assert_eq!(format!("{noun}{}", suffix[0]), expected);
+        }
+    }
+}

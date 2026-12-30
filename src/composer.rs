@@ -78,6 +78,14 @@ pub trait CandidateEngine {
     fn cancel(&mut self);
     /// 変換の文脈 (アプリで直前に確定した文字列。空なら文脈なし) と、その最後の文節 (`tail`。無ければ文頭から変換する)、そのアプリが英語を打つアプリか。キーごとに、変換する前に渡される。
     fn set_context(&mut self, _context: &str, _tail: Option<Tail>, _english_app: bool) {}
+    fn noun_suffix(&self, _reading: &str) -> Option<String> {
+        None
+    }
+
+    fn completes_compound(&self, _revision: u64) -> bool {
+        false
+    }
+
     /// 次の変換が読みの前に付ける、確定した文節の読みの音数 (かな)。無ければ 0。確定せずに続けて打ったときは、文節の分だけ読みが長く、live 変換はそれだけ早く表示を変換する。
     fn carried_kana(&self) -> usize {
         0
@@ -1993,11 +2001,11 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
     }
 
-    /// 打った読みがかなで始まり (エンジンが文節を頭に付けるのと同じ条件)、かなが 2 つ以上あり、持ち回す文節の読みと合わせて `LIVE_MIN_KANA` を超える。
-    /// 1 かなは変換しない: 文節ごとに確定する人が 1 かなを打つのは助詞や 1 文字のかなで (今日は + に が 二、+ け が 毛 になる)、Backspace は 1 字の語の読みごと消す。
+    /// 1 かなを一律に変換すると「今日は + に」が「二」になるため、直前の語と一語になる場合だけ許す。
     fn carried_converts(&self, reading: &str) -> bool {
         let typed = reading.chars().filter(|&c| is_kana_letter(c)).count();
-        self.live && reading.chars().next().is_some_and(is_kana_letter) && typed >= CARRIED_MIN_KANA && typed + self.engine.carried_kana() > LIVE_MIN_KANA
+        self.live && reading.chars().next().is_some_and(is_kana_letter) && typed + self.engine.carried_kana() > LIVE_MIN_KANA
+            && (typed >= CARRIED_MIN_KANA || self.engine.completes_compound(self.reading.generation))
     }
 
     /// 数字のすぐ後ろの、数え方として変換する読みか。音節で数える (小さい ゃゅょ ぁぃぅぇぉ は前のかなと 1 つ): しゅ は 1 音節なので、語の途中 (3syuukann) で 3種 に変えない。

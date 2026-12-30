@@ -311,6 +311,7 @@ pub struct RustEngine {
     last: Option<(u64, Vec<Vec<Rc<elem::Elem>>>)>,
     /// 直近の変換が数字経路で、返した第 1 候補が数字 + 助数詞 1 語だけのとき、その revision。`counter_follows_digits` が読む。
     counter_revision: Option<u64>,
+    compound_revision: Option<u64>,
     /// 直前に確定した文節 (最後の語の右の連接 ID と、読み・表記)。変換の左端に置く。メモリ上だけで、ログにも書かない。
     tail: Option<tail::Tail>,
     /// 直近の変換の先頭と全文経路。候補一覧を開くときの文節の差し替え (`swapped_candidates`) の元で、変換のたびに置き換わる。
@@ -319,12 +320,12 @@ pub struct RustEngine {
 
 impl RustEngine {
     pub fn new() -> Self {
-        Self { core: shared_core(), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, tail: None, swap: None }
+        Self { core: shared_core(), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
     }
 
     #[cfg(test)]
     pub fn with_core(core: Rc<KkcCore>) -> Self {
-        Self { core: Some(core), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, tail: None, swap: None }
+        Self { core: Some(core), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
     }
 
     /// 審判を差し替える (テスト用。実際の並べ替え経路を fake で通す)。
@@ -537,7 +538,39 @@ fn body_before_punct(reading: &str) -> Option<&str> {
     (body.len() < reading.len() && body.chars().next_back().is_some_and(variants::is_kana)).then_some(body)
 }
 
+// 名詞接尾辞のサ変接続と一般。助数詞や人名・地名の接尾辞は除く。
+fn is_noun_suffix(word: &dict::Entry) -> bool {
+    matches!(word.lcid, 1297 | 1298) && word.word.starts_with(elem::is_kanji)
+}
+
 impl KkcCore {
+    // 「どの言語か」と「どの言語化」のように末尾だけが違うとき、
+    // 一語で載っている複合語の辞書点が文脈による助詞の優位を打ち消すことがある。
+    fn prefer_particle(&self, entries: &mut [Entry], reading: &str, lead: &str) {
+        let Some(best) = entries.first().filter(|e| e.cand.source == result::Source::Full) else { return };
+        let Some(total) = best.judge_total else { return };
+        let body = body_before_punct(reading).unwrap_or(reading);
+        let punct = &reading[body.len()..];
+        let Some(kana) = body.chars().next_back().filter(|&c| elem::is_hiragana(c)) else { return };
+        let Some(text) = best.cand.text.strip_suffix(punct) else { return };
+        let Some((at, _)) = text.char_indices().next_back().filter(|&(_, c)| elem::is_kanji(c)) else { return };
+        if at == 0 && lead.is_empty() { return }
+        let (stem, suffix) = text.split_at(at);
+        let Some((index, particle)) = entries.iter().enumerate().skip(1).find(|(_, e)| {
+            e.cand.text.strip_suffix(punct).and_then(|t| t.strip_suffix(kana)) == Some(stem)
+                && e.cand.source == result::Source::Full
+                && words_before_punct(&e.cand.data).last().is_some_and(|w| w.word_len == 1 && elem::is_particle_or_auxiliary(w.lcid))
+        }) else { return };
+        let Some(other) = particle.judge_total else { return };
+        // 補正数が同じならペナルティが相殺され、再推論せずに文脈の点だけを比較できる。
+        let typos = |e: &Entry| e.cand.data.iter().filter(|w| w.typo).count();
+        if typos(best) == typos(particle) && other - f64::from(particle.cand.value) > total - f64::from(best.cand.value)
+            && self.headwords(&dict::to_katakana(&kana.to_string())).iter().any(|w| is_noun_suffix(w) && w.word == suffix)
+        {
+            entries[..=index].rotate_right(1);
+        }
+    }
+
     fn punct_elems(&self, trailing_punct: &str) -> Option<Vec<Rc<elem::Elem>>> {
         trailing_punct.chars()
             .map(|c| {
@@ -594,6 +627,21 @@ impl RustEngine {
         if let Some(core) = self.core.as_ref().filter(|_| !after_english_head && lead.is_empty()) {
             surname::promote(core, hiragana, &mut entries);
         }
+        if let Some(core) = self.core.as_ref() {
+            core.prefer_particle(&mut entries, hiragana, &lead);
+        }
+        self.compound_revision = entries.first().filter(|first| {
+            // 「電気科」などの同音語まで自動確定しないよう、文脈と接尾辞の順位が一致する場合だけ使う。
+            if lead.is_empty() || !first.cand.text.starts_with(elem::is_kanji)
+                || self.noun_suffix(hiragana).as_deref() != Some(first.cand.text.as_str())
+            {
+                return false;
+            }
+            let (Some(core), Some(prefix)) = (&self.core, self.carried_prefix()) else { return false };
+            let ruby = dict::to_katakana(&format!("{}{hiragana}", prefix.ruby));
+            let word = format!("{lead}{}", first.cand.text);
+            core.headwords(&ruby).iter().any(|e| e.word == word)
+        }).map(|_| revision);
         self.counter_revision = entries.first().is_some_and(|e| e.counter).then_some(revision);
         // 文節の差し替え (`swap`) は候補一覧を開くときだけ作る。ここでは、先頭と全経路を持っておくだけ (キーごとに増える仕事はない)。
         self.swap = entries
@@ -777,6 +825,7 @@ impl CandidateEngine for RustEngine {
     fn cancel(&mut self) {
         self.last = None;
         self.counter_revision = None;
+        self.compound_revision = None;
         self.swap = None;
     }
 
@@ -844,6 +893,23 @@ impl CandidateEngine for RustEngine {
 
     fn counter_follows_digits(&self, revision: u64) -> bool {
         self.counter_revision == Some(revision)
+    }
+
+    fn noun_suffix(&self, reading: &str) -> Option<String> {
+        let last = self.context.chars().next_back()?;
+        if reading.chars().count() != 1 || !(elem::is_kanji(last) || matches!(last, 'ァ'..='ヶ' | 'ー') || last.is_ascii_alphabetic()) {
+            return None;
+        }
+        let words = self.core.as_ref()?.headwords(&dict::to_katakana(reading));
+        if words.iter().any(|w| w.word == reading && elem::is_noun_particle(w.lcid.into())) {
+            return None;
+        }
+        words.into_iter().filter(is_noun_suffix)
+            .max_by(|a, b| a.value.total_cmp(&b.value)).map(|w| w.word)
+    }
+
+    fn completes_compound(&self, revision: u64) -> bool {
+        self.compound_revision == Some(revision)
     }
 
     fn carried_kana(&self) -> usize {

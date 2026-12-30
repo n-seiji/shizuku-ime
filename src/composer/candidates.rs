@@ -13,6 +13,11 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if self.has_romaji() || self.pin.is_some() || !self.live_split.is_empty() {
             return None;
         }
+        if marked == self.hiragana && let Some(suffix) = self.engine.noun_suffix(marked)
+            && self.candidates().iter().any(|c| c.text == suffix)
+        {
+            return Some(suffix);
+        }
         let raw = self.raw();
         if self.is_english_word_raw(&raw) && raw.bytes().all(|b| b.is_ascii_lowercase()) {
             if raw != marked {
@@ -71,6 +76,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         self.insert_raw_candidate(&mut list, phase, false);
         // 文節を差し替えた候補は、ここまでに作った一覧の後ろに足す (前の候補の番号を動かさない)。
         if from_reading {
+            if let Some(suffix) = self.engine.noun_suffix(&self.hiragana)
+                && let Some(i) = list.iter().position(|c| c.text == suffix)
+                && i > 1
+            {
+                list[1..=i].rotate_right(1);
+            }
             self.insert_surnames(&mut list);
             let shown: Vec<String> = list.iter().map(|c| c.text.clone()).collect();
             let swapped = self.engine.swapped_candidates(self.reading.generation, &shown);
