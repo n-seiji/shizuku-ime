@@ -465,9 +465,11 @@ fn okurigana<'a>(cand: &'a result::Cand, katakana: &str) -> Option<&'a str> {
 }
 
 /// 全文経路 `pool` のうち、`shown` に同じ表示がない打った読みどおりの候補を、value の高い順に最大 `count` 件。
+/// 先頭の候補にない、漢字 1 字ずつに割った候補 (なつき の 夏|記) は、1 語の同音語を後ろへ押すだけなので除く。
 fn judge_reserve(pool: &[result::Cand], shown: &[result::Cand], count: usize) -> Vec<result::Cand> {
     let seen: HashSet<String> = shown.iter().map(|c| c.text.replace('\u{1F}', "")).collect();
-    let mut rest: Vec<&result::Cand> = pool.iter().filter(|c| !c.is_corrected() && !seen.contains(&c.text.replace('\u{1F}', ""))).collect();
+    let split = |c: &result::Cand| shown.first().is_some_and(|first| implausible::splits_word_into_kanji(&c.data, &first.data));
+    let mut rest: Vec<&result::Cand> = pool.iter().filter(|c| !c.is_corrected() && !split(c) && !seen.contains(&c.text.replace('\u{1F}', ""))).collect();
     rest.sort_by(|a, b| b.value.total_cmp(&a.value));
     rest.into_iter().take(count).cloned().collect()
 }
@@ -736,7 +738,8 @@ impl RustEngine {
             append_tail(&mut top, &plain.main, &katakana);
         }
         let reserve_start = top.len();
-        if katakana.chars().count() > core.limits.short_reading {
+        // 1 音の読みは同音の 1 語の一覧で、足りない全文候補はない。
+        if katakana.chars().count() > 1 {
             let reserve = judge_reserve(&pool, &top, core.judge_reserve);
             top.extend(reserve);
         }

@@ -1207,6 +1207,19 @@ fn 審判が動くときだけ_枠に入らなかった全文候補も採点し�
 }
 
 #[test]
+fn 短い読みでも審判に予備を渡し_漢字1字ずつに割った候補は渡さない() {
+    let entries = |reading: &str| {
+        let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+        RustEngine::with_core(core).with_judge(reverse_judge).convert_entries(reading, None)
+    };
+    let texts = |entries: &[Entry]| -> Vec<String> { entries.iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect() };
+    let shown = texts(&entries("でかえ"));
+    assert!(shown.iter().any(|t| t == "で買え"), "{shown:?}");
+    let shown = texts(&entries("なつき"));
+    assert!(shown.iter().any(|t| t == "ナツキ") && !shown.iter().any(|t| t == "夏記"), "{shown:?}");
+}
+
+#[test]
 fn conversions_recycle_the_regs_buffer_instead_of_reallocating_it() {
     let core = KkcCore::open_with_limits(Limits::IME).unwrap();
     assert_eq!(core.scratch.borrow().capacity(), 0);
