@@ -10,6 +10,32 @@ paths:
 
 # Test and measurement tools
 
+## Checks
+
+`mise tasks` has the descriptions. These checks run headless, start no IME, and leave the installed Shizuku and its memory alone: `cargo test`, `cargo test --release` (debug assertions run only in the first), and `mise run` `scenarios`, `scenarios-learning`, `characterization`, `wysiwyg`, `dev-words`, `main-queue`, `kkc-compare`. Run them, fix what the change broke and run them again without asking. Warnings fail only in CI (`RUSTFLAGS=-Dwarnings`, `.github/workflows/ci.yml`), not in a local build.
+
+- `scripts/check-kkc.sh` (the CI gate) holds top-1/3/9 at 100% on `tools/golden/fresh.jsonl.gz` only; `typed.jsonl.gz` is already below (top-3 98.27%).
+- By hand, `./target/release/shizuku --simulate*` / `--kkc-*` need `SHIZUKU_DICTIONARY=$PWD/dictionary`.
+- `mise run dogfood` and `mise run typist` (`tools/typist/README.md`) record each run outside the repo. Before a `chore: release` commit, run dogfood and explain any broken clause or higher score.
+
+## A behaviour change is done when
+
+- a line in `tools/scenarios.txt` (or a unit test) shows the new behaviour, and the checks above pass;
+- the matching `.claude/rules/*.md` file records only what the code cannot say: a limit you chose to leave, a measurement, something tried and dropped, and why.
+
+## Resource measurements
+
+Use a release binary and the same file of synthetic simulator key lines in both runs. Keep the model, preload and learning settings fixed unless they are the variable under test. For a model-enabled run on macOS:
+
+```sh
+SHIZUKU_SIM_TIMING=1 SHIZUKU_DICTIONARY="$PWD/dictionary" SHIZUKU_JUDGE_DIR="$PWD/resources/judge" \
+  /usr/bin/time -l ./target/release/shizuku --simulate-file "$keys"
+```
+
+- Set `keys` to the file path. Check `judge: n` for actual model use. The file mode prints per-key p95 and the final RSS without requiring preload. Single-line `--simulate` needs both timing and preload to print the summary.
+- The simulator samples RSS through `ps` at the end (rounded MiB). Restricted access can produce `0 MB`. Treat it as missing. macOS `/usr/bin/time -l` reports peak resident bytes for the process. Compare like measures across repeated runs, including the spread. Neither number measures the installed IME.
+- Compare byte counts with `stat -f '%z %N' "$before" "$after"` for two equivalent packages. If only a local bundle is available, label its disk usage separately. Do not install a package for this check.
+
 ## Simulator
 
 - `mise run simulate -- 'kyouha<space><enter>'`: real key path, no Cocoa. `SHIZUKU_SIM_LEARNING=1`: English memory on.
