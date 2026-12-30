@@ -60,7 +60,7 @@ class ClauseRow(NamedTuple):
     split: str
     scene: str
     aspect: str
-    status: str  # match | notation | rank | retype | nolist
+    status: str  # match | notation | rank | retype | nolist | stray
     rank: int  # 0 unless status is rank
     score: int
     cut: int  # 1 when the Space query cut a chunk (see the module docstring), else 0

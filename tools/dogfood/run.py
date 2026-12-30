@@ -13,7 +13,7 @@ judge) and score what comes out as extra keystrokes per clause.
 
 Input: a TSV, one paragraph per line, six tab-separated columns
 
-    scene  aspect  split(chunk|punct|whole)  seed  golds  readings
+    scene  aspect  split(chunk|punct|whole|token|space|send)  seed  golds  readings
 
 golds: the correct sentences separated by `‖`, each with alternatives separated by `|`.
 readings: the same sentences as katakana tokens, tokens separated by `|`, sentences by `‖`.
@@ -52,6 +52,7 @@ import os
 import subprocess
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 
 # ruff: noqa: E402
@@ -69,13 +70,15 @@ from imeeval.simulator import (
 )
 from reporting import Outcome, report_lines, summary_items, write_run
 from runstore import Baseline, ClauseRow
-from scoring import Probe, Verdict, classify_sentence, rank_of, settle
+from scoring import Probe, Verdict, classify_sentence, rank_of, settle, stray_keys
 from typing_plan import (
+    COMMIT_KEYS,
     Chunk,
     InputError,
     Paragraph,
     clause_query_keys,
     clause_spans,
+    commit_keys,
     key_line,
     make_chunks,
     parse_input,
@@ -89,11 +92,32 @@ log = logging.getLogger("dogfood")
 Probes = dict[tuple[int, int], Probe]
 
 
-def sentence_texts(run: VerboseRun, chunks: tuple[Chunk, ...], count: int) -> list[str]:
-    """The text committed for each sentence: what each Enter added, in order."""
-    enters = [s for s in run.steps if s.token == "<enter>"]
-    if len(enters) != len(chunks):
+def commit_steps(run: VerboseRun, chunks: tuple[Chunk, ...], presses: int) -> list[int]:
+    """The index of the Enter that is meant to commit each chunk (`presses` Enters per chunk)."""
+    enters = [i for i, s in enumerate(run.steps) if s.token == "<enter>"]
+    if len(enters) != len(chunks) * presses:
         raise SimulatorError(f"{len(enters)} Enter steps for {len(chunks)} chunks")
+    return enters[::presses]
+
+
+def early_enters(run: VerboseRun, commits: list[int]) -> int:
+    """How many Enters meant to commit found nothing to commit and reached the app."""
+    return sum(
+        run.steps[i].committed == (run.steps[i - 1].committed if i else "") + "\n"
+        for i in commits
+    )
+
+
+def sentence_texts(
+    run: VerboseRun,
+    chunks: tuple[Chunk, ...],
+    count: int,
+    presses: int = 1,
+    keep_last_newline: bool = False,
+) -> list[str]:
+    """The text committed for each sentence: what each Enter added, in order."""
+    last = [i + presses - 1 for i in commit_steps(run, chunks, presses)]
+    enters = [run.steps[i] for i in last]
     texts = [""] * count
     previous = ""
     for step, chunk in zip(enters, chunks):
@@ -105,7 +129,8 @@ def sentence_texts(run: VerboseRun, chunks: tuple[Chunk, ...], count: int) -> li
         raise SimulatorError("text was committed after the last Enter")
     # English punctuation can commit before the last Enter, which then inserts a newline.
     if (
-        len(run.steps) >= 2
+        not keep_last_newline
+        and len(run.steps) >= 2
         and run.steps[-1].token == "<enter>"
         and not run.steps[-2].marked
         and run.final == run.steps[-2].committed + "\n"
@@ -148,13 +173,20 @@ def measure_probes(
 
 
 def build_rows(
-    p: Paragraph, keys: str, verdicts: list[list[Verdict]], probes: Probes
+    p: Paragraph,
+    keys: str,
+    verdicts: list[list[Verdict]],
+    probes: Probes,
+    strays: list[int],
 ) -> list[ClauseRow]:
     rows = []
     for si, sentence_verdicts in enumerate(verdicts):
         for ci, verdict in enumerate(sentence_verdicts):
             probe = probes.get((si, ci), Probe(True, 0))
             status, score = settle(verdict, probe)
+            if ci == len(sentence_verdicts) - 1 and strays[si]:
+                status = "stray" if score == 0 else status
+                score += strays[si]
             rows.append(
                 ClauseRow(
                     p.index,
@@ -187,11 +219,21 @@ def run_paragraph(config: SimConfig, p: Paragraph) -> Outcome:
         raise SimulatorError(
             f"paragraph {p.index}: the judge never ran (judge=required)"
         )
-    texts = sentence_texts(run, chunks, len(p.sentences))
+    presses = commit_keys(p).count("<enter>")
+    scores_enters = p.split in COMMIT_KEYS
+    texts = sentence_texts(run, chunks, len(p.sentences), presses, scores_enters)
+    strays = [0] * len(texts)
+    if scores_enters:
+        cleaned = [stray_keys(text, p.split == "send") for text in texts]
+        texts = [text for text, _ in cleaned]
+        strays = [extra for _, extra in cleaned]
     verdicts = [classify_sentence(text, s) for text, s in zip(texts, p.sentences)]
     probes = measure_probes(config, p, chunks, keys, verdicts)
-    rows = build_rows(p, keys, verdicts, probes)
-    return Outcome(p, keys, run.final, run.composing, tuple(rows))
+    rows = build_rows(p, keys, verdicts, probes, strays)
+    early = early_enters(run, commit_steps(run, chunks, presses))
+    return Outcome(
+        p, keys, run.final, run.composing, tuple(rows), early_enters=early
+    )
 
 
 def apply_checks(config: SimConfig, outcomes: list[Outcome]) -> list[Outcome]:
@@ -211,7 +253,7 @@ def apply_checks(config: SimConfig, outcomes: list[Outcome]) -> list[Outcome]:
                 f"paragraph {o.paragraph.index}: --simulate and --simulate-file committed different text"
             )
         checked.append(
-            Outcome(o.paragraph, o.keys, o.committed, o.composing, o.rows, row.verdict)
+            replace(o, check=row.verdict)
         )
     return checked
 
