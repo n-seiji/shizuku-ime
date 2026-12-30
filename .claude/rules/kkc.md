@@ -34,6 +34,8 @@ paths:
 
 - `Limits` (N-best / full cap): `Limits::PARITY`, `Limits::IME` (`src/kkc/mod.rs`).
 - Readings of at most `Limits.short_reading` chars (converted katakana) cap at `DEFAULT_FULL_COUNT`: more are compound splits (官時) pushing homophones out.
+- `JUDGE_RESERVE` (only from `open_with_config`): when the judge answers, the next best whole-sentence paths (`Converted::pool`) are scored too. Without a judge they are dropped, because in engine order they only push the kana forms out (raising `full` itself to 30 lost もんだいありません from the list). Typist dev extra keys 3397 -> 3155, CI of the score difference [-0.0065, -0.0012]; everyday unchanged. Judged-key median 9.1 -> 12.0 ms, p95 11.5 -> 14.5 ms. `MAX_NODES` 640 -> 448 pays for the memory: peak RSS 142 -> 136 MB.
+- What is left is ranking, not generation: with no pruning and four times the paths the first candidate is right no more often. A linear model fitted on every signal at hand (dictionary value, log-likelihood with and without context, EOS, script counts) gets 6480 of 7047 dev chunks by cross-validation, the current weights 6482.
 - `KkcCore` reuses one `lattice::Scratch` (`regs`): a multi-MB `Vec` per key grew RSS several MB per key (macOS malloc).
 - 1000 dev rows (vs 9 / judged 9 / cap 5): judged top-1 582 -> 608; judge median ~9 -> ~16ms.
 

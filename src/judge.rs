@@ -52,7 +52,7 @@ const VOCAB_SMALL_CHUNK: usize = 512;
 /// 注意をスレッドに分けるのに必要な行数。
 const PAR_ATTN_ROWS: usize = 24;
 /// 木に残すノード数の上限 (1 ノード約 26KB)。
-const MAX_NODES: usize = 640;
+const MAX_NODES: usize = 448;
 /// モデルファイルからテンソルのデータを読むときの 1 回の読み込みの大きさ (バイト)。
 const READ_CHUNK: usize = 1 << 20;
 

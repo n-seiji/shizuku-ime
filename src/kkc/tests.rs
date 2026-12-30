@@ -1184,6 +1184,29 @@ fn judge_reorders_only_the_head_with_ime_limits() {
 }
 
 #[test]
+fn 審判が動くときだけ_枠に入らなかった全文候補も採点して並べる() {
+    let reading = "うちまちがい";
+    let convert = |judge_reserve: usize, judge: Judge| {
+        let mut core = KkcCore::open_with_config(&crate::config::Config::inert()).unwrap();
+        assert_eq!(core.judge_reserve, JUDGE_RESERVE, "IME の入口は予備を使う");
+        core.judge_reserve = judge_reserve;
+        RustEngine::with_core(Rc::new(core)).with_judge(judge).convert_entries(reading, None)
+    };
+    let texts = |entries: &[Entry]| -> Vec<String> { entries.iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect() };
+    let before = texts(&convert(0, no_judge));
+    assert_eq!(texts(&convert(JUDGE_RESERVE, no_judge)), before, "審判がなければ予備は出さない");
+
+    let shown = convert(JUDGE_RESERVE, reverse_judge);
+    let after = texts(&shown);
+    assert_eq!(after.len(), before.len() + JUDGE_RESERVE);
+    assert!(before.iter().all(|t| after.contains(t)), "元の候補は残る");
+    assert!(!before.contains(&after[0]), "最下位だった予備も、審判が推せば先頭に来る");
+    assert_eq!(after.iter().collect::<HashSet<_>>().len(), after.len(), "重複なし");
+    let want = dict::to_katakana(reading);
+    assert!(shown.iter().all(|e| e.cand.data.iter().map(|w| w.ruby.as_str()).collect::<String>() == want), "読み全体を覆う");
+}
+
+#[test]
 fn conversions_recycle_the_regs_buffer_instead_of_reallocating_it() {
     let core = KkcCore::open_with_limits(Limits::IME).unwrap();
     assert_eq!(core.scratch.borrow().capacity(), 0);
