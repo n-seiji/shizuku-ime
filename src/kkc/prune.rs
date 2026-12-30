@@ -70,8 +70,14 @@ pub(super) fn short_words(words: &[Rc<elem::Elem>]) -> Vec<(usize, &str)> {
     found
 }
 
+/// `text` が、算用数字を含む `best` の数だけを漢数字に変えたものか (15時から と 十五時から)。読みが同じなので、数字以外が同じなら同じ数。
+fn is_kanji_numeral_form(text: &str, best: &str) -> bool {
+    let unit = |s: &str| -> String { s.chars().filter(|&c| c != '\u{1F}' && !c.is_ascii_digit() && !implausible::is_numeral(c)).collect() };
+    best.contains(|c: char| c.is_ascii_digit()) && !text.contains(|c: char| c.is_ascii_digit()) && text.contains(implausible::is_numeral) && unit(text) == unit(best)
+}
+
 /// 明らかに違う候補を表示から外す。外すのは句読点を除いて 2 語以上でできた合成候補だけで、次は残す。
-/// 先頭の `PRUNE_KEEP` 件、1 語で読み全体を覆う候補 (同音語の一覧は読みが 1 語のときの正解そのもの。`kaku.` の 各。 も同じ)、`Additional`、読みそのままのひらがな・カタカナ (出どころが全文でも `Additional` でも。`append_tail` は同じ表示の複製を捨てるので、ひらがなが全文候補として残っていることがある)。
+/// 先頭の `PRUNE_KEEP` 件、最良の候補の算用数字を漢数字に変えただけの候補 (`is_kanji_numeral_form`)、1 語で読み全体を覆う候補 (同音語の一覧は読みが 1 語のときの正解そのもの。`kaku.` の 各。 も同じ)、`Additional`、読みそのままのひらがな・カタカナ (出どころが全文でも `Additional` でも。`append_tail` は同じ表示の複製を捨てるので、ひらがなが全文候補として残っていることがある)。
 /// 先頭の候補と形を比べて落とすもの (結合文字の濁点、助詞の位置に書いた 1 音の内容語、漢字 1 字の語を並べて割った語) は `implausible`。2 位・3 位は、短い語を差し替えて審判の合計が `PRUNE_TOP_JUDGE_GAP` 離れたものだけ落とす。
 /// 審判の合計が使える候補は最良の全文候補と比べる。差の上限は、最良の候補にない短い語 (同じ位置に同じ語がない。`ほんをこうせいします` の 本 は最良にもあるので数えない) を含めば `PRUNE_JUDGE_GAP`、含まなければ `PRUNE_JUDGE_GAP_LONG`。
 /// 審判が動いたのに合計を持たない合成候補 (tail の語句候補、先頭の FirstClause) は、そういう短い語を含まず engine の value が `PRUNE_VALUE_GAP` 以内のものだけ残す。
@@ -104,7 +110,7 @@ pub(super) fn prune_implausible(entries: Vec<Entry>, hiragana: &str, katakana: &
                     return false;
                 }
             }
-            if words.len() <= 1 || plain {
+            if words.len() <= 1 || plain || best.is_some_and(|b| is_kanji_numeral_form(&e.cand.text, &b.cand.text)) {
                 return true;
             }
             let swapped = short_words(words).iter().any(|w| !best_short.contains(w));
@@ -208,6 +214,19 @@ mod tests {
         let mut other = list;
         other[0] = best("品");
         assert_eq!(prune_implausible(other, "よみ", "ヨミ", false).len(), 3, "本 は最良になく、29 離れている");
+    }
+
+    #[test]
+    fn 算用数字を漢数字に変えただけの候補は遠くても残す() {
+        use result::Source::Full;
+        let list = |best: &[(&str, &str)], others: &[&[(&str, &str)]]| {
+            let mut list = vec![entry(best, -10.0, Full, Some(-30.0))];
+            list.extend(others.iter().map(|words| entry(words, -20.0, Full, Some(-70.0))));
+            texts(&prune_implausible(list, "よみ", "ヨミ", false)).join(" ")
+        };
+        let from = ("から", "カラ");
+        assert_eq!(list(&[("15時", "ジュウゴジ"), from], &[&[("十", "ジュウ"), ("五", "ゴ"), ("時から", "ジカラ")], &[("十五", "ジュウゴ"), ("次", "ジ"), from], &[("十", "ジュウ"), ("5時", "ゴジ"), from]]), "15時から 十五時から", "助数詞が違うものと、書き方が混ざったものは落とす");
+        assert_eq!(list(&[("ご", "ゴ"), ("連絡", "レンラク")], &[&[("五", "ゴ"), ("連絡", "レンラク")]]), "ご連絡", "先頭が数でなければ差し替え");
     }
 
     #[test]

@@ -122,11 +122,12 @@ Latency: no judge call is added per key (the shape rules read ids only; the swap
 
 Tried and left out (offline, on the labeled lists): `PRUNE_KEEP` 1 (J -127 for G -27; 2: -81 for -16), short-word gap on swaps at 12 (J -94 for G -24), a long gap below 35 for composites without a short word (G -16 to -114 for J -31 to -100), a katakana word replacing a non-katakana word (G -44 for J -4: アタマ サイフ ナゴヤ are real notation), hiragana + katakana inside one word (G -10 for J -7: たヤツ イタい), a split of one word into 2+ words anywhere (G -45 for J -172), numerals or counters as non-short words (more J kept: 五連絡 for ご連絡, +2 J and 15 unlabeled).
 
+Exempt from every gap: the first candidate with only its digits written as kanji numerals (`is_kanji_numeral_form`: 15時から / 十五時から). The word split can differ (十|五|時から), so the whole text is compared. 五連絡 for ご連絡 is still dropped, because the first candidate has no digits. 11 of 10,456 lists on the typist chunks changed.
+
 **Known limits of these rules**
 - About 295 J of 3071 entries remain (0.83 per list): one-kanji substitutions at ranks 2-3 within the gap (電気台が), junk whole-sentence composites with a small judge gap, typo-corrected candidates (`corr`), partial `Word` / `FirstClause` entries, and the slot / split junk that sits within its judge gap.
 - A pruned head candidate can come back as a clause swap (`swapped_candidates` only knows the shown texts): 4 of 356 lists.
 - The rules compare with the first candidate. When it is wrong at a slot (a rare noun read as particles), real alternatives with 1-kana words can be dropped; the okurigana, 2-kana, 3-kana, suffix-id and judge-gap guards exist for the cases found.
-- A numeral variant of a number written with digits (平成十八年 for 平成18年) at ranks 2-3 is dropped by the short-word gap: 年 counts as a short word.
 
 ## Trailing punctuation
 
