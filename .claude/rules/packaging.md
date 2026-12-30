@@ -30,6 +30,8 @@ Nothing under 7 days old.
 - `mise run release-age` (`scripts/check-release-age.sh`): `Cargo.lock` vs crates.io, fails closed, `MIN_AGE_DAYS`, cache `target/release-age-cache.tsv`.
 - Exceptions: `name version # reason` in `tools/release-age-allow.txt`.
 - uv `exclude-newer = "7 days"` (re-run `uv lock --script tools/gen_judge_model.py` after changing dependencies); `mise.toml` `minimum_release_age = "7d"`.
+- Dependabot does not read `mise.toml`: bump uv, actionlint and cargo-about by hand. On its crate PRs, run `mise run licenses` and push the result (`THIRD_PARTY_LICENSES` lists versions; CI does not check it).
+- Dependabot Rust PRs ignore the 7-day cooldown (dependabot/dependabot-core#16940) and nothing here checks their age: merge them 7 days after the release.
 - `ci.yml` only, not `release.yml`: aging never blocks rebuilding a reviewed release.
 
 ## Dictionary location
