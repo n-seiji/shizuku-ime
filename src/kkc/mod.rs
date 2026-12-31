@@ -464,14 +464,24 @@ fn okurigana<'a>(cand: &'a result::Cand, katakana: &str) -> Option<&'a str> {
     (!ending.is_empty() && ending.len() < cand.text.len() && ending.chars().all(elem::is_hiragana)).then_some(ending)
 }
 
-/// 全文経路 `pool` のうち、`shown` に同じ表示がない打った読みどおりの候補を、value の高い順に最大 `count` 件。
+/// 全文経路 `pool` のうち、`shown` に同じ表示がない打った読みどおりの候補を最大 `count` 件。末尾語だけを復活語に替えた候補は空いた枠に足し、それぞれ value の高い順。
 /// 先頭の候補にない、漢字 1 字ずつに割った候補 (なつき の 夏|記) は、1 語の同音語を後ろへ押すだけなので除く。
 fn judge_reserve(pool: &[result::Cand], shown: &[result::Cand], count: usize) -> Vec<result::Cand> {
     let seen: HashSet<String> = shown.iter().map(|c| c.text.replace('\u{1F}', "")).collect();
     let split = |c: &result::Cand| shown.first().is_some_and(|first| implausible::splits_word_into_kanji(&c.data, &first.data));
     let mut rest: Vec<&result::Cand> = pool.iter().filter(|c| !c.is_corrected() && !split(c) && !seen.contains(&c.text.replace('\u{1F}', ""))).collect();
     rest.sort_by(|a, b| b.value.total_cmp(&a.value));
-    rest.into_iter().take(count).cloned().collect()
+    // 下限から戻した語には専用枠がある。末尾だけをその語に替えた候補で、別の文頭の経路を押し出さない。
+    let repeated = |c: &&result::Cand| {
+        let Some((last, prefix)) = words_before_punct(&c.data).split_last() else { return false };
+        last.revived && shown.iter().any(|s| {
+            words_before_punct(&s.data).split_last().is_some_and(|(end, head)| {
+                end.ruby == last.ruby && head.iter().map(|e| (&e.word, &e.ruby)).eq(prefix.iter().map(|e| (&e.word, &e.ruby)))
+            })
+        })
+    };
+    let other = rest.iter().copied().filter(|c| !repeated(c));
+    other.chain(rest.iter().copied().filter(repeated)).take(count).cloned().collect()
 }
 
 /// 先頭の後ろに、`rest` のうち読み全体を覆う候補 (語の読みをつないだものが `katakana` と一致) を engine の順で足す。

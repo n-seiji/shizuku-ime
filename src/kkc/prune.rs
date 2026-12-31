@@ -17,13 +17,13 @@ pub(super) fn is_reading_text(text: &str, hiragana: &str, katakana: &str) -> boo
     text == hiragana || text == katakana
 }
 
-/// 表示順の先頭からこの件数は、広い差 (`PRUNE_TOP_JUDGE_GAP`) の短い語の差し替えでなければ落とさない (審判が最上位に置いたものと、その次点)。先頭の 1 件は常に残す
+/// 全体と復活語を含まない候補のそれぞれ先頭からこの件数は、短い語の差し替えに広い差 (`PRUNE_TOP_JUDGE_GAP`) を使う。先頭の 1 件は常に残す。
 const PRUNE_KEEP: usize = 3;
 /// 文節の差し替えは、審判の合計が差し替え前の先頭の候補よりこれ以上低いものを出さない (手で付けた 356 の一覧で、差が 30 以上の差し替えは 148 件中、自然なもの G が 6 件、残りは不自然)。
 pub(super) const SWAP_JUDGE_GAP: f64 = 30.0;
 /// 差し替えた文節に、先頭の候補にない短い語 (`short_words`) があるときの差。短い語の差し替えは同音の 1 字に替えただけの候補が多いので狭い。
 pub(super) const SWAP_SHORT_JUDGE_GAP: f64 = 22.0;
-/// 2 位・3 位 (`PRUNE_KEEP` の内側) の、短い語を差し替えた候補を落とす差。それより内側の候補は 12 では 3 割の自然な表記違いを失うので広くとる。
+/// 上位 (`PRUNE_KEEP` の内側) の、短い語を差し替えた候補を落とす差。上位は 12 では 3 割の自然な表記違いを失うので広くとる。
 const PRUNE_TOP_JUDGE_GAP: f64 = 22.0;
 /// 助詞の位置に 1 音の語を書いた候補 (`implausible::writes_function_as_content`) を落とすのは、審判の合計が先頭よりこれ以上低いときだけ。
 pub(super) const SLOT_JUDGE_GAP: f64 = 12.0;
@@ -78,7 +78,7 @@ fn is_kanji_numeral_form(text: &str, best: &str) -> bool {
 
 /// 明らかに違う候補を表示から外す。外すのは句読点を除いて 2 語以上でできた合成候補だけで、次は残す。
 /// 先頭の `PRUNE_KEEP` 件、最良の候補の算用数字を漢数字に変えただけの候補 (`is_kanji_numeral_form`)、1 語で読み全体を覆う候補 (同音語の一覧は読みが 1 語のときの正解そのもの。`kaku.` の 各。 も同じ)、`Additional`、読みそのままのひらがな・カタカナ (出どころが全文でも `Additional` でも。`append_tail` は同じ表示の複製を捨てるので、ひらがなが全文候補として残っていることがある)。
-/// 先頭の候補と形を比べて落とすもの (結合文字の濁点、助詞の位置に書いた 1 音の内容語、漢字 1 字の語を並べて割った語) は `implausible`。2 位・3 位は、短い語を差し替えて審判の合計が `PRUNE_TOP_JUDGE_GAP` 離れたものだけ落とす。
+/// 先頭の候補と形を比べて落とすもの (結合文字の濁点、助詞の位置に書いた 1 音の内容語、漢字 1 字の語を並べて割った語) は `implausible`。`PRUNE_KEEP` の内側は、短い語を差し替えて審判の合計が `PRUNE_TOP_JUDGE_GAP` 離れたものだけ落とす。
 /// 審判の合計が使える候補は最良の全文候補と比べる。差の上限は、最良の候補にない短い語 (同じ位置に同じ語がない。`ほんをこうせいします` の 本 は最良にもあるので数えない) を含めば `PRUNE_JUDGE_GAP`、含まなければ `PRUNE_JUDGE_GAP_LONG`。
 /// 審判が動いたのに合計を持たない合成候補 (tail の語句候補、先頭の FirstClause) は、そういう短い語を含まず engine の value が `PRUNE_VALUE_GAP` 以内のものだけ残す。
 /// 審判が動かなかったとき (読み込み中・失敗) は、すべて engine の value を `PRUNE_VALUE_GAP` で比べる。
@@ -90,10 +90,14 @@ pub(super) fn prune_implausible(entries: Vec<Entry>, hiragana: &str, katakana: &
     let best = full().filter(|e| e.judge_total.is_some()).max_by(|a, b| a.judge_total.partial_cmp(&b.judge_total).unwrap_or(std::cmp::Ordering::Equal)).or_else(|| full().next());
     let best_short = best.map(|e| short_words(words_before_punct(&e.cand.data))).unwrap_or_default();
     let first = entries.first().filter(|e| e.cand.source == result::Source::Full).map(|e| e.cand.data.as_slice());
+    let mut ordinary = 0;
     let keep: Vec<bool> = entries
         .iter()
         .enumerate()
         .map(|(i, e)| {
+            let revived = e.cand.is_revived();
+            let protected = i < PRUNE_KEEP || (!revived && ordinary < PRUNE_KEEP);
+            ordinary += usize::from(!revived);
             let words = words_before_punct(&e.cand.data);
             let plain = e.cand.source == result::Source::Additional || is_reading_text(&e.cand.text, hiragana, katakana);
             if i > 0 {
@@ -114,8 +118,7 @@ pub(super) fn prune_implausible(entries: Vec<Entry>, hiragana: &str, katakana: &
                 return true;
             }
             let swapped = short_words(words).iter().any(|w| !best_short.contains(w));
-            if i < PRUNE_KEEP {
-                // 2 位・3 位は、短い語を差し替えただけで審判の合計が大きく離れたものだけ落とす。
+            if protected {
                 return i == 0 || !swapped || e.judge_total.is_none_or(|total| total >= best_total - PRUNE_TOP_JUDGE_GAP);
             }
             let near_value = f64::from(e.cand.value) >= best_value - PRUNE_VALUE_GAP;

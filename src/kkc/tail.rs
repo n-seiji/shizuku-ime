@@ -167,6 +167,7 @@ pub fn split_prefix(data: &[Rc<Elem>], prefix: &Prefix<'_>) -> Option<Rest> {
             (Cmp::Past(w), Cmp::Past(r)) => {
                 let mut remainder = Elem::new(w.to_string(), r.to_string(), e.lcid, e.rcid, e.mid, e.base);
                 remainder.typo = e.typo;
+                remainder.revived = e.revived;
                 let mut rest = vec![Rc::new(remainder)];
                 rest.extend_from_slice(&data[i + 1..]);
                 return Some(Rest { elems: rest, removed: i, split: true });
@@ -304,6 +305,13 @@ mod tests {
         let data = [elem("打\u{1F}つ", "ウツ", CONTENT)];
         let rest = split_prefix(&data, &Prefix::clause("打", "ウ")).unwrap();
         assert_eq!(texts(&rest), vec![("つ".to_string(), "ツ".to_string())]);
+    }
+
+    #[test]
+    fn a_revived_word_keeps_its_separate_slot_after_a_partial_commit() {
+        let word = Elem::new("図形".into(), "ズケイ".into(), CONTENT, CONTENT, 501, -18.2).revived().unwrap();
+        let rest = split_prefix(&[Rc::new(word)], &Prefix::clause("図", "ズ")).unwrap();
+        assert!(rest.elems[0].revived);
     }
 
     #[test]

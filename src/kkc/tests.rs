@@ -1793,6 +1793,36 @@ fn 辞書の値が下限の普通の語も_ime_では全文候補になる() {
 }
 
 #[test]
+fn 予備枠で戻した末尾語ばかりを替えず別の文頭も採る() {
+    let word = |w: &str, ruby: &str| Rc::new(elem::Elem::new(w.into(), ruby.into(), 1, 1, 1, -11.0));
+    let revived = |w: &str| Rc::new(elem::Elem::new(w.into(), "ハシ".into(), 1, 1, 1, -18.2).revived().unwrap());
+    let full = |text: &str, value, data| result::Cand::new(text.into(), value, data, result::Source::Full);
+    let shown = [full("橋の箸", -19.0, vec![word("橋", "ハシ"), word("の", "ノ"), word("箸", "ハシ")])];
+    let pool = [
+        full("橋の端", -20.0, vec![word("橋", "ハシ"), word("の", "ノ"), revived("端")]),
+        full("箸の端", -21.0, vec![word("箸", "ハシ"), word("の", "ノ"), revived("端")]),
+        full("端の橋", -22.0, vec![revived("端"), word("の", "ノ"), word("橋", "ハシ")]),
+    ];
+    let partial = [full("橋の葉", -19.0, vec![word("橋", "ハシ"), word("の", "ノ"), word("葉", "ハ")])];
+    assert_eq!(judge_reserve(&pool, &partial, 1)[0].text, "橋の端");
+    let reserve = judge_reserve(&pool, &shown, 2);
+    assert_eq!(reserve.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["箸の端", "端の橋"]);
+    assert_eq!(judge_reserve(&pool, &shown, 3)[2].text, "橋の端");
+}
+
+#[test]
+fn 復活語が上位に入っても通常候補の間引きは厳しくならない() {
+    if !crate::judge::has_test_model() {
+        eprintln!("skip: no judge model in resources/judge");
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    let shown = engine.convert(1, "そのせいぎで");
+    assert!(shown.contains(&"其の正義で".to_string()));
+}
+
+#[test]
 fn 審判が採点できないときは捨てた語を戻さない() {
     let listed = |judge: Judge| {
         let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
