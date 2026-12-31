@@ -77,7 +77,7 @@ pub(super) fn writes_function_as_content(words: &[Rc<Elem>], best: &[Rc<Elem>]) 
 }
 
 /// 漢数字か。
-fn is_numeral(c: char) -> bool {
+pub(super) fn is_numeral(c: char) -> bool {
     matches!(c, '〇' | '一' | '二' | '三' | '四' | '五' | '六' | '七' | '八' | '九' | '十' | '百' | '千' | '万' | '億' | '兆')
 }
 

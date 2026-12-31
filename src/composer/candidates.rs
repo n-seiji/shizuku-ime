@@ -1,6 +1,7 @@
-use super::{Candidate, CandidateEngine, Composer, EngineRank, Phase, Selection, Source, Stage, Typing, SYMBOL_WORD_MAX};
+use super::{is_kana_char, Candidate, CandidateEngine, Composer, EngineRank, Phase, Selection, Source, Stage, Typing, SYMBOL_WORD_MAX};
 use crate::deps::Lexicon;
 use crate::kkc::elem::{is_hiragana, is_kanji};
+use crate::romaji_converter::RomajiConverter;
 use crate::translit;
 
 /// 1 回の変換で入れる絵文字の上限
@@ -44,6 +45,11 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             self.stage = Stage::Editing;
         }
         let phase = self.phase();
+        if phase == Phase::Literal {
+            let list = self.literal_candidates();
+            self.stage = Stage::Selecting(Selection { list, cursor: 0, window: false, scrolled: false });
+            return true;
+        }
         if !matches!(
             phase,
             Phase::Composing | Phase::Reverted | Phase::Dangling | Phase::Mixed
@@ -92,6 +98,27 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         }
         self.stage = Stage::Selecting(Selection { list, cursor: 0, window: false, scrolled: false });
         true
+    }
+
+    /// 大文字で始まる英字だけの組成の候補。打った綴りを先頭に、小文字のローマ字として全部かなに読めるときだけ、その変換を続ける (Kyou → 今日)。
+    fn literal_candidates(&mut self) -> Vec<Candidate> {
+        let raw = self.hiragana.clone();
+        let mut list = vec![Candidate { text: raw.clone(), source: Source::Raw }];
+        let mut romaji = RomajiConverter::new();
+        let mut reading: String = raw.to_ascii_lowercase().chars().filter_map(|c| romaji.process_input(c)).collect();
+        reading.extend(romaji.flush());
+        if reading.is_empty() || !reading.chars().all(is_kana_char) {
+            return list;
+        }
+        self.reset_candidates();
+        list.extend(self.convert_mixed("", &reading).into_iter().filter(|c| c.text != raw));
+        let katakana = translit::to_katakana(&reading);
+        for (text, source) in [(reading, Source::Hiragana), (katakana, Source::Katakana)] {
+            if !list.iter().any(|c| c.text == text) {
+                list.push(Candidate { text, source });
+            }
+        }
+        list
     }
 
     /// 次の候補へ進み(末尾なら先頭へ戻り)、候補ウィンドウを出す状態にする。

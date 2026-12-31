@@ -27,8 +27,13 @@ const FF: usize = 2304;
 const EPS: f64 = 1e-5;
 const BOS: u32 = 1;
 const EOS: u32 = 2;
-/// engine のスコアに足す審判の重み。
-const WEIGHT: f64 = 1.0;
+/// 並べ替えで残す EOS の対数尤度の割合。確定の多くは文の途中なので、そのまま足すと、そこで文が終わる形が勝ちすぎる。
+/// 0 にすると、文末の「deployはした」が「deploy端」に負ける。
+const RANK_EOS: f64 = 0.5;
+/// 並べ替えで審判の点を `SHORT_WEIGHT` 倍にする、いちばん短い候補の字数。
+/// 3 字以下は審判の手がかりが少なく、語の頻度を持つ engine の方が当たる。10 字以上は倍にしても正解が増えず、僅差の同音語 (Slackに貼る / 張る) が入れ替わるだけ。
+const SHORT_CHARS: std::ops::RangeInclusive<usize> = 4..=9;
+const SHORT_WEIGHT: f64 = 2.0;
 /// これより長い系列 (トークン数) は審判にかけない。
 const MAX_TOKENS: usize = 200;
 /// 文脈 (直前に確定した文字列) として使うトークン数の上限。後ろ側を残す。
@@ -51,7 +56,7 @@ const VOCAB_SMALL_CHUNK: usize = 512;
 /// 注意をスレッドに分けるのに必要な行数。
 const PAR_ATTN_ROWS: usize = 24;
 /// 木に残すノード数の上限 (1 ノード約 26KB)。
-const MAX_NODES: usize = 640;
+const MAX_NODES: usize = 448;
 /// モデルファイルからテンソルのデータを読むときの 1 回の読み込みの大きさ (バイト)。
 const READ_CHUNK: usize = 1 << 20;
 
@@ -538,9 +543,15 @@ impl Model {
         })
     }
 
-    /// 各系列 (BOS に続くトークン列。EOS は含めない) の対数尤度 (BOS の後から EOS まで) の合計と、今回新しく計算したトークン数。
-    /// 共通の接頭辞と前回までに計算した分は木から使い回し、足りない分だけを 1 まとめにして流す。
+    /// 各系列の対数尤度 (BOS の後から EOS まで) の合計と、今回新しく計算したトークン数。
     fn score(&self, seqs: &[Vec<u32>]) -> R<(Vec<f64>, usize)> {
+        let (scores, rows) = self.score_parts(seqs)?;
+        Ok((scores.into_iter().map(Score::whole).collect(), rows))
+    }
+
+    /// 各系列 (BOS に続くトークン列。EOS は含めない) の対数尤度の内訳と、今回新しく計算したトークン数。
+    /// 共通の接頭辞と前回までに計算した分は木から使い回し、足りない分だけを 1 まとめにして流す。
+    fn score_parts(&self, seqs: &[Vec<u32>]) -> R<(Vec<Score>, usize)> {
         let mut guard = self.lock_work();
         let work: &mut Work = &mut guard;
         // forward の途中で panic すると、K / V が 0・対数確率が NaN のノードが木に残り、後の呼び出しがそれを信用してしまう。
@@ -553,7 +564,7 @@ impl Model {
         r
     }
 
-    fn score_in(&self, seqs: &[Vec<u32>], work: &mut Work) -> R<(Vec<f64>, usize)> {
+    fn score_in(&self, seqs: &[Vec<u32>], work: &mut Work) -> R<(Vec<Score>, usize)> {
         let Work { scratch, cache } = work;
         if seqs.iter().flatten().any(|&t| t as usize >= self.wte.rows || t == BOS || t == EOS) {
             return Err("token id out of range");
@@ -583,7 +594,7 @@ impl Model {
             .iter()
             .map(|&end| {
                 let lps: f32 = cache.path(end).iter().map(|&i| cache.nodes[i as usize].lp).sum();
-                f64::from(lps) + f64::from(cache.nodes[end as usize].eos_lp)
+                Score { text: f64::from(lps), eos: f64::from(cache.nodes[end as usize].eos_lp) }
             })
             .collect();
         cache.evict();
@@ -806,6 +817,21 @@ fn attend(nodes: &[Node], path: &[u32], q: &[f32], l: usize, out: &mut [f32]) {
     }
 }
 
+/// 1 系列の対数尤度。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Score {
+    /// BOS の後から系列の末尾まで
+    text: f64,
+    /// 系列の直後の EOS
+    eos: f64,
+}
+
+impl Score {
+    fn whole(self) -> f64 {
+        self.text + self.eos
+    }
+}
+
 struct Judge {
     model: Model,
     tok: Tokenizer,
@@ -850,10 +876,16 @@ impl Judge {
     }
 
     /// 各文の対数尤度 (BOS から EOS まで)、候補部分に未知トークンを含むか、今回新しく計算したトークン数。
-    /// `context` は全候補の前に置く共通の接頭辞なので、候補の並びは P(候補 | 文脈) の順と同じになる。
     fn score(&self, context: &str, texts: &[&str]) -> R<(Vec<f64>, Vec<bool>, usize)> {
+        let (scores, unknown, rows) = self.score_parts(context, texts)?;
+        Ok((scores.into_iter().map(Score::whole).collect(), unknown, rows))
+    }
+
+    /// 各文の対数尤度の内訳、候補部分に未知トークンを含むか、今回新しく計算したトークン数。
+    /// `context` は全候補の前に置く共通の接頭辞なので、候補の並びは P(候補 | 文脈) の順と同じになる。
+    fn score_parts(&self, context: &str, texts: &[&str]) -> R<(Vec<Score>, Vec<bool>, usize)> {
         let (seqs, unknown) = build_sequences(&self.tok, context, texts)?;
-        let (scores, rows) = self.model.score(&seqs)?;
+        let (scores, rows) = self.model.score_parts(&seqs)?;
         Ok((scores, unknown, rows))
     }
 }
@@ -983,10 +1015,10 @@ fn floor_unknown(scores: &[f64], unknown: &[bool]) -> Option<Vec<f64>> {
     Some(scores.iter().zip(unknown).map(|(&s, &u)| if u { floor } else { s }).collect())
 }
 
-/// engine のスコアと審判の対数尤度の合計 (大きいほど良い)。どれかが有限でなければ `None`
+/// engine のスコアと審判の点の合計 (大きいほど良い)。どれかが有限でなければ `None`
 /// (NaN が混じると並べ替えが全順序にならず、順番が不定になるため)。
 fn combine(engine_scores: &[f32], judge_scores: &[f64]) -> Option<Vec<f64>> {
-    let combined: Vec<f64> = engine_scores.iter().zip(judge_scores).map(|(&b, &j)| f64::from(b) + WEIGHT * j).collect();
+    let combined: Vec<f64> = engine_scores.iter().zip(judge_scores).map(|(&b, &j)| f64::from(b) + j).collect();
     (combined.len() == engine_scores.len() && combined.iter().all(|v| v.is_finite())).then_some(combined)
 }
 
@@ -1002,25 +1034,42 @@ fn order_by_total(combined: &[f64]) -> Vec<usize> {
 pub struct Judged {
     /// 良い順の入力の添字
     pub order: Vec<usize>,
-    /// 入力ごとの合計 (engine のスコア + 審判の対数尤度)。`order` の元になった値で、候補どうしの差を見るのに使う。
+    /// 入力ごとの合計 (engine のスコア + EOS までの対数尤度)。候補を間引く閾値はこの尺度で決めてある。
+    /// `order` の点は EOS の重みが違う (`RANK_EOS`)。
     pub totals: Vec<f64>,
 }
 
-/// 全文候補 `texts` を `engine_scores` (大きいほど良い) + 審判の対数尤度で並べ替えた添字 (良い順) と、その元の合計。
+/// 全文候補 `texts` を `engine_scores` (大きいほど良い) と審判の対数尤度で並べ替えた添字 (良い順) と、間引き用の合計。
 /// `context` は候補の直前にある確定済みの文字列 (空なら文脈なし)。
 /// 審判が使えない・失敗したときは `None` (呼び出し側は engine の順のままにする)。
 pub fn rerank(context: &str, texts: &[&str], engine_scores: &[f32]) -> Option<Judged> {
     if texts.len() < 2 || texts.len() != engine_scores.len() {
         return None;
     }
-    let (scores, unknown) = score_texts(context, texts)?;
-    rank(engine_scores, &scores, &unknown)
+    let (scores, unknown) = score_texts(context, texts, Judge::score_parts)?;
+    rank_texts(texts, engine_scores, &scores, &unknown)
+}
+
+/// `rank` の並びを、短い候補 (`SHORT_CHARS`) では審判の重みを上げたものにする。
+fn rank_texts(texts: &[&str], engine_scores: &[f32], scores: &[Score], unknown: &[bool]) -> Option<Judged> {
+    let judged = rank(engine_scores, scores, unknown)?;
+    let shortest = texts.iter().map(|t| t.chars().count()).min()?;
+    if !SHORT_CHARS.contains(&shortest) {
+        return Some(judged);
+    }
+    Some(Judged { order: rank_order(engine_scores, scores, unknown, SHORT_WEIGHT)?, ..judged })
 }
 
 /// 審判の対数尤度 `scores` (`unknown` は未知トークンを含む入力) と engine のスコアから並べ替えの結果を作る。
-fn rank(engine_scores: &[f32], scores: &[f64], unknown: &[bool]) -> Option<Judged> {
-    let totals = combine(engine_scores, &floor_unknown(scores, unknown)?)?;
-    Some(Judged { order: order_by_total(&totals), totals })
+fn rank(engine_scores: &[f32], scores: &[Score], unknown: &[bool]) -> Option<Judged> {
+    let whole: Vec<f64> = scores.iter().copied().map(Score::whole).collect();
+    Some(Judged { order: rank_order(engine_scores, scores, unknown, 1.0)?, totals: combine(engine_scores, &floor_unknown(&whole, unknown)?)? })
+}
+
+/// 審判の点を `weight` 倍して engine のスコアに足し、良い順の添字を返す。
+fn rank_order(engine_scores: &[f32], scores: &[Score], unknown: &[bool], weight: f64) -> Option<Vec<usize>> {
+    let part: Vec<f64> = scores.iter().map(|s| weight * (s.text + RANK_EOS * s.eos)).collect();
+    Some(order_by_total(&combine(engine_scores, &floor_unknown(&part, unknown)?)?))
 }
 
 #[cfg(test)]
@@ -1039,8 +1088,8 @@ pub fn rerank_test_model(context: &str, texts: &[&str], engine_scores: &[f32]) -
         return None;
     }
     TEST_JUDGE.with(|j| {
-        let (scores, unknown, _) = j.as_ref()?.score(context, texts).ok()?;
-        rank(engine_scores, &scores, &unknown)
+        let (scores, unknown, _) = j.as_ref()?.score_parts(context, texts).ok()?;
+        rank_texts(texts, engine_scores, &scores, &unknown)
     })
 }
 
@@ -1048,6 +1097,15 @@ pub fn rerank_test_model(context: &str, texts: &[&str], engine_scores: &[f32]) -
 #[cfg(test)]
 pub fn has_test_model() -> bool {
     TEST_JUDGE.with(Option::is_some)
+}
+
+/// 復活語を含めてよいかを、読み込みの開始も完了待ちもせずに調べる。
+/// preload しないシミュレーターでは、初めての採点時にモデルを読む。
+pub fn can_rerank() -> bool {
+    match JUDGE.get() {
+        Some(model) => model.is_some(),
+        None => !PRELOADED.load(Ordering::Relaxed) && crate::config::get().judge_dir.is_some(),
+    }
 }
 
 /// 読み込み済みの審判。背景で読み込み中・使えないときは `None` (待たない)。
@@ -1071,11 +1129,11 @@ fn ready() -> Option<&'static Judge> {
     }
 }
 
-/// `texts` それぞれの審判の対数尤度と、未知トークンを含むか。審判が使えない・失敗したときは `None`。
-fn score_texts(context: &str, texts: &[&str]) -> Option<(Vec<f64>, Vec<bool>)> {
+/// `score` (`Judge::score` か `Judge::score_parts`) で採点した、`texts` それぞれの対数尤度と、未知トークンを含むか。審判が使えない・失敗したときは `None`。
+fn score_texts<T>(context: &str, texts: &[&str], score: impl Fn(&Judge, &str, &[&str]) -> R<(Vec<T>, Vec<bool>, usize)>) -> Option<(Vec<T>, Vec<bool>)> {
     let judge = ready()?;
     let t0 = Instant::now();
-    let (scores, unknown, rows) = match judge.score(context, texts) {
+    let (scores, unknown, rows) = match score(judge, context, texts) {
         Ok(s) => s,
         Err(err) => {
             log_once(&SCORE_LOGGED, &format!("judge: scoring failed; this key keeps the engine order ({err})"));
@@ -1092,7 +1150,7 @@ fn score_texts(context: &str, texts: &[&str]) -> Option<(Vec<f64>, Vec<bool>)> {
 /// `text` の対数尤度 − `over` の対数尤度 (文脈つき)。大きいほど `text` の方が文として自然。
 /// 審判が使えない・失敗した・どちらかが未知トークンを含む (比べられない)・有限でないときは `None`。
 pub fn margin(context: &str, text: &str, over: &str) -> Option<f64> {
-    let (scores, unknown) = score_texts(context, &[text, over])?;
+    let (scores, unknown) = score_texts(context, &[text, over], Judge::score)?;
     margin_of(&scores, &unknown)
 }
 

@@ -1184,6 +1184,42 @@ fn judge_reorders_only_the_head_with_ime_limits() {
 }
 
 #[test]
+fn 審判が動くときだけ_枠に入らなかった全文候補も採点して並べる() {
+    let reading = "うちまちがい";
+    let convert = |judge_reserve: usize, judge: Judge| {
+        let mut core = KkcCore::open_with_config(&crate::config::Config::inert()).unwrap();
+        assert_eq!(core.judge_reserve, JUDGE_RESERVE, "IME の入口は予備を使う");
+        core.judge_reserve = judge_reserve;
+        RustEngine::with_core(Rc::new(core)).with_judge(judge).convert_entries(reading, None)
+    };
+    let texts = |entries: &[Entry]| -> Vec<String> { entries.iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect() };
+    let before = texts(&convert(0, no_judge));
+    assert_eq!(texts(&convert(JUDGE_RESERVE, no_judge)), before, "審判がなければ予備は出さない");
+
+    let shown = convert(JUDGE_RESERVE, reverse_judge);
+    let after = texts(&shown);
+    assert_eq!(after.len(), before.len() + JUDGE_RESERVE);
+    assert!(before.iter().all(|t| after.contains(t)), "元の候補は残る");
+    assert!(!before.contains(&after[0]), "最下位だった予備も、審判が推せば先頭に来る");
+    assert_eq!(after.iter().collect::<HashSet<_>>().len(), after.len(), "重複なし");
+    let want = dict::to_katakana(reading);
+    assert!(shown.iter().all(|e| e.cand.data.iter().map(|w| w.ruby.as_str()).collect::<String>() == want), "読み全体を覆う");
+}
+
+#[test]
+fn 短い読みでも審判に予備を渡し_漢字1字ずつに割った候補は渡さない() {
+    let entries = |reading: &str| {
+        let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+        RustEngine::with_core(core).with_judge(reverse_judge).convert_entries(reading, None)
+    };
+    let texts = |entries: &[Entry]| -> Vec<String> { entries.iter().map(|e| e.cand.text.replace('\u{1F}', "")).collect() };
+    let shown = texts(&entries("でかえ"));
+    assert!(shown.iter().any(|t| t == "で買え"), "{shown:?}");
+    let shown = texts(&entries("なつき"));
+    assert!(shown.iter().any(|t| t == "ナツキ") && !shown.iter().any(|t| t == "夏記"), "{shown:?}");
+}
+
+#[test]
 fn conversions_recycle_the_regs_buffer_instead_of_reallocating_it() {
     let core = KkcCore::open_with_limits(Limits::IME).unwrap();
     assert_eq!(core.scratch.borrow().capacity(), 0);
@@ -1742,4 +1778,76 @@ fn 文脈で助詞と接尾辞を選び分ける() {
             assert_eq!(format!("{noun}{}", suffix[0]), expected);
         }
     }
+}
+
+#[test]
+fn 辞書の値が下限の普通の語も_ime_では全文候補になる() {
+    let ime = KkcCore::open_with_config(&crate::config::Config::inert()).unwrap();
+    let parity = KkcCore::open().unwrap();
+    ime.cache.borrow_mut().revive = true;
+    let has = |core: &KkcCore, reading: &str, text: &str| core.convert_all(reading).pool.iter().any(|c| c.text == text);
+    for (reading, text) in [("ずけいをえがく", "図形を描く"), ("よがあける", "夜が明ける"), ("はしのはしをあるく", "橋の端を歩く")] {
+        assert!(has(&ime, reading, text), "{text}");
+        assert!(!has(&parity, reading, text), "azooKey と同じ経路は変えない: {text}");
+    }
+}
+
+#[test]
+fn 予備枠で戻した末尾語ばかりを替えず別の文頭も採る() {
+    let word = |w: &str, ruby: &str| Rc::new(elem::Elem::new(w.into(), ruby.into(), 1, 1, 1, -11.0));
+    let revived = |w: &str| Rc::new(elem::Elem::new(w.into(), "ハシ".into(), 1, 1, 1, -18.2).revived().unwrap());
+    let full = |text: &str, value, data| result::Cand::new(text.into(), value, data, result::Source::Full);
+    let shown = [full("橋の箸", -19.0, vec![word("橋", "ハシ"), word("の", "ノ"), word("箸", "ハシ")])];
+    let pool = [
+        full("橋の端", -20.0, vec![word("橋", "ハシ"), word("の", "ノ"), revived("端")]),
+        full("箸の端", -21.0, vec![word("箸", "ハシ"), word("の", "ノ"), revived("端")]),
+        full("端の橋", -22.0, vec![revived("端"), word("の", "ノ"), word("橋", "ハシ")]),
+    ];
+    let partial = [full("橋の葉", -19.0, vec![word("橋", "ハシ"), word("の", "ノ"), word("葉", "ハ")])];
+    assert_eq!(judge_reserve(&pool, &partial, 1)[0].text, "橋の端");
+    let reserve = judge_reserve(&pool, &shown, 2);
+    assert_eq!(reserve.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["箸の端", "端の橋"]);
+    assert_eq!(judge_reserve(&pool, &shown, 3)[2].text, "橋の端");
+}
+
+#[test]
+fn 復活語が上位に入っても通常候補の間引きは厳しくならない() {
+    if !crate::judge::has_test_model() {
+        eprintln!("skip: no judge model in resources/judge");
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    let shown = engine.convert(1, "そのせいぎで");
+    assert!(shown.contains(&"其の正義で".to_string()));
+}
+
+#[test]
+fn 審判なしなら通常変換だけ_採点途中の失敗なら復活語なしで再変換する() {
+    thread_local! {
+        static PASSES: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    }
+    fn fail(_: &str, texts: &[&str], _: &[f32]) -> Option<Judged> {
+        PASSES.with_borrow_mut(|v| v.push(texts.contains(&"荷物が椴")));
+        None
+    }
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+    let mut engine = RustEngine::with_core(core);
+    engine.judge = fail;
+    let plain = engine.convert(1, "にもつがとど");
+    assert_eq!(PASSES.take(), [false]);
+    let mut engine = engine.with_judge(fail);
+    assert_eq!(engine.convert(2, "にもつがとど"), plain);
+    assert_eq!(PASSES.take(), [true, false]);
+}
+
+#[test]
+fn 審判が採点できないときは捨てた語を戻さない() {
+    let listed = |judge: Judge| {
+        let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+        RustEngine::with_core(core).with_judge(judge).convert(1, "にもつがとど").contains(&"荷物が椴".to_string())
+    };
+    let engine_order: Judge = |_, texts, scores| Some(Judged { order: (0..texts.len()).collect(), totals: scores.iter().map(|&s| f64::from(s)).collect() });
+    assert!(!listed(no_judge));
+    assert!(listed(engine_order));
 }

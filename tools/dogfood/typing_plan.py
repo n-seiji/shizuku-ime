@@ -5,7 +5,7 @@ Input TSV, one paragraph per line (`#` lines and blank lines are skipped), six c
     scene <TAB> aspect <TAB> split <TAB> seed <TAB> golds <TAB> readings
 
   scene, aspect  free-text labels, kept in the result files.
-  split          chunk | punct | whole (see below).
+  split          chunk | punct | whole | token | space | send (see below).
   seed           integer; the only source of randomness (chunk sizes), so one input gives one key line.
   golds          the correct text, sentences separated by `‖`. A sentence may list alternatives
                  separated by `|` (`十時|10時`); matching any of them is correct.
@@ -21,6 +21,9 @@ then `<enter>`. `split` decides where the Enters go; a sentence always ends with
   punct  an Enter after every 、。？！ token (and at the end of the sentence).
   chunk  an Enter after every 1 to 3 tokens (drawn from the seed; punctuation tokens stay with
          the piece before them, never starting a piece).
+  token  an Enter after every token (punctuation stays with the token before it).
+  space  like whole, but Space then Enter: convert first, then commit.
+  send   like whole, but Enter twice: one commits, the next one sends the message.
 
 A clause (節) is a stretch of a sentence that ends with 、。？！ (the last one may end without
 a mark). A sentence's reading and every one of its golds (the alternatives too) must have the
@@ -37,7 +40,9 @@ from imeeval.kana import to_keys
 CLAUSE_END = "、。？！"
 SENTENCE_SEP = "‖"
 SPACE_MODE = "<space-mode>"
-SPLITS = ("chunk", "punct", "whole")
+SPLITS = ("chunk", "punct", "whole", "token", "space", "send")
+# What is pressed after each piece; one Enter unless listed.
+COMMIT_KEYS = {"space": "<space><enter>", "send": "<enter><enter>"}
 COLUMNS = 6
 
 
@@ -177,14 +182,15 @@ def make_chunks(paragraph: Paragraph) -> tuple[Chunk, ...]:
         tokens = sentence.tokens
         pos = 0
         while pos < len(tokens):
-            if paragraph.split == "whole":
+            if paragraph.split in ("whole", "space", "send"):
                 end = len(tokens)
             elif paragraph.split == "punct":
                 end = pos + 1
                 while end < len(tokens) and tokens[end - 1][-1] not in CLAUSE_END:
                     end += 1
             else:
-                end = min(len(tokens), pos + 1 + int(rng.random() * 3))
+                extra = 0 if paragraph.split == "token" else int(rng.random() * 3)
+                end = min(len(tokens), pos + 1 + extra)
                 while end < len(tokens) and _is_mark(tokens[end]):
                     end += 1
             chunks.append(Chunk(si, pos, end))
@@ -196,14 +202,19 @@ def tokens_keys(tokens: tuple[str, ...]) -> str:
     return "".join(to_keys(t) for t in tokens)
 
 
+def commit_keys(paragraph: Paragraph) -> str:
+    return COMMIT_KEYS.get(paragraph.split, "<enter>")
+
+
 def key_line(paragraph: Paragraph, chunks: tuple[Chunk, ...]) -> str:
-    """`<live>` followed by every chunk's romaji and an Enter."""
+    """`<live>` followed by every chunk's romaji and the keys that commit it."""
+    commit = commit_keys(paragraph)
     parts = ["<live>"]
     for c in chunks:
         parts.append(
             tokens_keys(paragraph.sentences[c.sentence].tokens[c.start : c.end])
         )
-        parts.append("<enter>")
+        parts.append(commit)
     return "".join(parts)
 
 
@@ -218,6 +229,7 @@ def clause_query_keys(
     inside a chunk, that chunk is cut there and committed so the clause begins a new composition.
     """
     start = span[0]
+    commit = commit_keys(paragraph)
     parts = ["<live>"]
     for c in chunks:
         tokens = paragraph.sentences[c.sentence].tokens
@@ -226,7 +238,7 @@ def clause_query_keys(
         if c.sentence == sentence and c.end > start:
             parts.append(tokens_keys(tokens[c.start : start]) + "<enter>")
             break
-        parts.append(tokens_keys(tokens[c.start : c.end]) + "<enter>")
+        parts.append(tokens_keys(tokens[c.start : c.end]) + commit)
     clause_tokens = paragraph.sentences[sentence].tokens[span[0] : span[1]]
     parts.append(SPACE_MODE + tokens_keys(clause_tokens) + "<space>")
     return "".join(parts)

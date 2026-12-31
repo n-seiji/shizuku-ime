@@ -61,6 +61,11 @@ impl Cand {
         Self { text, value, ruby_count, data, source }
     }
 
+    /// 戻した語 (`Elem::revived`) を含むか
+    pub(super) fn is_revived(&self) -> bool {
+        self.data.iter().any(|e| e.revived)
+    }
+
     /// 打ち間違いの補正を使った候補か
     pub(super) fn is_corrected(&self) -> bool {
         self.data.iter().any(|e| e.typo)
@@ -321,19 +326,25 @@ pub const DEFAULT_FULL_COUNT: usize = 5;
 /// 補正した候補が枠を取ると、短い読みでは本物の同音語 (来ない) が押し出されるため。
 pub const TYPO_FULL_COUNT: usize = 5;
 
+/// 戻した語 (`Elem::revived`) を含む全文候補に残す枠 (これも別枠)。
+const REVIVED_FULL_COUNT: usize = 5;
+
 fn typo_full_count() -> usize {
     std::env::var("TYPO_FC").ok().and_then(|v| v.parse().ok()).unwrap_or(TYPO_FULL_COUNT)
 }
 
-/// 全文候補の上位。打った読みのままの候補を `full_count` 件、補正した候補を `TYPO_FULL_COUNT` 件まで、それぞれ value 順に選び、まとめて value の降順にする。
-/// 補正した候補がなければ、全体から `full_count` 件選ぶだけ (azooKey と同じ)。
+/// 全文候補の上位。打った読みのままの候補を `full_count` 件、補正した候補を `TYPO_FULL_COUNT` 件、戻した語の候補を `REVIVED_FULL_COUNT` 件まで、それぞれ value 順に選び、まとめて value の降順にする。
+/// どちらもなければ、全体から `full_count` 件選ぶだけ (azooKey と同じ)。
 fn full_with_corrected(whole: &[Cand], full_count: usize) -> Vec<Cand> {
-    if !whole.iter().any(Cand::is_corrected) {
+    let extra = |c: &Cand| c.is_corrected() || c.is_revived();
+    if !whole.iter().any(extra) {
         return min_count(whole.to_vec(), full_count, by_value_desc);
     }
-    let (corrected, typed): (Vec<Cand>, Vec<Cand>) = whole.iter().cloned().partition(Cand::is_corrected);
+    let (others, typed): (Vec<Cand>, Vec<Cand>) = whole.iter().cloned().partition(extra);
+    let (corrected, revived): (Vec<Cand>, Vec<Cand>) = others.into_iter().partition(Cand::is_corrected);
     let mut out = min_count(typed, full_count, by_value_desc);
     out.extend(min_count(corrected, typo_full_count(), by_value_desc));
+    out.extend(min_count(revived, REVIVED_FULL_COUNT, by_value_desc));
     sort_stable(&mut out, by_value_desc);
     out
 }

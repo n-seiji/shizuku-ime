@@ -65,6 +65,9 @@ const TOP_N: usize = 15;
 /// IME に返す engine 候補の最大数。先頭 (TOP_N + 派生候補) の後ろに、読み全体を覆う候補だけを engine の順で足す
 const MAX_SHOWN: usize = 30;
 
+/// 審判が動くときだけ、`Limits::full` に入らなかった全文候補から足して採点する数。審判がなければ、engine の順で下位の合成候補が並ぶだけなので使わない。
+const JUDGE_RESERVE: usize = 20;
+
 /// 候補一覧を開くときに足す、文節を差し替えた候補 (`swap`) の最大数。審判にかける数で、engine の value が高い順。
 /// 8 と 24 は同じ結果で、4 では 9 文節のうち 1 文節少ない (dev の全文入力)。多くは表示に値しない合成なので、少ない方を採る。
 const SWAP_MAX: usize = 4;
@@ -81,6 +84,8 @@ pub struct KkcCore {
     /// 打ち間違いの補正。`open` は off (azooKey と同じ結果を保つ)、`open_with_config` は設定のとおり。
     typo: typo::Typo,
     limits: Limits,
+    /// 審判に足して渡す全文候補の数。`open_with_config` だけ `JUDGE_RESERVE`、ほかは 0。
+    judge_reserve: usize,
     /// `suru_noun_rcid` の結果 (辞書は変わらないので 1 度だけ引く)。
     suru_noun: std::cell::OnceCell<Option<elem::Rcid>>,
 }
@@ -95,12 +100,13 @@ impl KkcCore {
     pub fn open_with_config(config: &crate::config::Config) -> Result<Self, DictError> {
         let mut core = Self::open_with_extra(lattice::ExtraWords::from_files(config.dev_kana_words_path.as_deref(), config.extra_words_path.as_deref()), Limits::IME, true, if config.typo_correction { typo::Typo::new(typo::rule::ALL) } else { typo::Typo::off() })?;
         core.surnames = surname::Table::new(config.surnames_path.clone());
+        core.judge_reserve = JUDGE_RESERVE;
         Ok(core)
     }
 
     fn open_with_extra(extra: lattice::ExtraWords, limits: Limits, skip_symbols: bool, typo: typo::Typo) -> Result<Self, DictError> {
         let cache = if skip_symbols { lattice::LookupCache::skipping_symbols() } else { lattice::LookupCache::new() };
-        Ok(Self { dict: Dictionary::open_default()?, cache: RefCell::new(cache), scratch: RefCell::new(lattice::Scratch::default()), extra, surnames: surname::Table::default(), typo, limits, suru_noun: std::cell::OnceCell::new() })
+        Ok(Self { dict: Dictionary::open_default()?, cache: RefCell::new(cache), scratch: RefCell::new(lattice::Scratch::default()), extra, surnames: surname::Table::default(), typo, limits, judge_reserve: 0, suru_noun: std::cell::OnceCell::new() })
     }
 
     /// 一覧の語を文字列で渡して開く (テスト用)。
@@ -302,6 +308,8 @@ const VETO_MARGIN: f64 = 2.0;
 pub struct RustEngine {
     core: Option<Rc<KkcCore>>,
     judge: Judge,
+    #[cfg(test)]
+    injected_judge: bool,
     compare: Compare,
     /// 審判に渡す文脈 (アプリで直前に確定した文字列)。メモリ上だけで、ログにも書かない。
     context: String,
@@ -320,18 +328,27 @@ pub struct RustEngine {
 
 impl RustEngine {
     pub fn new() -> Self {
-        Self { core: shared_core(), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: shared_core(), judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
     }
 
     #[cfg(test)]
     pub fn with_core(core: Rc<KkcCore>) -> Self {
-        Self { core: Some(core), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: Some(core), judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+    }
+
+    fn can_judge(&self) -> bool {
+        #[cfg(test)]
+        if self.injected_judge {
+            return true;
+        }
+        crate::judge::can_rerank()
     }
 
     /// 審判を差し替える (テスト用。実際の並べ替え経路を fake で通す)。
     #[cfg(test)]
     pub fn with_judge(mut self, judge: Judge) -> Self {
         self.judge = judge;
+        self.injected_judge = true;
         self
     }
 
@@ -456,6 +473,26 @@ fn okurigana<'a>(cand: &'a result::Cand, katakana: &str) -> Option<&'a str> {
     }
     let ending = cand.text.trim_start_matches(elem::is_kanji);
     (!ending.is_empty() && ending.len() < cand.text.len() && ending.chars().all(elem::is_hiragana)).then_some(ending)
+}
+
+/// 全文経路 `pool` のうち、`shown` に同じ表示がない打った読みどおりの候補を最大 `count` 件。末尾語だけを復活語に替えた候補は空いた枠に足し、それぞれ value の高い順。
+/// 先頭の候補にない、漢字 1 字ずつに割った候補 (なつき の 夏|記) は、1 語の同音語を後ろへ押すだけなので除く。
+fn judge_reserve(pool: &[result::Cand], shown: &[result::Cand], count: usize) -> Vec<result::Cand> {
+    let seen: HashSet<String> = shown.iter().map(|c| c.text.replace('\u{1F}', "")).collect();
+    let split = |c: &result::Cand| shown.first().is_some_and(|first| implausible::splits_word_into_kanji(&c.data, &first.data));
+    let mut rest: Vec<&result::Cand> = pool.iter().filter(|c| !c.is_corrected() && !split(c) && !seen.contains(&c.text.replace('\u{1F}', ""))).collect();
+    rest.sort_by(|a, b| b.value.total_cmp(&a.value));
+    // 下限から戻した語には専用枠がある。末尾だけをその語に替えた候補で、別の文頭の経路を押し出さない。
+    let repeated = |c: &&result::Cand| {
+        let Some((last, prefix)) = words_before_punct(&c.data).split_last() else { return false };
+        last.revived && shown.iter().any(|s| {
+            words_before_punct(&s.data).split_last().is_some_and(|(end, head)| {
+                end.ruby == last.ruby && head.iter().map(|e| (&e.word, &e.ruby)).eq(prefix.iter().map(|e| (&e.word, &e.ruby)))
+            })
+        })
+    };
+    let other = rest.iter().copied().filter(|c| !repeated(c));
+    other.chain(rest.iter().copied().filter(repeated)).take(count).cloned().collect()
 }
 
 /// 先頭の後ろに、`rest` のうち読み全体を覆う候補 (語の読みをつないだものが `katakana` と一致) を engine の順で足す。
@@ -661,8 +698,23 @@ impl RustEngine {
         self.convert_inner(hiragana, tail).entries
     }
 
-    /// `convert_from` の本体。間引く前の、表示順の候補と審判の合計、と、ラティスの全文経路 (数字経路では空)。
+    /// 辞書の値が低くて捨てる漢字の語 (`Elem::revived`) も入れて変換する。審判が採点できなかったときは、それらを入れずに変換し直す (値だけでは良し悪しが分からない)。
     fn convert_inner(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Inner {
+        let Some(core) = self.core.clone().filter(|c| c.judge_reserve > 0 && self.can_judge()) else {
+            return self.convert_once(hiragana, tail);
+        };
+        core.cache.borrow_mut().revive = true;
+        let inner = self.convert_once(hiragana, tail);
+        core.cache.borrow_mut().revive = false;
+        if inner.entries.iter().any(|e| e.judge_total.is_some()) {
+            inner
+        } else {
+            self.convert_once(hiragana, tail)
+        }
+    }
+
+    /// `convert_from` の本体。間引く前の、表示順の候補と審判の合計、と、ラティスの全文経路 (数字経路では空)。
+    fn convert_once(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Inner {
         let Some(core) = &self.core else {
             return Inner::default();
         };
@@ -705,12 +757,15 @@ impl RustEngine {
         let pool = if plain.is_none() || carried_used { std::mem::take(&mut converted.pool) } else { Vec::new() };
         // 打ち間違いを補正した全文候補は別にして、打った読みのままの候補だけで main と同じ並びを作る。補正した候補は審判にかける枠として、その後ろに足す
         let (corrected, typed): (Vec<result::Cand>, Vec<result::Cand>) = std::mem::take(&mut converted.main).into_iter().partition(|c| c.source == result::Source::Full && c.is_corrected());
+        let (revived, typed): (Vec<result::Cand>, Vec<result::Cand>) = typed.into_iter().partition(|c| c.source == result::Source::Full && c.is_revived());
         converted.main = typed;
         let mut top: Vec<result::Cand> = converted.main[..converted.main.len().min(TOP_N)].to_vec();
         let katakana = dict::to_katakana(hiragana);
         let preferred = add_variants(core, &mut top, &katakana, body.map_or("", |b| &hiragana[b.len()..]), left);
         let compare_spellings = carried_used && corrected.is_empty() && preferred.is_empty();
         top.extend(corrected);
+        let revived_count = revived.len();
+        top.extend(revived);
         let head_len = top.len();
         // 数字から始まる語の候補や、頭を付けた変換の候補が上限を使い切っても、読みそのまま (ひらがな、カタカナ) は候補に残す。
         if let Some(plain) = plain.as_ref().filter(|_| has_digit_start_word || carried_used) {
@@ -721,11 +776,17 @@ impl RustEngine {
         if let Some(plain) = &plain {
             append_tail(&mut top, &plain.main, &katakana);
         }
+        let reserve_start = top.len();
+        // 1 音の読みは同音の 1 語の一覧で、足りない全文候補はない。
+        if katakana.chars().count() > 1 {
+            let reserve = judge_reserve(&pool, &top, core.judge_reserve.saturating_sub(revived_count));
+            top.extend(reserve);
+        }
         let spelling = top.first()
             .filter(|c| compare_spellings && c.source == result::Source::Full)
             .and_then(|c| okurigana(c, &katakana).map(|ending| (ending, c.value)));
-        let (slots, scores): (Vec<usize>, Vec<f32>) = top.iter().enumerate().filter_map(|(i, cand)| {
-            if i < head_len && cand.source == result::Source::Full {
+        let (mut slots, scores): (Vec<usize>, Vec<f32>) = top.iter().enumerate().filter_map(|(i, cand)| {
+            if (i < head_len || i >= reserve_start) && cand.source == result::Source::Full {
                 let penalty = core.typo.judge_penalty(cand.data.iter().filter(|e| e.typo).count());
                 return Some((i, cand.value - penalty));
             }
@@ -747,6 +808,9 @@ impl RustEngine {
         };
         let mut demoted = Vec::new();
         if !was_judged {
+            top.truncate(reserve_start);
+            slots.retain(|&i| i < reserve_start);
+            ranked.truncate(slots.len());
             let values: Vec<f32> = slots.iter().map(|&i| top[i].value).collect();
             let corrected: Vec<bool> = slots.iter().map(|&i| top[i].is_corrected()).collect();
             // 〜なそう の動詞形がある読みは、打った読みが正しい

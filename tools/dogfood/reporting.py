@@ -14,7 +14,7 @@ from imeeval.simulator import SimConfig
 from runstore import Baseline, ClauseRow
 from typing_plan import Paragraph
 
-STATUSES = ("match", "notation", "rank", "retype", "nolist")
+STATUSES = ("match", "notation", "rank", "retype", "nolist", "stray")
 
 
 @dataclass(frozen=True)
@@ -27,6 +27,7 @@ class Outcome:
     composing: str
     rows: tuple[ClauseRow, ...]
     check: str = ""  # "" | STAL | WYSI (only with --check-preedit)
+    early_enters: int = 0  # Enters meant to commit that went to the app instead
 
 
 def summary_items(
@@ -54,6 +55,7 @@ def summary_items(
         ("mismatched", str(sum(r.score > 0 for r in rows))),
         ("score", str(sum(r.score for r in rows))),
         *((f"status_{name}", str(counts[name])) for name in STATUSES),
+        ("early_enters", str(sum(o.early_enters for o in outcomes))),
         ("cut_queries", str(sum(r.cut for r in rows))),
         ("check_failures", str(sum(bool(o.check) for o in outcomes))),
         ("finished_at", datetime.now(UTC).isoformat(timespec="seconds")),
@@ -126,9 +128,10 @@ def report_lines(
         ),
         (
             f"match {s['status_match']}  notation {s['status_notation']}  "
-            f"rank {s['status_rank']}  retype {s['status_retype']}  nolist {s['status_nolist']}  "
+            f"rank {s['status_rank']}  retype {s['status_retype']}  nolist {s['status_nolist']}  stray {s['status_stray']}  "
             f"check failures {s['check_failures']}"
         ),
+        f"Enters meant to commit that reached the app: {s['early_enters']}",
         f"Space queries that cut a chunk (their rank is an estimate): {s['cut_queries']}",
         *_comparison_lines(s, rows, baseline, limit, show_text),
     ]

@@ -10,9 +10,14 @@ Score of one clause (smaller is better):
   keys of the reading+1  the gold is not among the candidates, or Space opened no list at all
                          (type it again): the keys that type the clause's reading, plus one to delete
 
-Status of a clause: match | notation | rank | retype | nolist. `nolist` scores like `retype`
+Status of a clause: match | notation | rank | retype | nolist | stray. `nolist` scores like `retype`
 but is counted apart: Space committed the typed text without a candidate list (a clause that
 starts with English), so there was no list to look the gold up in.
+
+In a `space` or `send` paragraph the Enters themselves are scored too (`stray_keys`): an Enter
+meant to commit that finds nothing to commit goes to the app, where it sends the message or breaks
+the line. Every space or newline too many (or missing) at the end of the sentence costs 1 on its last
+clause; a clause that is otherwise right gets the status `stray`.
 
 A sentence whose committed text has a different number of clauses than its reading cannot be
 lined up clause by clause, so every clause of it is counted as typed again.
@@ -78,6 +83,16 @@ def classify_sentence(got: str, sentence: Sentence) -> list[Verdict]:
             kind = "miss"
         verdicts.append(Verdict(kind, options, cost, text))
     return verdicts
+
+
+def stray_keys(text: str, sends: bool) -> tuple[str, int]:
+    """The sentence without the spaces and newlines its commit keys left at the end, and how many
+    of those are too many or missing. `sends`: the last Enter is meant to reach the app."""
+    clean = text.rstrip(" \n")
+    tail = text[len(clean) :]
+    if not sends:
+        return clean, len(tail)
+    return clean, len(tail) - 1 if "\n" in tail else len(tail) + 1
 
 
 def rank_of(candidates: tuple[str, ...], verdict: Verdict) -> int:

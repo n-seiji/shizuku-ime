@@ -2239,7 +2239,11 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if phase == Phase::Dangling && !self.is_verdict(&self.raw(), Verdict::Judged) && !self.contextual_prefix(&text) {
             english.push(text.clone());
         }
-        english.extend(self.segments.iter().filter(|s| s.is_literal()).map(|s| s.keys().to_string()));
+        // 大文字で始まる語の候補から日本語を選んだときは、その綴りを英語として覚えない。
+        let picked_japanese = self.typing == Typing::Literal && matches!(self.stage, Stage::Selecting(_)) && text != self.hiragana;
+        if !picked_japanese {
+            english.extend(self.segments.iter().filter(|s| s.is_literal()).map(|s| s.keys().to_string()));
+        }
         let picked = self.picked_english();
         let tail = self.commit_tail(&text);
         self.clear();
@@ -2247,7 +2251,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     /// 確定する文字列 `text` が、見えている engine の候補の語で終わるときの、その最後の文節 (`Tail`)。`clear` の前に呼ぶ (読みの世代が進む前に engine へ聞く)。
-    /// 英字を含む組成では、英単語の後ろの読みを変換し直した分割だけが、末尾の候補と世代を特定できる。
+    /// 英字を含む組成で変換の世代と末尾が対応するのは、英単語の後ろの読みを変換したときと、英字全体をかなとして変換したとき。
     /// 末尾が一致するかは engine が表記で確かめる (未確定のローマ字や英字が続く確定、直前の変換と別の候補列は None)。
     /// 確定が語で終わらない (句読点・括弧・記号) ときも None: 次の文や文節は語の続きではなく、文頭から変換する。
     fn commit_tail(&self, text: &str) -> Option<Tail> {
@@ -2255,7 +2259,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             return None;
         }
         let split = self.split_origin.is_some() || self.acronym_prefix.is_some();
-        if !split && self.segments.iter().any(Segment::is_literal) {
+        if !split && self.typing != Typing::Literal && self.segments.iter().any(Segment::is_literal) {
             return None;
         }
         let rank = match &self.stage {

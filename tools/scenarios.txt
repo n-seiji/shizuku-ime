@@ -1956,3 +1956,12 @@ domineito<enter>	どみねいと
 <live>momerge<bs>e<enter>	もmerge
 <live>morelease<enter>	もrelease
 <live>mocache<enter>	もcache
+# 大文字で始まる語も Shift+Space では確定せずに候補を開く。先頭は打った綴り。かなに読める綴りだけ、日本語の候補が続く。
+<live>Slack<S-space>
+<live>Slack<S-space><enter>	Slack
+<live>Slack<S-space><enter><enter>	Slack\n
+<live>Watasi<S-space><space><enter>	私
+<live>Kyou<S-space><space><esc><enter>	Kyou
+<live>Kyou<space>	Kyou 
+<live>Kyouha<S-space><space><esc><S-space><space>2ame<enter>	今日は雨
+<live>Izenkara<S-space><space>kini<enter>	以前から気に

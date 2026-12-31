@@ -133,6 +133,8 @@ pub struct LookupCache {
     limit: usize,
     /// true なら、仮名の読みで表記が記号だけの語 (`Entry::is_kana_symbol`) を引かない (IME 用)。ノードごとに 1 度だけ判定し、メモに残るのは残りだけ。
     skip_symbols: bool,
+    /// true なら、捨てる漢字の語を戻してラティスに入れる (`Elem::revived`)。戻した語は、メモが太らないように覚えない。`RustEngine::convert_inner` が、審判で並べる変換の間だけ立てる。
+    pub(super) revive: bool,
 }
 
 const CACHE_LIMIT: usize = 20_000;
@@ -148,7 +150,7 @@ impl LookupCache {
     }
 
     fn with_limit(limit: usize) -> Self {
-        Self { map: HashMap::new(), limit, skip_symbols: false }
+        Self { map: HashMap::new(), limit, skip_symbols: false, revive: false }
     }
 
     /// `substring` (カタカナ化済み・最大 20 文字) の先頭から始まる辞書語すべて (短い順) を、ノードごとの塊で。
@@ -314,7 +316,8 @@ impl Lattice {
                 if f.ruby_chars == 0 || start + f.ruby_chars > n {
                     continue;
                 }
-                nodes.push(Node::new(f.elem.clone(), start + f.ruby_chars, false));
+                let revived = if cache.revive { f.elem.revived().map(Rc::new) } else { None };
+                nodes.push(Node::new(revived.unwrap_or_else(|| f.elem.clone()), start + f.ruby_chars, false));
             }
             if !extra.is_empty() {
                 let mut word = String::new();

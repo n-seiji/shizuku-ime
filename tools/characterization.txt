@@ -16,7 +16,7 @@ kyou<C-a><enter>	きょう\n
 kyou@<enter>	きょう@
 kyou<space>"	強"
 Tokyo<esc>	
-Tokyo<S-space>x<enter>	Tokyo x
+Tokyo<S-space>x<enter>	Tokyox
 Tokyo<up><enter>	Tokyo
 enter<esc><esc>	
 enter<space>1	enter 1
