@@ -1099,6 +1099,15 @@ pub fn has_test_model() -> bool {
     TEST_JUDGE.with(Option::is_some)
 }
 
+/// 復活語を含めてよいかを、読み込みの開始も完了待ちもせずに調べる。
+/// preload しないシミュレーターでは、初めての採点時にモデルを読む。
+pub fn can_rerank() -> bool {
+    match JUDGE.get() {
+        Some(model) => model.is_some(),
+        None => !PRELOADED.load(Ordering::Relaxed) && crate::config::get().judge_dir.is_some(),
+    }
+}
+
 /// 読み込み済みの審判。背景で読み込み中・使えないときは `None` (待たない)。
 fn ready() -> Option<&'static Judge> {
     if PRELOADED.load(Ordering::Relaxed) {

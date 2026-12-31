@@ -23,6 +23,7 @@ paths:
 - Tried and dropped: a judge weight of 1.2 or more at every length. It breaks Slackに貼る -> 張る in dogfood (the two totals differ by 0.1), and long candidates gain nothing. Counting the likelihood gain over an empty context (4 weights), fitting the weights (linear and gradient boosting, cross-validated) and passing the English word on the left as context did not beat it either.
 
 
+- Splitting fused dictionary entries at the same outer part-of-speech IDs and preferring the judge's whole-text likelihood would fix 3 of 12 diagnostic examples. In 84 manual picks from the dev run, it fixed none and preferred その自信で over その地震で. The ranking stays unchanged.
 - Small batches: NEON sdot (`platform::q8_dot_rows`); large: per-layer dequant + Accelerate sgemm. Shared-prefix KV cache across keys.
 - `judge::continuation` only reads a cached, scored sequence matching the context and marked text. Both softmax paths retain the top token when its probability reaches `MIN_PROBABILITY`. Only Japanese tokens of at least two characters qualify. A cold model, busy cache or miss returns no suggestion without running inference.
 - `preload` on a background thread; workers QOS_USER_INTERACTIVE. Keys before load: engine order.

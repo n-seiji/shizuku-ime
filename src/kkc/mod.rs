@@ -308,6 +308,8 @@ const VETO_MARGIN: f64 = 2.0;
 pub struct RustEngine {
     core: Option<Rc<KkcCore>>,
     judge: Judge,
+    #[cfg(test)]
+    injected_judge: bool,
     compare: Compare,
     /// 審判に渡す文脈 (アプリで直前に確定した文字列)。メモリ上だけで、ログにも書かない。
     context: String,
@@ -326,18 +328,27 @@ pub struct RustEngine {
 
 impl RustEngine {
     pub fn new() -> Self {
-        Self { core: shared_core(), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: shared_core(), judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
     }
 
     #[cfg(test)]
     pub fn with_core(core: Rc<KkcCore>) -> Self {
-        Self { core: Some(core), judge: crate::judge::rerank, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: Some(core), judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+    }
+
+    fn can_judge(&self) -> bool {
+        #[cfg(test)]
+        if self.injected_judge {
+            return true;
+        }
+        crate::judge::can_rerank()
     }
 
     /// 審判を差し替える (テスト用。実際の並べ替え経路を fake で通す)。
     #[cfg(test)]
     pub fn with_judge(mut self, judge: Judge) -> Self {
         self.judge = judge;
+        self.injected_judge = true;
         self
     }
 
@@ -689,7 +700,7 @@ impl RustEngine {
 
     /// 辞書の値が低くて捨てる漢字の語 (`Elem::revived`) も入れて変換する。審判が採点できなかったときは、それらを入れずに変換し直す (値だけでは良し悪しが分からない)。
     fn convert_inner(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Inner {
-        let Some(core) = self.core.clone().filter(|c| c.judge_reserve > 0) else {
+        let Some(core) = self.core.clone().filter(|c| c.judge_reserve > 0 && self.can_judge()) else {
             return self.convert_once(hiragana, tail);
         };
         core.cache.borrow_mut().revive = true;

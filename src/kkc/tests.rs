@@ -1823,6 +1823,25 @@ fn 復活語が上位に入っても通常候補の間引きは厳しくなら�
 }
 
 #[test]
+fn 審判なしなら通常変換だけ_採点途中の失敗なら復活語なしで再変換する() {
+    thread_local! {
+        static PASSES: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+    }
+    fn fail(_: &str, texts: &[&str], _: &[f32]) -> Option<Judged> {
+        PASSES.with_borrow_mut(|v| v.push(texts.contains(&"荷物が椴")));
+        None
+    }
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+    let mut engine = RustEngine::with_core(core);
+    engine.judge = fail;
+    let plain = engine.convert(1, "にもつがとど");
+    assert_eq!(PASSES.take(), [false]);
+    let mut engine = engine.with_judge(fail);
+    assert_eq!(engine.convert(2, "にもつがとど"), plain);
+    assert_eq!(PASSES.take(), [true, false]);
+}
+
+#[test]
 fn 審判が採点できないときは捨てた語を戻さない() {
     let listed = |judge: Judge| {
         let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
