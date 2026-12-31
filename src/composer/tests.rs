@@ -2296,6 +2296,16 @@ fn 候補から選んだのが英字そのものでなければ英語として�
 }
 
 #[test]
+fn 大文字の打鍵と同じ候補は一度だけ表示し後続の順位を保つ() {
+    let (mut c, _) = composer();
+    c.engine.table.insert(0, ("あい".into(), vec!["愛".into(), "AI".into(), "藍".into()]));
+    c.push_literal("AI");
+    assert!(c.begin_conversion());
+    assert_eq!(texts(&c), ["AI", "愛", "藍", "あい", "アイ"]);
+    assert_eq!(c.candidates()[2].engine_rank(), Some(EngineRank(2)));
+}
+
+#[test]
 fn 大文字で始まる語の候補から日本語を選ぶと_綴りを英語として覚えない() {
     let type_word = |c: &mut Composer<MockEngine, FakeLexicon>| {
         c.push_literal("Kyou");

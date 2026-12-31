@@ -90,8 +90,9 @@ def stray_keys(text: str, sends: bool) -> tuple[str, int]:
     of those are too many or missing. `sends`: the last Enter is meant to reach the app."""
     clean = text.rstrip(" \n")
     tail = text[len(clean) :]
-    wanted = "\n" if sends else ""
-    return clean, abs(len(tail) - len(wanted))
+    if not sends:
+        return clean, len(tail)
+    return clean, len(tail) - 1 if "\n" in tail else len(tail) + 1
 
 
 def rank_of(candidates: tuple[str, ...], verdict: Verdict) -> int:

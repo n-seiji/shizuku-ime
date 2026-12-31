@@ -1963,3 +1963,5 @@ domineito<enter>	どみねいと
 <live>Watasi<S-space><space><enter>	私
 <live>Kyou<S-space><space><esc><enter>	Kyou
 <live>Kyou<space>	Kyou 
+<live>Kyouha<S-space><space><esc><S-space><space>2ame<enter>	今日は雨
+<live>Izenkara<S-space><space>kini<enter>	以前から気に

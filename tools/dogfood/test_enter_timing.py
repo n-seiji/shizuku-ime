@@ -41,6 +41,8 @@ def test_a_clause_query_repeats_the_commit_keys_of_the_sentences_before_it() -> 
         ("了解。\n", True, ("了解。", 0)),
         ("OK.\n\n", True, ("OK.", 1)),  # the first Enter already sent it
         ("了解。", True, ("了解。", 1)),  # never sent
+        ("OK ", True, ("OK", 2)),
+        ("OK \n", True, ("OK", 1)),
         ("会議", False, ("会議", 0)),
         ("git \n", False, ("git", 2)),  # Space committed, Enter reached the app
     ],

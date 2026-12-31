@@ -111,7 +111,7 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             return list;
         }
         self.reset_candidates();
-        list.extend(self.convert_mixed("", &reading));
+        list.extend(self.convert_mixed("", &reading).into_iter().filter(|c| c.text != raw));
         let katakana = translit::to_katakana(&reading);
         for (text, source) in [(reading, Source::Hiragana), (katakana, Source::Katakana)] {
             if !list.iter().any(|c| c.text == text) {
