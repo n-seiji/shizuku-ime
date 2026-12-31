@@ -304,6 +304,18 @@ const MARGIN: f64 = 4.0;
 /// 測った範囲では、英語として打つ語 (issue, line, rename…) は差が -1.3 以上、日本語の文節 (imago, anode, kiwano…) は -3 以下に分かれた。
 const VETO_MARGIN: f64 = 2.0;
 
+/// 短い読みの表示を切り替える最小の差。かなとの差だけでは「よると」の途中に「夜」が出るので次点とも比べる。
+const SHORT_LIVE_GAP: f64 = 9.0;
+
+fn short_live_pick(reading: &str, texts: &[String], scores: &[f32], j: &Judged) -> Option<usize> {
+    let (&first, &second) = j.order.first().zip(j.order.get(1))?;
+    let kana = texts.iter().position(|s| s == reading)?;
+    let best = *j.likelihood.get(first)?;
+    let gap = best - *j.likelihood.get(second)? + f64::from(scores[first] - scores[second]);
+    (gap >= SHORT_LIVE_GAP && best - *j.likelihood.get(kana)? >= SHORT_LIVE_GAP
+        && texts[first].contains(|c| elem::is_kanji(c) || matches!(c, 'ァ'..='ヺ'))).then_some(first)
+}
+
 /// Rust 実装のかな漢字変換エンジン。
 pub struct RustEngine {
     core: Option<Rc<KkcCore>>,
@@ -320,6 +332,7 @@ pub struct RustEngine {
     /// 直近の変換が数字経路で、返した第 1 候補が数字 + 助数詞 1 語だけのとき、その revision。`counter_follows_digits` が読む。
     counter_revision: Option<u64>,
     compound_revision: Option<u64>,
+    confident_short: bool,
     /// 直前に確定した文節 (最後の語の右の連接 ID と、読み・表記)。変換の左端に置く。メモリ上だけで、ログにも書かない。
     tail: Option<tail::Tail>,
     /// 直近の変換の先頭と全文経路。候補一覧を開くときの文節の差し替え (`swapped_candidates`) の元で、変換のたびに置き換わる。
@@ -328,12 +341,12 @@ pub struct RustEngine {
 
 impl RustEngine {
     pub fn new() -> Self {
-        Self { core: shared_core(), judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: shared_core(), confident_short: false, judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
     }
 
     #[cfg(test)]
     pub fn with_core(core: Rc<KkcCore>) -> Self {
-        Self { core: Some(core), judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: Some(core), confident_short: false, judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
     }
 
     fn can_judge(&self) -> bool {
@@ -723,7 +736,7 @@ impl RustEngine {
     /// `last` も同じ並びで持つので、添字と語の情報はずれない。
     /// `tail` は読みの左隣の確定した文節。None なら文頭から変換する。`after_english_head` は英単語のあとの読み (`prune_implausible` が助詞の位置の 1 語の一覧も落とす)。
     fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<&tail::Tail>, after_english_head: bool) -> Vec<String> {
-        let Inner { entries, pool, start_rcid, lead } = self.convert_inner(hiragana, tail);
+        let Inner { entries, pool, start_rcid, lead, early } = self.convert_inner(hiragana, tail);
         let mut entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana), after_english_head);
         if let Some(core) = self.core.as_ref().filter(|_| !after_english_head && lead.is_empty()) {
             surname::promote(core, hiragana, &mut entries);
@@ -731,6 +744,7 @@ impl RustEngine {
         if let Some(core) = self.core.as_ref() {
             core.prefer_particle(&mut entries, hiragana, &lead);
         }
+        self.confident_short = early.is_some_and(|text| entries.first().is_some_and(|e| e.cand.text == text));
         self.compound_revision = entries.first().filter(|first| {
             // 「電気科」などの同音語まで自動確定しないよう、文脈と接尾辞の順位が一致する場合だけ使う。
             if lead.is_empty() || !first.cand.text.starts_with(elem::is_kanji)
@@ -865,6 +879,14 @@ impl RustEngine {
         let refs: Vec<&str> = judge_texts.iter().map(String::as_str).collect();
         let judge_context = &self.context[..self.context.len() - lead.len()];
         let judged = (self.judge)(judge_context, &refs, &scores).filter(|j| is_permutation(&j.order, slots.len()) && j.totals.len() == slots.len());
+        let short = judged.as_ref().and_then(|j| {
+            if hiragana.len() > 9 || !crate::context::ends_with_word(&self.context)
+                || !hiragana.chars().all(|c| elem::is_hiragana(c) || c == 'ー')
+                || hiragana.chars().filter(|&c| c != 'ー').count() > 2 {
+                return None;
+            }
+            short_live_pick(hiragana, &texts, &scores, j).filter(|&i| !top[slots[i]].is_corrected())
+        });
         let was_judged = judged.is_some();
         let (mut ranked, slot_totals) = match judged {
             Some(mut j) => {
@@ -919,13 +941,16 @@ impl RustEngine {
                 Some(Entry { cand, judge_total: totals[i], counter })
             })
             .collect();
-        Inner { entries, pool, start_rcid: left.map_or(0, |l| l.0), lead: lead.to_string() }
+        let early = short.and_then(|i| texts.into_iter().nth(i));
+        Inner { entries, pool, start_rcid: left.map_or(0, |l| l.0), lead: lead.to_string(), early }
     }
 }
 
 /// `convert_inner` の結果。
 #[derive(Default)]
 struct Inner {
+    /// 既に採点した短い読みの候補。後段で別の表記が先頭になったら使わない。
+    early: Option<String>,
     /// 間引く前の、表示順の候補と審判の合計。
     entries: Vec<Entry>,
     /// ラティスの全文経路 (数字経路では空)。
@@ -1037,6 +1062,10 @@ impl CandidateEngine for RustEngine {
         }
         words.into_iter().filter(is_noun_suffix)
             .max_by(|a, b| a.value.total_cmp(&b.value)).map(|w| w.word)
+    }
+
+    fn confident_short(&self, revision: u64) -> bool {
+        self.confident_short && self.last.as_ref().is_some_and(|(r, _)| *r == revision)
     }
 
     fn completes_compound(&self, revision: u64) -> bool {
