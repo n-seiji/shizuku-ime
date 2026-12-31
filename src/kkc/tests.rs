@@ -215,7 +215,7 @@ fn index_of(cands: &[String], want: &str) -> usize {
 }
 
 fn order_only(order: Vec<usize>) -> Judged {
-    Judged { totals: vec![0.0; order.len()], order }
+    Judged { likelihood: Vec::new(), totals: vec![0.0; order.len()], order }
 }
 
 fn reverse_judge(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
@@ -707,7 +707,7 @@ fn swaps_at_gap(context: &str, texts: &[&str], scores: &[f32]) -> Option<Judged>
         return order_only_identity(context, texts, scores);
     }
     let totals = (0..texts.len()).map(|i| if i == 0 { 0.0 } else { -SWAP_GAP.with(Cell::get) }).collect();
-    Some(Judged { order: (0..texts.len()).collect(), totals })
+    Some(Judged { likelihood: Vec::new(), order: (0..texts.len()).collect(), totals })
 }
 
 /// 全差し替えを、先頭より `gap` 低い合計で作ったときの表記。
@@ -1539,7 +1539,7 @@ fn 一語で読み全体を覆う同音語は遠くても全部残す() {
 fn totals_judge(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
     // 順位 k の候補の合計を -10 * k にする (最良 0、4 位以降は 20 以上離れる)
     let totals: Vec<f64> = (0..texts.len()).map(|k| -10.0 * k as f64).collect();
-    Some(Judged { order: (0..texts.len()).collect(), totals })
+    Some(Judged { likelihood: Vec::new(), order: (0..texts.len()).collect(), totals })
 }
 
 fn order_only_identity(_context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
@@ -1847,7 +1847,59 @@ fn 審判が採点できないときは捨てた語を戻さない() {
         let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
         RustEngine::with_core(core).with_judge(judge).convert(1, "にもつがとど").contains(&"荷物が椴".to_string())
     };
-    let engine_order: Judge = |_, texts, scores| Some(Judged { order: (0..texts.len()).collect(), totals: scores.iter().map(|&s| f64::from(s)).collect() });
+    let engine_order: Judge = |_, texts, scores| Some(Judged { likelihood: Vec::new(), order: (0..texts.len()).collect(), totals: scores.iter().map(|&s| f64::from(s)).collect() });
     assert!(!listed(no_judge));
     assert!(listed(engine_order));
+}
+
+#[test]
+fn 同音語を四位から先頭に移しても元の一位とほかの候補の順を保つ() {
+    let core = KkcCore::open_with_config(&crate::config::Config::inert()).unwrap();
+    let pool = core.convert_all("せきにんをついきゅうする").pool;
+    let index = |text: &str| pool.iter().position(|c| c.text == text).unwrap();
+    let joined = index("責任を追求する");
+    let split = index("責任を追及する");
+    let mut slots = vec![joined, split];
+    slots.extend((0..pool.len()).filter(|&i| i != joined && i != split).take(3));
+    let mut judged = Judged {
+        order: vec![0, 3, 2, 1, 4],
+        likelihood: vec![-5.0, -1.0, -5.0, -5.0, -5.0],
+        totals: vec![0.0; 5],
+    };
+    prefer_homophone(&core, &pool, &slots, false, &mut judged);
+    assert_eq!(judged.order, [1, 0, 3, 2, 4]);
+}
+
+#[test]
+fn 同音語の意味連接で文脈に合う候補を押し下げない() {
+    if !crate::judge::has_test_model() {
+        eprintln!("skip: no judge model in resources/judge");
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    for (reading, expected) in [
+        ("りえきをついきゅうする。", "利益を追求する。"),
+        ("せきにんをついきゅうする。", "責任を追及する。"),
+        ("かれのこうえんをきいてかんどうした。", "彼の講演を聞いて感動した。"),
+        ("ぶたいのこうえんをみた。", "舞台の公演を見た。"),
+    ] {
+        assert_eq!(engine.convert(1, reading)[0], expected);
+    }
+}
+
+#[test]
+fn 確定した助詞にまたがる見出しも文脈に合わせる() {
+    if !crate::judge::has_test_model() {
+        eprintln!("skip: no judge model in resources/judge");
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    let words = engine.convert(1, "かれの");
+    let tail = engine.committed_tail(1, index_of(&words, "彼の"), "彼の").unwrap();
+    engine.set_context("彼の", Some(tail), false);
+    let shown = engine.convert(2, "こうえんを");
+    assert_eq!(shown[0], "講演を");
+    assert!(shown.iter().any(|s| s == "公演を"));
 }

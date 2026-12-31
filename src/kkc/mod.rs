@@ -366,6 +366,70 @@ fn is_permutation(order: &[usize], n: usize) -> bool {
     order.len() == n && order.iter().all(|&k| k < n && !std::mem::replace(&mut seen[k], true))
 }
 
+/// 「の公演」と「の + 講演」のように、片方だけが 1 語なら両方を分けたときの辞書点の差を返す。
+/// 共通部分の読み・表記と両端の品詞が変わらなければ、品詞連接点は相殺できる。
+fn separate_cost(core: &KkcCore, joined: &result::Cand, other: &result::Cand, carried: bool) -> Option<f32> {
+    let (mut a, mut b) = (joined.data.as_slice(), other.data.as_slice());
+    let same = |(u, v): (&Rc<elem::Elem>, &Rc<elem::Elem>)| u.word == v.word && u.ruby == v.ruby;
+    while a.last().zip(b.last()).is_some_and(same) {
+        a = &a[..a.len() - 1];
+        b = &b[..b.len() - 1];
+    }
+    let at_start = a.len() == 1;
+    while a.first().zip(b.first()).is_some_and(same) {
+        a = &a[1..];
+        b = &b[1..];
+    }
+    let (word, replacement) = match (a, b) {
+        ([f], [u, v]) if f.lcid == u.lcid && f.rcid == v.rcid && f.ruby.strip_prefix(&u.ruby)? == v.ruby => {
+            if u.word.chars().all(elem::is_hiragana) {
+                (f.word.strip_prefix(&u.word)?, v)
+            } else if v.word.chars().all(elem::is_hiragana) {
+                (f.word.strip_suffix(&v.word)?, u)
+            } else {
+                return None;
+            }
+        }
+        // 確定した助詞を含む見出しは、先頭の助詞を外した後も左の品詞 ID が助詞のまま。
+        ([f], [v]) if carried && at_start && elem::is_noun_particle(f.lcid) && f.lcid != v.lcid
+            && f.rcid == v.rcid && f.ruby == v.ruby => (f.word.as_str(), v),
+        _ => return None,
+    };
+    if word == replacement.word || word.is_empty() || word.len() != replacement.word.len()
+        || !word.chars().all(elem::is_kanji) || !replacement.word.chars().all(elem::is_kanji) {
+        return None;
+    }
+    let original = core.headwords(&replacement.ruby).into_iter()
+        .filter(|e| e.word == word && usize::from(e.lcid) == replacement.lcid && usize::from(e.rcid) == replacement.rcid)
+        .map(|e| e.value).reduce(f32::max)?;
+    Some(replacement.value() - original)
+}
+
+/// 1 語にまとまった候補が先頭のときだけ、同じ分け方の辞書点と審判の点で同音語を比べ直す。
+fn prefer_homophone(core: &KkcCore, top: &[result::Cand], slots: &[usize], carried: bool, judged: &mut Judged) {
+    let Some(&first) = judged.order.first() else { return };
+    let best = &top[slots[first]];
+    if judged.likelihood.len() != slots.len() || best.source != result::Source::Full || best.is_corrected() {
+        return;
+    }
+    let mut pick = 0;
+    let mut gain = 0.0;
+    for (i, &k) in judged.order.iter().enumerate().skip(1) {
+        let other = &top[slots[k]];
+        let lm = judged.likelihood[k] - judged.likelihood[first];
+        if lm <= 0.0 || other.source != result::Source::Full || other.is_corrected() {
+            continue;
+        }
+        let Some(relative) = separate_cost(core, best, other, carried) else { continue };
+        let score = lm + f64::from(relative);
+        if score > gain {
+            gain = score;
+            pick = i;
+        }
+    }
+    judged.order[..=pick].rotate_right(1);
+}
+
 /// 上位の全文候補から派生候補 (`variants`) を作り、最後の全文候補の直後に全文候補として足す。
 /// 先頭の `top` (打ち切り済み) は動かさない。スコアは元の候補から `PENALTY` 引く。審判がなければ元の全文候補の後ろに並ぶ。
 /// 読みが 〜なそう (+ 短い続き) で終わるときは、〜ない を変換して ない を なそう に替えた候補も足す (`nasou_candidates`)。
@@ -803,7 +867,10 @@ impl RustEngine {
         let judged = (self.judge)(judge_context, &refs, &scores).filter(|j| is_permutation(&j.order, slots.len()) && j.totals.len() == slots.len());
         let was_judged = judged.is_some();
         let (mut ranked, slot_totals) = match judged {
-            Some(j) => (j.order, j.totals),
+            Some(mut j) => {
+                prefer_homophone(core, &top, &slots, carried_used, &mut j);
+                (j.order, j.totals)
+            }
             None => ((0..slots.len()).collect(), Vec::new()),
         };
         let mut demoted = Vec::new();
