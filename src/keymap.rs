@@ -79,10 +79,9 @@ pub fn action_for(phase: Phase, key: Key) -> Action {
         (_, Up | Down) => PassThrough,
 
         (P::Empty, Space | ShiftSpace) => InsertSpace,
-        (P::Literal, Space | ShiftSpace) => CommitThenSpace,
         // 英語を打っている途中の Space は空白として入れる。候補を出したいときは Shift+Space。
-        (P::Dangling, Space) => CommitThenSpace,
-        (P::Dangling, ShiftSpace) => Convert,
+        (P::Literal | P::Dangling, Space) => CommitThenSpace,
+        (P::Literal | P::Dangling, ShiftSpace) => Convert,
         (P::Mixed | P::Composing | P::Reverted | P::Transliterated(_), Space | ShiftSpace) => Convert,
 
         (P::Empty, Letter { upper: true }) => StartLiteral,
@@ -239,7 +238,7 @@ mod tests {
     #[test]
     fn シフトスペースは変換中のみ前候補_それ以外はスペースと同じ() {
         assert_eq!(action_for(Phase::Empty, ShiftSpace), InsertSpace);
-        assert_eq!(action_for(Phase::Literal, ShiftSpace), CommitThenSpace);
+        assert_eq!(action_for(Phase::Literal, ShiftSpace), Convert);
         assert_eq!(action_for(Phase::Dangling, ShiftSpace), Convert);
         assert_eq!(action_for(Phase::Composing, ShiftSpace), Convert);
         assert_eq!(action_for(Phase::Reverted, ShiftSpace), Convert);

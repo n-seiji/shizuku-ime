@@ -2239,7 +2239,11 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
         if phase == Phase::Dangling && !self.is_verdict(&self.raw(), Verdict::Judged) && !self.contextual_prefix(&text) {
             english.push(text.clone());
         }
-        english.extend(self.segments.iter().filter(|s| s.is_literal()).map(|s| s.keys().to_string()));
+        // 大文字で始まる語の候補から日本語を選んだときは、その綴りを英語として覚えない。
+        let picked_japanese = self.typing == Typing::Literal && matches!(self.stage, Stage::Selecting(_)) && text != self.hiragana;
+        if !picked_japanese {
+            english.extend(self.segments.iter().filter(|s| s.is_literal()).map(|s| s.keys().to_string()));
+        }
         let picked = self.picked_english();
         let tail = self.commit_tail(&text);
         self.clear();

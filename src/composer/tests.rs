@@ -1021,7 +1021,10 @@ fn 英単語は変換せずそのまま表示しcommitする() {
     assert_eq!(c.phase(), Phase::Literal);
     assert_eq!(c.display(), "Git");
     assert!(log.converts.borrow().is_empty());
-    assert!(!c.begin_conversion());
+    // かなに読めない綴りは、候補を開いても打った綴りだけ。
+    assert!(c.begin_conversion());
+    assert_eq!(texts(&c), ["Git"]);
+    assert!(log.converts.borrow().is_empty());
     assert_eq!(commit_text(&mut c), "Git");
     assert_eq!(*log.cancels.borrow(), 1);
     assert_eq!(c.phase(), Phase::Empty);
@@ -2290,6 +2293,23 @@ fn 候補から選んだのが英字そのものでなければ英語として�
     let (mut c, _, _) = learn_composer(&["どね"]);
     type_keys(&mut c, "done");
     assert_eq!(c.commit().picked, None);
+}
+
+#[test]
+fn 大文字で始まる語の候補から日本語を選ぶと_綴りを英語として覚えない() {
+    let type_word = |c: &mut Composer<MockEngine, FakeLexicon>| {
+        c.push_literal("Kyou");
+        assert!(c.begin_conversion());
+        assert_eq!(c.display(), "Kyou");
+    };
+    let (mut c, _) = composer();
+    type_word(&mut c);
+    assert_eq!(c.commit().english, vec!["Kyou".to_string()]);
+    type_word(&mut c);
+    c.advance();
+    let committed = c.commit();
+    assert_eq!(committed.text, "今日");
+    assert!(committed.english.is_empty());
 }
 
 #[test]
