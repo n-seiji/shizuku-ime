@@ -82,6 +82,11 @@ pub trait CandidateEngine {
         None
     }
 
+    /// 確定した文脈から、読みのままの表記にも次点にも十分な差をつけた第 1 候補か。
+    fn confident_short(&self, _revision: u64) -> bool {
+        false
+    }
+
     fn completes_compound(&self, _revision: u64) -> bool {
         false
     }
@@ -1991,7 +1996,8 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 確定済みの数字のすぐ後ろで 2 音節の読みは、エンジンが数字の後ろに助数詞を読んだとき (10 + にち = 日) だけ変換する。名詞 (3 + あさ) と語尾 (かも) は変換せず、1 音節 (か・や・は・つ) は数え方と助詞や並べる印を区別できないので変換しない。
     /// 確定した文節を頭に付けて変換するときは、その読みも数える (確定せずに続けて打ったのと同じ長さ)。
     fn live_converts_from_start(&self, reading: &str) -> bool {
-        if !(self.live_converts(reading) || self.counter_after_digits(reading) || self.carried_converts(reading)) {
+        if !(self.live_converts(reading) || self.counter_after_digits(reading) || self.carried_converts(reading)
+            || (self.live && self.engine.confident_short(self.reading.generation))) {
             return false;
         }
         // 「フィード馬」のような途中の当て字だけを避ける。「設定ファ」の先頭や「チェックで」は戻さない。

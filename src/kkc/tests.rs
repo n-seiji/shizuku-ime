@@ -1903,3 +1903,23 @@ fn 確定した助詞にまたがる見出しも文脈に合わせる() {
     assert_eq!(shown[0], "講演を");
     assert!(shown.iter().any(|s| s == "公演を"));
 }
+
+#[test]
+fn 短い読みは文脈と十分な点差がそろったときだけ表示どおりに確定する() {
+    if !crate::judge::has_test_model() { return; }
+    let core = Rc::new(KkcCore::open_with_config(crate::config::get()).unwrap());
+    for (context, keys, want) in [
+        ("この", "ewo", "絵を"),
+        ("", "ewo", "えを"),
+        ("そう", "iu", "いう"),
+        ("今日は", "ni", "に"),
+    ] {
+        let mut engine = RustEngine::with_core(core.clone()).with_judge(crate::judge::rerank_test_model);
+        engine.set_context(context, None, false);
+        let mut c = ComposerOver::new(engine, crate::deps::FakeLexicon::default());
+        c.set_live(true);
+        type_keys(&mut c, keys);
+        assert_eq!(c.preedit(), want, "{context} + {keys}");
+        assert_eq!(c.commit().text, want, "{context} + {keys}");
+    }
+}
