@@ -1665,6 +1665,27 @@ fn kana_kanji_spelling_needs_more_evidence_to_add_kanji() {
 }
 
 #[test]
+fn standalone_spelling_keeps_only_a_close_extension_with_the_same_tail() {
+    let mut extra = lattice::ExtraWords::default();
+    extra.add_readings("かこう\t加工\t-9.5\n");
+    let form = |word: &str, tail: &str| {
+        let noun = elem::Elem::new(word.into(), "カコウ".into(), 1285, 1285, 501, -8.0);
+        result::Cand::new(format!("{word}{tail}"), 0.0, vec![Rc::new(noun)], result::Source::Full)
+    };
+    let pick = |prev: &str, tail: &str, gap: f64| {
+        let mut j = Judged { order: vec![0, 1], likelihood: vec![0.0, -gap], totals: vec![1.0, 0.0] };
+        keep_standalone_spelling(&extra, &[form("河口", "を見"), form("加工", tail)], &[0, 1], &[0.0, 0.0], prev, &mut j);
+        assert_eq!(j.totals, [1.0, 0.0]);
+        j.order[0]
+    };
+    assert_eq!(pick("加工を", "を見", 1.0), 1);
+    assert_eq!(pick("加工を", "を見", SHORT_LIVE_GAP), 0);
+    assert_eq!(pick("加工を", "を観", 1.0), 0);
+    assert_eq!(pick("加工", "を見", 1.0), 0);
+    assert_eq!(pick("", "を見", 1.0), 0);
+}
+
+#[test]
 fn kana_kanji_spelling_preserves_only_a_matching_live_prefix() {
     if !crate::judge::has_test_model() {
         return;

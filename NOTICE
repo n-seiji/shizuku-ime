@@ -37,6 +37,15 @@ The conversion dictionary in dictionary/ is data from azooKey_dictionary_storage
 (https://github.com/ensan-hcl/azooKey_dictionary_storage), licensed under the
 Apache License 2.0. See dictionary/LICENSE and dictionary/NOTICE.
 
+Noun counts for resources/extra_words.tsv
+-----------------------------------------
+The generated noun scores use counts from Miwa-Keita/zenz-v2.5-dataset
+(https://huggingface.co/datasets/Miwa-Keita/zenz-v2.5-dataset),
+llm-jp-corpus-v3 subset, based on Common Crawl CC-MAIN-2023-40.
+The source database is available under the Open Data Commons Attribution
+License 1.0 (https://opendatacommons.org/licenses/by/1-0/).
+Common Crawl terms of use: https://commoncrawl.org/terms-of-use
+
 rinna/japanese-gpt2-xsmall
 --------------------------
 The on-device judge (src/judge.rs) scores candidates with rinna Co., Ltd.'s

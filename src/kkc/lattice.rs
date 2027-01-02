@@ -8,14 +8,16 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use super::dict::{to_katakana, Dictionary, CC_MISSING};
-use super::elem::{include_mm_value_calculation, is_clause, Elem, Rcid, CID_PROPER_NOUN, MID_BOS_EOS, MID_GENERAL};
+use super::elem::{include_mm_value_calculation, is_clause, is_particle_or_auxiliary, Elem, Rcid, CID_PROPER_NOUN, MID_BOS_EOS, MID_GENERAL};
 use super::typo::{self, Typo};
 use super::wise::wise_dicdata;
 
-/// 辞書にない語 (開発用語のカタカナ語、読みつきの漢字語) を、辞書の語と同じようにラティスへ足すための表。キーは読み (カタカナ)。
+/// 辞書を補う追加語と、単独の名詞の値。キーは読み (カタカナ)。
 #[derive(Debug, Default)]
 pub struct ExtraWords {
     map: HashMap<String, Vec<Rc<Elem>>>,
+    /// 読みごとの (表記, 文頭で単独の一般名詞として使う場合の値)。
+    standalone: HashMap<String, Vec<(String, f32)>>,
     /// 最長の読みの文字数 (これより長い切り出しは引かない)
     max_chars: usize,
 }
@@ -43,16 +45,25 @@ impl ExtraWords {
         out
     }
 
-    /// `読み<TAB>語` の行 (`resources/extra_words.tsv`、読みはひらがなと長音) を足す。`#` 始まりと空行、形の合わない行は読み飛ばす。
+    /// `読み<TAB>語[<TAB>値]` の行 (`resources/extra_words.tsv`、読みはひらがなと長音) を足す。`#` 始まりと空行、形の合わない行は読み飛ばす。
     pub fn add_readings(&mut self, text: &str) {
         for line in text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')) {
             let Some((reading, word)) = line.split_once('\t') else { continue };
+            let (word, score) = word.split_once('\t').map_or((word, None), |(w, s)| (w, Some(s)));
             let word = word.trim();
-            if word.is_empty() || word.contains('\t') || !reading.chars().all(|c| ('\u{3041}'..='\u{3096}').contains(&c) || c == 'ー') {
+            if word.is_empty() || !reading.chars().all(|c| ('\u{3041}'..='\u{3096}').contains(&c) || c == 'ー') {
                 continue;
             }
             let ruby = to_katakana(reading);
-            self.insert(ruby.clone(), Elem::new(word.to_string(), ruby, READING_WORD_CID, READING_WORD_CID, READING_WORD_MID, READING_WORD_VALUE));
+            if let Some(score) = score {
+                if let Ok(value) = score.parse::<f32>() {
+                    if value.is_finite() && value < 0.0 && reading.chars().count() <= MAX_LENGTH {
+                        self.standalone.entry(ruby).or_default().push((word.to_string(), value));
+                    }
+                }
+            } else {
+                self.insert(ruby.clone(), Elem::new(word.to_string(), ruby, READING_WORD_CID, READING_WORD_CID, READING_WORD_MID, READING_WORD_VALUE));
+            }
         }
     }
 
@@ -78,8 +89,13 @@ impl ExtraWords {
         out
     }
 
+    pub(super) fn standalone_spelling(&self, ruby: &str, previous: &str) -> Option<&str> {
+        self.standalone.get(ruby)?.iter().map(|(word, _)| word.as_str())
+            .find(|word| previous.strip_prefix(word).is_some_and(|tail| !tail.is_empty()))
+    }
+
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.map.is_empty() && self.standalone.is_empty()
     }
 
     pub fn get(&self, katakana: &str) -> &[Rc<Elem>] {
@@ -293,6 +309,22 @@ impl Scratch {
     }
 }
 
+fn is_function_word(e: &Elem) -> bool {
+    !e.removed && !e.typo && is_particle_or_auxiliary(e.lcid) && is_particle_or_auxiliary(e.rcid)
+}
+
+impl CandidateData {
+    /// 助詞だけの経路と内容語の経路が共存しても、後者には補正を渡さない。
+    pub(super) fn allows_standalone_noun(&self, adjusted: &[Rc<Elem>]) -> bool {
+        let Some((head, tail)) = self.data.split_first() else { return true };
+        if !adjusted.iter().any(|e| Rc::ptr_eq(e, head)) {
+            return true;
+        }
+        let words = super::words_before_punct(tail);
+        !words.is_empty() && words.iter().all(|e| is_function_word(e))
+    }
+}
+
 impl Lattice {
     /// 使い終わった `regs` のバッファを `scratch` に戻す (次の `build` が使い回す)。
     pub fn recycle(mut self, scratch: &mut Scratch) {
@@ -354,6 +386,62 @@ impl Lattice {
             lattice.nodes[idx].prevs.push(0);
         }
         lattice
+    }
+
+    /// 名詞の後ろに少なくとも一語あり、末尾の句読点の手前まで助詞・助動詞だけでつながるか。
+    fn has_particle_tail(&self, start: usize, end: usize) -> bool {
+        if start >= end {
+            return false;
+        }
+        let mut reaches_end = vec![false; end + 1];
+        reaches_end[end] = true;
+        for pos in (start..end).rev() {
+            reaches_end[pos] = self.nodes_at(pos).iter().any(|n| {
+                n.end <= end && reaches_end[n.end] && is_function_word(&n.elem)
+            });
+        }
+        reaches_end[start]
+    }
+
+    /// 文頭＋名詞＋助詞・助動詞で集計した値を、同じ条件の一般名詞にだけ使う。
+    /// 元の非自立名詞などは残す。run の前に呼び、変更した要素を経路の検査用に返す。
+    pub(super) fn standalone_nouns(&mut self, extra: &ExtraWords, body_end: usize) -> Vec<Rc<Elem>> {
+        let mut adjusted = Vec::new();
+        if extra.standalone.is_empty() || self.ranges.is_empty() {
+            return adjusted;
+        }
+        for i in self.ranges[0].clone() {
+            let node = &self.nodes[i];
+            let e = &node.elem;
+            if e.lcid != READING_WORD_CID || e.rcid != READING_WORD_CID || e.typo || !(e.removed || e.revived) {
+                continue;
+            }
+            let Some(rows) = extra.standalone.get(&e.ruby) else { continue };
+            let Some((_, value)) = rows.iter().find(|(w, _)| *w == e.word) else { continue };
+            if !self.has_particle_tail(node.end, body_end) {
+                continue;
+            }
+            let noun = Elem::new(e.word.clone(), e.ruby.clone(), e.lcid, e.rcid, e.mid, *value);
+            if !noun.removed {
+                let noun = Rc::new(noun);
+                adjusted.push(noun.clone());
+                if e.revived {
+                    // 復活済みの語は内容語にも続ける。補正した経路だけを先頭の範囲に足す。
+                    let mut added = Node::new(noun, node.end, false);
+                    added.prevs.push(0);
+                    self.nodes.insert(self.ranges[0].end, added);
+                    self.ranges[0].end += 1;
+                    for range in &mut self.ranges[1..] {
+                        range.start += 1;
+                        range.end += 1;
+                    }
+                } else {
+                    self.nodes[i].elem = noun;
+                    self.nodes[i].removed = false;
+                }
+            }
+        }
+        adjusted
     }
 
     /// 始点の右の連接 ID を `left` に替え、先頭の語の連接コストを BOS からではなく `left` の語からのものにする。mid は BOS のまま。
@@ -545,6 +633,76 @@ mod tests {
             l.nodes[idx].prevs.push(0);
         }
         l
+    }
+
+    #[test]
+    fn standalone_value_replaces_only_the_dropped_general_noun_before_a_particle() {
+        let mut extra = ExtraWords::default();
+        extra.add_readings("かこう\t加工\t-9.5\nかこう\t河口\tNaN\nかこう\t火口\t-inf\nかこう\t下降\t1\n");
+        assert_eq!(extra.standalone["カコウ"].len(), 1);
+        let noun = elem("加工", "カコウ", 1285, 1285, 321, -18.2);
+        let dependent = elem("加工", "カコウ", 1313, 1313, 322, -5.0);
+        let other = elem("河口", "カコウ", 1285, 1285, 323, -18.2);
+        let mut lat = manual(4, vec![(0, 3, noun.clone()), (0, 3, dependent.clone()), (0, 3, other.clone()), (3, 4, elem("を", "ヲ", 156, 156, 501, -1.0))]);
+        lat.standalone_nouns(&extra, 4);
+        let nodes = lat.nodes_at(0);
+        assert_eq!(nodes.len(), 3);
+        assert_eq!((nodes[0].elem.value(), nodes[0].elem.mid), (-9.5, 321));
+        assert!(!nodes[0].removed && !nodes[0].elem.removed && !nodes[0].elem.revived);
+        assert!(Rc::ptr_eq(&nodes[1].elem, &dependent) && Rc::ptr_eq(&nodes[2].elem, &other));
+        assert!(noun.removed);
+        let mut alone = manual(3, vec![(0, 3, noun)]);
+        alone.standalone_nouns(&extra, 3);
+        assert!(alone.nodes_at(0)[0].removed);
+    }
+
+    #[test]
+    fn standalone_noun_needs_a_complete_uncorrected_particle_tail() {
+        let mut extra = ExtraWords::default();
+        extra.add_readings("かこう\t加工\t-9.5\n");
+        let noun = elem("加工", "カコウ", 1285, 1285, 321, -18.2);
+        let particle = elem("も", "モ", 262, 262, 501, -1.0);
+        let aux = elem("です", "デス", 460, 460, 501, -1.0);
+        let punct = elem("。", "。", 5, 5, 501, -1.0);
+        let content = elem("デス", "デス", 1285, 1285, 501, -2.0);
+        let check = |tail| {
+            let mut lat = manual(7, vec![
+                (0, 3, noun.clone()), (3, 4, particle.clone()), (4, 6, content.clone()),
+                (4, 6, tail), (6, 7, punct.clone()),
+            ]);
+            lat.standalone_nouns(&extra, 6);
+            !lat.nodes_at(0)[0].removed
+        };
+        assert!(check(aux.clone()));
+        let allowed = |last: Rc<Elem>| CandidateData {
+            clauses: vec![], data: vec![noun.clone(), particle.clone(), last, punct.clone()],
+        }.allows_standalone_noun(std::slice::from_ref(&noun));
+        assert!(allowed(aux.clone()));
+        assert!(!allowed(content.clone()));
+        assert!(!check(content.clone()));
+        assert!(!check(Rc::new(aux.corrected("デス".into(), 1.0))));
+        assert!(!check(elem("です", "デス", 460, 460, 501, -18.2)));
+        assert!(!check(elem("です", "デス", 460, 1285, 501, -1.0)));
+    }
+
+    #[test]
+    fn standalone_value_keeps_the_revived_path_for_content_words() {
+        let mut extra = ExtraWords::default();
+        extra.add_readings("かこう\t加工\t-9.5\n");
+        let noun = Rc::new(elem("加工", "カコウ", 1285, 1285, 321, -18.2).revived().unwrap());
+        let particle = elem("も", "モ", 262, 262, 501, -1.0);
+        let content = elem("藻", "モ", 1285, 1285, 501, -6.0);
+        let mut lat = manual(4, vec![(0, 3, noun.clone()), (3, 4, particle), (3, 4, content.clone())]);
+        let adjusted = lat.standalone_nouns(&extra, 4);
+        assert_eq!(adjusted.len(), 1);
+        assert_eq!(lat.nodes_at(0).len(), 2);
+        assert_eq!(lat.nodes_at(3).len(), 2);
+        assert!(Rc::ptr_eq(&noun, &lat.nodes_at(0)[0].elem));
+        lat.run(&Dictionary::open_default().unwrap(), 9, None);
+        let paths = lat.candidate_data();
+        let kept: Vec<_> = paths.iter().filter(|d| d.allows_standalone_noun(&adjusted)).collect();
+        assert_eq!(kept.len(), 3);
+        assert!(kept.iter().any(|d| Rc::ptr_eq(&d.data[0], &noun) && Rc::ptr_eq(&d.data[1], &content)));
     }
 
     fn key(e: &Elem) -> (String, String, usize, usize, usize, u32) {

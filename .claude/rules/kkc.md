@@ -24,6 +24,15 @@ paths:
 - Add only if the dictionary lacks it (`prefix_entries`) and it is a common business word.
 - Typo correction never reaches them (`push_corrected` walks the dictionary trie). No file: no extras, silently.
 
+### Standalone nouns (third column)
+
+The dictionary keeps 以下 as a dependent noun (1313) and prices the ordinary noun (1285) at -18.2, which drops it, so `いかを` at the start of a sentence became イカを. In web text, 以下 outnumbers イカ 149 to 3 there. Rows with a value give that ordinary noun a price fitted from counts (`tools/gen_standalone_nouns.py`, at least 25 occurrences; no word is picked by hand).
+
+- Used only when the judge runs, no clause is carried, the context is empty or ends with a sentence break, and the noun is followed to the end by particles or auxiliaries only. Without that last limit `いかをかう`, `いかをやく` and 11 more of 63 seafood inputs turned into 以下.
+- `keep_standalone_spelling` keeps the spelling already underlined when it loses by less than `SHORT_LIVE_GAP`.
+- Measured: 20 short inputs (`いかを/と/も/です/のみ`, four contexts) 3 -> 20 right; the 63 seafood inputs commit the same text as before. Dogfood, dev and everyday do not move, and neither did 569 unseen web spans, so this is a fix for short commits, not a general gain.
+- Cost: `いかをさばく` and `いかをちゅうもん` now show 以下を until the verb starts to be read, then switch to イカ.
+
 ## Kana never converts to a symbol
 
 - `LookupCache::lookup` (`open_with_config`) drops entries with a kana ruby and a symbol-only word (`Entry::is_kana_symbol`: no alphanumeric, or an lcid 5 kaomoji not only kana and kanji): `kakko` -> カッコ. `has_reading` and symbol rubies (`->`, `！？`) are untouched.
