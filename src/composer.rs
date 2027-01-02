@@ -66,6 +66,10 @@ pub struct Committed {
 
 pub trait CandidateEngine {
     fn convert(&mut self, revision: u64, hiragana: &str) -> Vec<String>;
+    /// ライブ入力で同じ読みの続きを打ったときの変換。previous は直前の下線のうち読みが確定した部分。
+    fn convert_extending(&mut self, revision: u64, hiragana: &str, _previous: &str) -> Vec<String> {
+        self.convert(revision, hiragana)
+    }
     /// `convert` と同じだが、読みの左に組成の別の部分 (英単語、固定した語) がある。直前に確定した語は読みの左隣ではないので、その連接 ID では始めない。
     /// 左の語を使わない engine は `convert` のままでよい。
     fn convert_after_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
@@ -358,9 +362,9 @@ impl Segment {
 
 /// 変換する読み (tail) の左に何があるか。
 #[derive(Clone, Copy)]
-enum Left {
+enum Left<'a> {
     /// 組成の先頭。直前に確定した語の続き (`CandidateEngine::convert`)。
-    Start,
+    Start(&'a str),
     /// 組成の別の部分 (固定した語、英単語以外の頭)。文頭から (`convert_after_head`)。
     Head,
     /// 英単語。読みはその直後から始まる (`convert_after_english_head`)。
@@ -689,11 +693,17 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     fn refresh(&mut self) {
+        // 更新で捨てる読みと表示を、この打鍵の並べ替えまで使う。未確定の子音は含めない。
+        let live = self.live && self.typing == Typing::Kana && matches!(self.stage, Stage::Editing)
+            && self.pin.is_none() && self.live_split.is_empty() && !self.hiragana.is_empty();
+        let converted = (live && self.converted_first().is_some() && self.live_converts_from_start(&self.hiragana))
+            .then(|| std::mem::take(&mut self.reading.list[0].text));
         self.reset_candidates();
         self.stage = Stage::Editing;
         // 読みの ん (`pending_kana`) は Kana の入力中だけ足すので、読みを作る前に局面を Kana にしておく。
         self.typing = Typing::Kana;
-        self.sync_hiragana();
+        let next = self.shown_reading();
+        let old = std::mem::replace(&mut self.hiragana, next);
         if self.hiragana.is_empty() {
             self.pin = None;
             self.typing = Typing::Empty;
@@ -725,7 +735,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             self.sync_live_split();
         }
         if self.live_split.is_empty() {
-            self.reading.list = self.convert_reading();
+            let previous = if live && self.hiragana.starts_with(&old) {
+                converted.as_deref().unwrap_or(&old)
+            } else {
+                ""
+            };
+            self.reading.list = self.convert_reading_extending(previous);
             self.enter_english_if_word();
             if judged_first && self.typing != Typing::English {
                 self.sync_live_split();
@@ -790,22 +805,27 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     }
 
     fn convert_reading(&mut self) -> Vec<Candidate> {
+        self.convert_reading_extending("")
+    }
+
+    fn convert_reading_extending(&mut self, previous: &str) -> Vec<Candidate> {
         let rest = self.rest().to_string();
         let head = match self.segments.first() {
             Some(Segment::Literal(head)) => head.clone(),
             _ => String::new(),
         };
         let tail = rest.strip_prefix(head.as_str()).unwrap_or(&rest).to_string();
-        self.convert_mixed(&head, &tail)
+        self.convert_parts(&head, &tail, previous)
     }
 
     /// 読みの `->` を `>` としてエンジンに渡して変換し、返った候補の同じ位置の `>` を `->` に戻す。
     /// エンジンに `-` を見せないので、学習や順位が矢印のために崩れない。
     /// `left` は読みの左の様子 (`Left`)。
-    fn convert_with_arrows(&mut self, reading: &str, left: Left) -> Vec<String> {
+    fn convert_with_arrows(&mut self, reading: &str, left: Left<'_>) -> Vec<String> {
         let generation = self.reading.generation;
         let convert = |engine: &mut E, reading: &str| match left {
-            Left::Start => engine.convert(generation, reading),
+            Left::Start("") => engine.convert(generation, reading),
+            Left::Start(previous) => engine.convert_extending(generation, reading, previous),
             Left::Head => engine.convert_after_head(generation, reading),
             Left::EnglishHead => engine.convert_after_english_head(generation, reading),
         };
@@ -1036,8 +1056,12 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
     /// 英単語 head のあとに、かな tail をエンジンで変換したものを付けた候補列。head が空なら tail の変換結果だけ。
     /// tail が組成の先頭でない (head がある、先頭が固定されている) ときは、直前に確定した語の続きではないので、文頭から変換する。
     fn convert_mixed(&mut self, head: &str, tail: &str) -> Vec<Candidate> {
+        self.convert_parts(head, tail, "")
+    }
+
+    fn convert_parts(&mut self, head: &str, tail: &str, previous: &str) -> Vec<Candidate> {
         let left = if head.is_empty() && self.pin.is_none() {
-            Left::Start
+            Left::Start(previous)
         } else if self.pin.is_none() && head.starts_with(|c: char| c.is_ascii_alphabetic()) && tail.starts_with(is_kana_char) {
             // 英単語の直後から始まる続きは、英単語を名詞と見なして変換する (pin があれば、直後とは限らないので BOS のまま)。
             Left::EnglishHead
