@@ -306,12 +306,32 @@ const VETO_MARGIN: f64 = 2.0;
 
 /// 短い読みの表示を切り替える最小の差。かなとの差だけでは「よると」の途中に「夜」が出るので次点とも比べる。
 const SHORT_LIVE_GAP: f64 = 9.0;
+/// 句読点まで打てば語の途中で変換してしまう心配が減る。
+const SHORT_PUNCT_GAP: f64 = 6.0;
 
-fn short_live_pick(reading: &str, texts: &[String], scores: &[f32], j: &Judged) -> Option<usize> {
+fn short_live_pick(
+    context: &str, reading: &str, body: Option<&str>, loanword: bool, texts: &[String], scores: &[f32], j: &Judged,
+) -> Option<usize> {
     let (&first, &second) = j.order.first().zip(j.order.get(1))?;
-    let kana = texts.iter().position(|s| s == reading)?;
     let best = *j.likelihood.get(first)?;
-    let gap = best - *j.likelihood.get(second)? + f64::from(scores[first] - scores[second]);
+    let judge_gap = best - *j.likelihood.get(second)?;
+    let dict_gap = f64::from(scores[first] - scores[second]);
+    let agree = dict_gap > 0.0 && judge_gap > 0.0;
+    if loanword && agree {
+        return Some(first);
+    }
+    let gap = judge_gap + dict_gap;
+    if let Some(body) = body {
+        return (body.chars().count() == 2 && !body.contains('ー')
+            && gap >= SHORT_PUNCT_GAP && texts[first].contains(elem::is_kanji)).then_some(first);
+    }
+    if !crate::context::ends_with_word(context) {
+        let start = context.is_empty() || context.ends_with(['。', '？', '！', '\n']);
+        return (start && reading.chars().count() == 2 && !reading.contains('ー')
+            && agree && gap >= SHORT_LIVE_GAP
+            && texts[first].contains(elem::is_kanji)).then_some(first);
+    }
+    let kana = texts.iter().position(|s| s == reading)?;
     (gap >= SHORT_LIVE_GAP && best - *j.likelihood.get(kana)? >= SHORT_LIVE_GAP
         && texts[first].contains(|c| elem::is_kanji(c) || matches!(c, 'ァ'..='ヺ'))).then_some(first)
 }
@@ -736,6 +756,8 @@ impl RustEngine {
     /// `last` も同じ並びで持つので、添字と語の情報はずれない。
     /// `tail` は読みの左隣の確定した文節。None なら文頭から変換する。`after_english_head` は英単語のあとの読み (`prune_implausible` が助詞の位置の 1 語の一覧も落とす)。
     fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<&tail::Tail>, after_english_head: bool) -> Vec<String> {
+        // この呼び出しで必ず置き換える前回の候補と差し替え用の経路を先に解放する。
+        self.cancel();
         let Inner { entries, pool, start_rcid, lead, early } = self.convert_inner(hiragana, tail);
         let mut entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana), after_english_head);
         if let Some(core) = self.core.as_ref().filter(|_| !after_english_head && lead.is_empty()) {
@@ -854,6 +876,8 @@ impl RustEngine {
         if let Some(plain) = &plain {
             append_tail(&mut top, &plain.main, &katakana);
         }
+        drop(plain);
+        drop(converted);
         let reserve_start = top.len();
         // 1 音の読みは同音の 1 語の一覧で、足りない全文候補はない。
         if katakana.chars().count() > 1 {
@@ -875,17 +899,33 @@ impl RustEngine {
         }).unzip();
         let texts: Vec<String> = slots.iter().map(|&i| top[i].text.replace('\u{1F}', "")).collect();
         let lead = if carried_used { carried.as_ref().map_or("", |p| p.word) } else { "" };
-        let judge_texts: Vec<String> = texts.iter().map(|t| format!("{lead}{t}")).collect();
+        let prefixed: Vec<String>;
+        let judge_texts = if lead.is_empty() {
+            &texts
+        } else {
+            prefixed = texts.iter().map(|t| format!("{lead}{t}")).collect();
+            &prefixed
+        };
         let refs: Vec<&str> = judge_texts.iter().map(String::as_str).collect();
         let judge_context = &self.context[..self.context.len() - lead.len()];
         let judged = (self.judge)(judge_context, &refs, &scores).filter(|j| is_permutation(&j.order, slots.len()) && j.totals.len() == slots.len());
         let short = judged.as_ref().and_then(|j| {
-            if hiragana.len() > 9 || !crate::context::ends_with_word(&self.context)
-                || !hiragana.chars().all(|c| elem::is_hiragana(c) || c == 'ー')
-                || hiragana.chars().filter(|&c| c != 'ー').count() > 2 {
+            let reading = body.unwrap_or(hiragana);
+            if reading.len() > 9 || !reading.chars().all(|c| elem::is_hiragana(c) || c == 'ー') {
                 return None;
             }
-            short_live_pick(hiragana, &texts, &scores, j).filter(|&i| !top[slots[i]].is_corrected())
+            let cand = &top[slots[*j.order.first()?]];
+            let kana = reading.chars().filter(|&c| c != 'ー').count();
+            if kana > 2 || cand.is_corrected() {
+                return None;
+            }
+            // 語中の長音だけでは、続きを打つとひらがなに戻りやすい。末尾の長音か句読点まで待つ。
+            let long_vowel = reading.ends_with('ー') || (body.is_some() && reading.contains('ー'));
+            let loanword = kana == 2 && long_vowel && cand.source == result::Source::Full && {
+                let word = body_before_punct(&katakana).unwrap_or(&katakana);
+                matches!(words_before_punct(&cand.data), [w] if w.word == word && w.ruby == word)
+            };
+            short_live_pick(&self.context, hiragana, body, loanword, &texts, &scores, j)
         });
         let was_judged = judged.is_some();
         let (mut ranked, slot_totals) = match judged {

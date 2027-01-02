@@ -1923,3 +1923,47 @@ fn 短い読みは文脈と十分な点差がそろったときだけ表示ど�
         assert_eq!(c.commit().text, want, "{context} + {keys}");
     }
 }
+
+fn assert_short_live(context: &str, keys: &str, want: &str) {
+    let core = Rc::new(KkcCore::open_with_config(crate::config::get()).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    engine.set_context(context, None, false);
+    let mut c = ComposerOver::new(engine, crate::deps::FakeLexicon::default());
+    c.set_live(true);
+    for key in keys.chars() {
+        if key.is_ascii_alphabetic() {
+            c.type_romaji(&key.to_string());
+        } else {
+            c.type_text(&key.to_string());
+        }
+    }
+    assert!(c.preedit() == want);
+    assert!(c.commit().text == want);
+}
+
+#[test]
+fn short_live_punctuation() {
+    if !crate::judge::has_test_model() { return; }
+    assert_short_live("彼が", "iru.", "いる。");
+    assert_short_live("もう", "neru.", "寝る。");
+}
+
+#[test]
+fn short_live_sentence_start() {
+    if !crate::judge::has_test_model() { return; }
+    assert_short_live("", "hasi", "はし");
+    assert_short_live("", "umi", "海");
+    assert_short_live("", "migi", "右");
+}
+
+#[test]
+fn short_live_loanword() {
+    if !crate::judge::has_test_model() { return; }
+    assert_short_live("", "ma-", "まー");
+    assert_short_live("", "tya-", "ちゃー");
+    assert_short_live("", "kore-", "これー");
+    assert_short_live("", "ko-do", "こーど");
+    assert_short_live("", "kaba-", "カバー");
+    assert_short_live("", "kaba-.", "カバー。");
+    assert_short_live("", "ko-do.", "コード。");
+}
