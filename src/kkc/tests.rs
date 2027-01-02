@@ -1628,6 +1628,56 @@ fn 本物の審判で_的外れな合成候補は落ち_稀でも実在する語
 }
 
 #[test]
+fn kana_kanji_spelling_keeps_the_common_form_in_both_directions() {
+    if !crate::judge::has_test_model() {
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    for (context, reading, expected) in [
+        ("机を", "つくる。", "作る。"),
+        ("設定が", "できる", "できる"),
+        ("確認して", "ください", "ください"),
+        ("", "やること", "やること"),
+        ("同僚に", "あった", "会った"),
+    ] {
+        engine.set_context(context, None, false);
+        assert_eq!(engine.convert(1, reading)[0], expected);
+    }
+}
+
+#[test]
+fn kana_kanji_spelling_needs_more_evidence_to_add_kanji() {
+    let form = |word: &str| {
+        let e = elem::Elem::new(word.into(), "カク".into(), 561, 561, 500, 0.0);
+        result::Cand::new(word.into(), 0.0, vec![Rc::new(e)], result::Source::Full)
+    };
+    let order = |a: &str, b: &str, dict: f32| {
+        let mut j = Judged { order: vec![0, 1], likelihood: vec![0.0, -1.0], totals: vec![0.0, -0.5] };
+        prefer_spelling(&[form(a), form(b)], &[0, 1], &[0.0, dict], &[a.into(), b.into()], "", &mut j);
+        assert_eq!(j.totals, [0.0, -0.5]);
+        j.order
+    };
+    assert_eq!(order("かく", "書く", 0.75), [0, 1]);
+    assert_eq!(order("書く", "かく", 0.75), [1, 0]);
+    assert_eq!(order("かく", "書く", 0.875), [1, 0]);
+    assert_eq!(order("書く", "描く", 0.875), [0, 1]);
+}
+
+#[test]
+fn kana_kanji_spelling_preserves_only_a_matching_live_prefix() {
+    if !crate::judge::has_test_model() {
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config::inert()).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    engine.set_context("机を", None, false);
+    assert_eq!(engine.convert_extending(1, "つくる。", "つくる")[0], "つくる。");
+    assert_eq!(engine.convert_extending(2, "つくる。", "作る")[0], "作る。");
+    assert_eq!(engine.convert(3, "つくる。")[0], "作る。");
+}
+
+#[test]
 fn contextual_homophones() {
     if !crate::judge::has_test_model() {
         return;

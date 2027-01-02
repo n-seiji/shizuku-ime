@@ -463,6 +463,67 @@ fn prefer_homophone(core: &KkcCore, top: &[result::Cand], slots: &[usize], carri
     judged.order[..=pick].rotate_right(1);
 }
 
+/// 同じ読み・分割で動詞・形容詞・副詞の 1 語だけ表記が違うとき、逆転に必要な点差。
+fn spelling_margin(a: &result::Cand, b: &result::Cand) -> Option<f64> {
+    // 調整用の両ファイルで、かなから漢字への改善が悪化の 3 倍になる最小の境界。
+    const KANJI_MARGIN: f64 = 0.181_234_836_578_369_14;
+    if a.data.len() != b.data.len() {
+        return None;
+    }
+    let mut margin = None;
+    for (x, y) in a.data.iter().zip(&b.data) {
+        if x.ruby != y.ruby {
+            return None;
+        }
+        if x.word == y.word {
+            continue;
+        }
+        if margin.is_some() || !matches!(x.lcid, 561..=867 | 11..=52 | 1281..=1282)
+            || x.lcid != x.rcid || x.lcid != y.lcid || x.lcid != y.rcid {
+            return None;
+        }
+        let (kana, kanji, gap) = if x.word.contains(elem::is_kanji) { (y, x, 0.0) } else { (x, y, KANJI_MARGIN) };
+        let hira = |c| elem::is_hiragana(c) || c == 'ー';
+        if !kanji.word.contains(elem::is_kanji) || !kanji.word.chars().all(|c| hira(c) || elem::is_kanji(c))
+            || !kana.word.chars().all(hira) || kana.word != wise::to_hiragana(&kana.ruby) {
+            return None;
+        }
+        margin = Some(gap);
+    }
+    margin
+}
+
+/// 表記だけが競るときは辞書の頻度を重く見る。間引きの合計と他の候補の相対順は保つ。
+fn prefer_spelling(top: &[result::Cand], slots: &[usize], scores: &[f32], texts: &[String], previous: &str, judged: &mut Judged) {
+    const SPELLING_WEIGHT: f64 = 0.625;
+    let Some(&first) = judged.order.first() else { return };
+    let best = &top[slots[first]];
+    if judged.likelihood.len() != slots.len() || best.source != result::Source::Full || best.is_corrected() {
+        return;
+    }
+    let mut pick = 0;
+    let mut gain = 0.0;
+    for (i, &k) in judged.order.iter().enumerate().skip(1) {
+        let dict = f64::from(scores[k]) - f64::from(scores[first]);
+        let score = dict + SPELLING_WEIGHT * (judged.likelihood[k] - judged.likelihood[first]);
+        if score <= gain {
+            continue;
+        }
+        let other = &top[slots[k]];
+        if other.source == result::Source::Full && !other.is_corrected()
+            && spelling_margin(best, other).is_some_and(|margin| score > margin)
+        {
+            // 元の首位が直前の表記を保っているときだけ、補正による書き換えを防ぐ。
+            if texts[first].starts_with(previous) && !texts[k].starts_with(previous) {
+                continue;
+            }
+            gain = score;
+            pick = i;
+        }
+    }
+    judged.order[..=pick].rotate_right(1);
+}
+
 /// 上位の全文候補から派生候補 (`variants`) を作り、最後の全文候補の直後に全文候補として足す。
 /// 先頭の `top` (打ち切り済み) は動かさない。スコアは元の候補から `PENALTY` 引く。審判がなければ元の全文候補の後ろに並ぶ。
 /// 読みが 〜なそう (+ 短い続き) で終わるときは、〜ない を変換して ない を なそう に替えた候補も足す (`nasou_candidates`)。
@@ -755,10 +816,10 @@ impl RustEngine {
     /// 全文候補と文脈に応じた同音語を審判で並べ替える。審判が使えなければ engine の順。
     /// `last` も同じ並びで持つので、添字と語の情報はずれない。
     /// `tail` は読みの左隣の確定した文節。None なら文頭から変換する。`after_english_head` は英単語のあとの読み (`prune_implausible` が助詞の位置の 1 語の一覧も落とす)。
-    fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<&tail::Tail>, after_english_head: bool) -> Vec<String> {
+    fn convert_from(&mut self, revision: u64, hiragana: &str, tail: Option<&tail::Tail>, after_english_head: bool, previous: &str) -> Vec<String> {
         // この呼び出しで必ず置き換える前回の候補と差し替え用の経路を先に解放する。
         self.cancel();
-        let Inner { entries, pool, start_rcid, lead, early } = self.convert_inner(hiragana, tail);
+        let Inner { entries, pool, start_rcid, lead, early } = self.convert_inner(hiragana, tail, previous);
         let mut entries = prune_implausible(entries, hiragana, &dict::to_katakana(hiragana), after_english_head);
         if let Some(core) = self.core.as_ref().filter(|_| !after_english_head && lead.is_empty()) {
             surname::promote(core, hiragana, &mut entries);
@@ -795,26 +856,26 @@ impl RustEngine {
     /// 間引く前の、表示順の候補と審判の合計。
     #[cfg(test)]
     fn convert_entries(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Vec<Entry> {
-        self.convert_inner(hiragana, tail).entries
+        self.convert_inner(hiragana, tail, "").entries
     }
 
     /// 辞書の値が低くて捨てる漢字の語 (`Elem::revived`) も入れて変換する。審判が採点できなかったときは、それらを入れずに変換し直す (値だけでは良し悪しが分からない)。
-    fn convert_inner(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Inner {
+    fn convert_inner(&mut self, hiragana: &str, tail: Option<&tail::Tail>, previous: &str) -> Inner {
         let Some(core) = self.core.clone().filter(|c| c.judge_reserve > 0 && self.can_judge()) else {
-            return self.convert_once(hiragana, tail);
+            return self.convert_once(hiragana, tail, previous);
         };
         core.cache.borrow_mut().revive = true;
-        let inner = self.convert_once(hiragana, tail);
+        let inner = self.convert_once(hiragana, tail, previous);
         core.cache.borrow_mut().revive = false;
         if inner.entries.iter().any(|e| e.judge_total.is_some()) {
             inner
         } else {
-            self.convert_once(hiragana, tail)
+            self.convert_once(hiragana, tail, previous)
         }
     }
 
     /// `convert_from` の本体。間引く前の、表示順の候補と審判の合計、と、ラティスの全文経路 (数字経路では空)。
-    fn convert_once(&mut self, hiragana: &str, tail: Option<&tail::Tail>) -> Inner {
+    fn convert_once(&mut self, hiragana: &str, tail: Option<&tail::Tail>, previous: &str) -> Inner {
         let Some(core) = &self.core else {
             return Inner::default();
         };
@@ -930,7 +991,11 @@ impl RustEngine {
         let was_judged = judged.is_some();
         let (mut ranked, slot_totals) = match judged {
             Some(mut j) => {
+                let first = j.order.first().copied();
                 prefer_homophone(core, &top, &slots, carried_used, &mut j);
+                if j.order.first().copied() == first {
+                    prefer_spelling(&top, &slots, &scores, &texts, previous, &mut j);
+                }
                 (j.order, j.totals)
             }
             None => ((0..slots.len()).collect(), Vec::new()),
@@ -1003,19 +1068,23 @@ struct Inner {
 impl CandidateEngine for RustEngine {
     /// 組成の先頭の読み。直前に確定した語 (`set_context` の連接 ID) の続きとして変換する。
     fn convert(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
+        self.convert_extending(revision, hiragana, "")
+    }
+
+    fn convert_extending(&mut self, revision: u64, hiragana: &str, previous: &str) -> Vec<String> {
         let tail = self.tail.clone();
-        self.convert_from(revision, hiragana, tail.as_ref(), false)
+        self.convert_from(revision, hiragana, tail.as_ref(), false, previous)
     }
 
     /// 英単語や固定した語のあとの読み。直前に確定した語の続きではないので、連接 ID を使わず文頭から変換する。
     fn convert_after_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
-        self.convert_from(revision, hiragana, None, false)
+        self.convert_from(revision, hiragana, None, false, "")
     }
 
     /// 英単語のあとの読み。英単語を名詞と見なし、その右の連接 ID (`KkcCore::suru_noun_rcid`) の続きとして変換する (merge + した → mergeした)。引けなければ `convert_after_head` と同じ。
     fn convert_after_english_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
         let left = self.core.as_ref().and_then(|core| core.suru_noun_rcid()).map(tail::Tail::after);
-        self.convert_from(revision, hiragana, left.as_ref(), true)
+        self.convert_from(revision, hiragana, left.as_ref(), true, "")
     }
 
     fn cancel(&mut self) {
