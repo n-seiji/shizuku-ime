@@ -78,7 +78,7 @@ pub struct KkcCore {
     cache: RefCell<lattice::LookupCache>,
     /// 変換間で使い回す regs のバッファ (`lattice::Scratch`)
     scratch: RefCell<lattice::Scratch>,
-    /// 辞書にない語 (`dev_kana_words.txt` のカタカナ語と `extra_words.tsv` の読みつきの語)。`open` は空のまま (azooKey と同じ結果を保つ)。上限 (`Limits`) も `open` は PARITY、`open_with_config` は IME。
+    /// 追加語と一般名詞の補正値 (`dev_kana_words.txt` のカタカナ語と `extra_words.tsv` の読みつきの語)。`open` は空のまま (azooKey と同じ結果を保つ)。上限 (`Limits`) も `open` は PARITY、`open_with_config` は IME。
     extra: lattice::ExtraWords,
     surnames: surname::Table,
     /// 打ち間違いの補正。`open` は off (azooKey と同じ結果を保つ)、`open_with_config` は設定のとおり。
@@ -197,6 +197,10 @@ impl KkcCore {
 
     /// `left` は直前に確定した語の右の連接 ID。None なら文頭 (BOS) から始める (`convert_all` と同じ)。
     pub fn convert_all_open_tail(&self, reading: &str, open_from: Option<usize>, left: Option<elem::Rcid>) -> Converted {
+        self.convert_reading(reading, open_from, left, false)
+    }
+
+    fn convert_reading(&self, reading: &str, open_from: Option<usize>, left: Option<elem::Rcid>, standalone: bool) -> Converted {
         if reading.is_empty() {
             return Converted::default();
         }
@@ -204,11 +208,22 @@ impl KkcCore {
         let chars: Vec<char> = katakana.chars().collect();
         let mut scratch = self.scratch.borrow_mut();
         let mut lat = lattice::Lattice::build(&self.dict, &mut self.cache.borrow_mut(), &self.extra, &self.typo, &chars, &mut scratch);
+        // 食材など同音の名詞は文脈がないと区別できない。審判のない再計算では元の辞書値を使う。
+        let adjusted = if standalone && self.cache.borrow().revive {
+            lat.standalone_nouns(&self.extra, open_from.unwrap_or(chars.len()))
+        } else {
+            Vec::new()
+        };
         if let Some(left) = left {
             lat.start_after(left);
         }
         lat.run(&self.dict, self.limits.n_best, open_from);
-        let converted = result::process(&self.dict, &lat, &katakana, self.limits.full_for(chars.len()));
+        let full = self.limits.full_for(chars.len());
+        let converted = if adjusted.is_empty() {
+            result::process(&self.dict, &lat, &katakana, full)
+        } else {
+            result::process_keeping(&self.dict, &lat, &katakana, full, &|path| path.allows_standalone_noun(&adjusted))
+        };
         lat.recycle(&mut scratch);
         converted
     }
@@ -347,6 +362,8 @@ pub struct RustEngine {
     context: String,
     /// いまのアプリが英語を打つアプリか (`context::ContextStore::is_english_app`)。行頭でも審判に聞くかの判断に使う。
     english_app: bool,
+    /// 組成の別の部分の続きを変換している間だけ true。文脈が空でも文頭ではない。
+    after_head: bool,
     /// 直近の変換の revision と、返した候補ごとの `Candidate.data`。`words` が読む。
     last: Option<(u64, Vec<Vec<Rc<elem::Elem>>>)>,
     /// 直近の変換が数字経路で、返した第 1 候補が数字 + 助数詞 1 語だけのとき、その revision。`counter_follows_digits` が読む。
@@ -361,12 +378,12 @@ pub struct RustEngine {
 
 impl RustEngine {
     pub fn new() -> Self {
-        Self { core: shared_core(), confident_short: false, judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: shared_core(), confident_short: false, judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None, after_head: false }
     }
 
     #[cfg(test)]
     pub fn with_core(core: Rc<KkcCore>) -> Self {
-        Self { core: Some(core), confident_short: false, judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: Some(core), confident_short: false, judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None, after_head: false }
     }
 
     fn can_judge(&self) -> bool {
@@ -491,6 +508,27 @@ fn spelling_margin(a: &result::Cand, b: &result::Cand) -> Option<f64> {
         margin = Some(gap);
     }
     margin
+}
+
+/// 単独名詞のあとに一字足すとき、同じ続きを持つ同音語が僅差なら直前の下線を保つ。
+fn keep_standalone_spelling(extra: &lattice::ExtraWords, top: &[result::Cand], slots: &[usize], scores: &[f32], previous: &str, judged: &mut Judged) {
+    let Some(&first) = judged.order.first() else { return };
+    let best = &top[slots[first]];
+    if previous.is_empty() || best.text.starts_with(previous) || best.source != result::Source::Full || best.is_corrected() || judged.likelihood.len() != slots.len() {
+        return;
+    }
+    let Some(head) = best.data.first() else { return };
+    let Some(word) = extra.standalone_spelling(&head.ruby, previous) else { return };
+    let Some(tail) = best.text.strip_prefix(&head.word) else { return };
+    let total = |k: usize| f64::from(scores[k]) + judged.likelihood[k];
+    for (i, &k) in judged.order.iter().enumerate().skip(1) {
+        let c = &top[slots[k]];
+        if c.source == result::Source::Full && !c.is_corrected() && total(first) - total(k) < SHORT_LIVE_GAP
+            && c.text.strip_prefix(word) == Some(tail) && c.text.strip_prefix(previous).is_some_and(|s| s.chars().count() == 1) {
+            judged.order[..=i].rotate_right(1);
+            return;
+        }
+    }
 }
 
 /// 表記だけが競るときは辞書の頻度を重く見る。間引きの合計と他の候補の相対順は保つ。
@@ -913,7 +951,8 @@ impl RustEngine {
         }
         // 数字経路と文節を頭に付けた変換では、読みそのまま (がつは / ガツハ) の候補と、1 語の同音語の候補が落ちるので、通常変換の全読み候補を末尾に補う。
         let plain = if converted.is_some() { Some(core.convert_all_open_tail(hiragana, open_from, left)) } else { None };
-        let mut converted = converted.unwrap_or_else(|| core.convert_all_open_tail(hiragana, open_from, left));
+        let standalone = converted.is_none() && left.is_none() && !self.after_head && (self.context.is_empty() || self.context.ends_with(['、', '。', '！', '？', '!', '?']));
+        let mut converted = converted.unwrap_or_else(|| core.convert_reading(hiragana, open_from, left, standalone));
         // 差し替えは数字経路以外 (数字経路の候補は数字を外してあり、始点の連接 ID も違う)。文節を頭に付けた変換の経路は、文節を外してあり、始点は文節の最後の語の rcid
         let pool = if plain.is_none() || carried_used { std::mem::take(&mut converted.pool) } else { Vec::new() };
         // 打ち間違いを補正した全文候補は別にして、打った読みのままの候補だけで main と同じ並びを作る。補正した候補は審判にかける枠として、その後ろに足す
@@ -995,6 +1034,9 @@ impl RustEngine {
                 prefer_homophone(core, &top, &slots, carried_used, &mut j);
                 if j.order.first().copied() == first {
                     prefer_spelling(&top, &slots, &scores, &texts, previous, &mut j);
+                }
+                if standalone && j.order.first().copied() == first {
+                    keep_standalone_spelling(&core.extra, &top, &slots, &scores, previous, &mut j);
                 }
                 (j.order, j.totals)
             }
@@ -1078,7 +1120,10 @@ impl CandidateEngine for RustEngine {
 
     /// 英単語や固定した語のあとの読み。直前に確定した語の続きではないので、連接 ID を使わず文頭から変換する。
     fn convert_after_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
-        self.convert_from(revision, hiragana, None, false, "")
+        self.after_head = true;
+        let texts = self.convert_from(revision, hiragana, None, false, "");
+        self.after_head = false;
+        texts
     }
 
     /// 英単語のあとの読み。英単語を名詞と見なし、その右の連接 ID (`KkcCore::suru_noun_rcid`) の続きとして変換する (merge + した → mergeした)。引けなければ `convert_after_head` と同じ。

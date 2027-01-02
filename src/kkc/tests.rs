@@ -1665,6 +1665,27 @@ fn kana_kanji_spelling_needs_more_evidence_to_add_kanji() {
 }
 
 #[test]
+fn standalone_spelling_keeps_only_a_close_extension_with_the_same_tail() {
+    let mut extra = lattice::ExtraWords::default();
+    extra.add_readings("かこう\t加工\t-9.5\n");
+    let form = |word: &str, tail: &str| {
+        let noun = elem::Elem::new(word.into(), "カコウ".into(), 1285, 1285, 501, -8.0);
+        result::Cand::new(format!("{word}{tail}"), 0.0, vec![Rc::new(noun)], result::Source::Full)
+    };
+    let pick = |prev: &str, tail: &str, gap: f64| {
+        let mut j = Judged { order: vec![0, 1], likelihood: vec![0.0, -gap], totals: vec![1.0, 0.0] };
+        keep_standalone_spelling(&extra, &[form("河口", "を見"), form("加工", tail)], &[0, 1], &[0.0, 0.0], prev, &mut j);
+        assert_eq!(j.totals, [1.0, 0.0]);
+        j.order[0]
+    };
+    assert_eq!(pick("加工を", "を見", 1.0), 1);
+    assert_eq!(pick("加工を", "を見", SHORT_LIVE_GAP), 0);
+    assert_eq!(pick("加工を", "を観", 1.0), 0);
+    assert_eq!(pick("加工", "を見", 1.0), 0);
+    assert_eq!(pick("", "を見", 1.0), 0);
+}
+
+#[test]
 fn kana_kanji_spelling_preserves_only_a_matching_live_prefix() {
     if !crate::judge::has_test_model() {
         return;
@@ -2053,4 +2074,17 @@ fn space_only_spelling_excludes_number_and_symbol_readings() {
     for (word, ruby) in [("十分", "ジュップン"), ("倉庫", "ソウコ1"), ("店", "shop"), ("例", "レイ@"), ("A社", "エーシャ")] {
         assert!(!swap::can_supplement(&cand(word, ruby)));
     }
+}
+
+#[test]
+fn a_standalone_noun_is_not_assumed_after_a_pinned_head() {
+    if !crate::judge::has_test_model() {
+        return;
+    }
+    let words = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/extra_words.tsv");
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config { extra_words_path: Some(words), ..crate::config::Config::inert() }).unwrap());
+    let mut e = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    assert_eq!(e.convert(1, "いかを")[0], "以下を");
+    assert_eq!(e.convert_after_head(2, "いかを")[0], "イカを");
+    assert_eq!(e.convert(3, "いかを")[0], "以下を");
 }
