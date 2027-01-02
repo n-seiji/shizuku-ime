@@ -15,14 +15,18 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use rayon::prelude::*;
+use crate::platform::Pages;
 use crate::tokenizer::Tokenizer;
 
 use crate::gguf;
 
+mod generate;
+pub use generate::generate;
+
 const NL: usize = 6;
 const NH: usize = 8;
 const DM: usize = 512;
-/// MLP の中間幅 (rinna/japanese-gpt2-xsmall は 4.5 倍の 2304)。
+/// 審判の MLP の中間幅 (rinna/japanese-gpt2-xsmall は 4.5 倍の 2304)。
 const FF: usize = 2304;
 const EPS: f64 = 1e-5;
 const BOS: u32 = 1;
@@ -90,7 +94,7 @@ fn dq8(q: &[u8], scales: &[f32], out: &mut [f32]) {
 struct QMat {
     rows: usize,
     cols: usize,
-    qs: Vec<u8>,
+    qs: Pages,
     scales: Vec<f32>,
 }
 
@@ -114,11 +118,14 @@ impl QMat {
         }
         let qlen = bsz - 2;
         let mut scales = Vec::with_capacity(nb);
-        let mut qs = Vec::with_capacity(nb * qlen);
+        let mut qs = Pages::zeroed(nb * qlen).ok_or("out of memory")?;
+        let mut rest = &mut qs[..];
         g.read(&t, READ_CHUNK, |data| {
             for blk in data.chunks_exact(bsz) {
                 scales.push(f16_to_f32(u16::from_le_bytes([blk[0], blk[1]])));
-                qs.extend_from_slice(&blk[2..]);
+                let (to, left) = std::mem::take(&mut rest).split_at_mut(qlen);
+                to.copy_from_slice(&blk[2..]);
+                rest = left;
             }
             Ok(())
         })?;
@@ -421,7 +428,8 @@ impl Softmax {
 }
 
 impl Model {
-    fn load(path: &Path) -> R<Self> {
+    /// `ff` は MLP の中間幅。
+    fn load(path: &Path, ff: usize) -> R<Self> {
         let file = RefCell::new(gguf::Gguf::open(path)?);
         let get_v = |k: &str| -> R<Vec<f32>> {
             let mut g = file.borrow_mut();
@@ -459,13 +467,13 @@ impl Model {
         let wpe = get_v("transformer.wpe.weight")?;
         let work = Work { scratch: vec![0f32; SCRATCH_ELEMS], cache: Cache::new() };
         let model = Self { wte, wpe, blocks, lnf: ln("transformer", "ln_f")?, work: Mutex::new(work) };
-        model.check_shapes()?;
+        model.check_shapes(ff)?;
         Ok(model)
     }
 
     /// 全テンソルの形が GPT-2 xsmall と一致するか。ここで通れば、以降の添字・長さの前提 (zip の打ち切りや
     /// スライスの範囲外) が崩れない。外れていれば読み込みの失敗として扱い、engine の順に戻す。
-    fn check_shapes(&self) -> R<()> {
+    fn check_shapes(&self, ff: usize) -> R<()> {
         let mat = |m: &QMat, rows: usize, cols: usize| -> R<()> {
             let ok = m.rows == rows
                 && m.cols == cols
@@ -488,8 +496,8 @@ impl Model {
             ln(&blk.ln2)?;
             lin(&blk.attn, 3 * DM, DM)?;
             lin(&blk.proj, DM, DM)?;
-            lin(&blk.fc, FF, DM)?;
-            lin(&blk.out, DM, FF)?;
+            lin(&blk.fc, ff, DM)?;
+            lin(&blk.out, DM, ff)?;
         }
         ln(&self.lnf)?;
         // 語彙は BOS / EOS を含み、少なくとも 1 塊の出力射影ができること。
@@ -866,7 +874,7 @@ impl Judge {
             .num_threads(THREADS)
             .start_handler(|_| crate::platform::set_qos_user_interactive())
             .build_global();
-        let model = Model::load(&dir.join("model_q8_0.gguf"))?;
+        let model = Model::load(&dir.join("model_q8_0.gguf"), FF)?;
         let tok = Tokenizer::from_file(&dir.join("tokenizer.json"))?;
         let judge = Self { model, tok };
         // 遅延初期化 (Accelerate・スレッドプール) を読み込みの時間に含める。

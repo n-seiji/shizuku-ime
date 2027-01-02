@@ -387,6 +387,7 @@ pub(crate) fn setup_env() {
         emoji_path: Some(repo_table("SHIZUKU_EMOJI", "emoji.tsv")),
         // シミュレータは SHIZUKU_JUDGE_DIR を指定したときだけ審判を読む。
         judge_dir: std::env::var_os("SHIZUKU_JUDGE_DIR").map(PathBuf::from),
+        generator_dir: std::env::var_os("SHIZUKU_GENERATOR_DIR").map(PathBuf::from),
         typo_correction: crate::config::Config::from_env().typo_correction,
     });
 }

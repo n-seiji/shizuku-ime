@@ -124,7 +124,7 @@ impl<E: CandidateEngine, L: Lexicon, M: EnglishMemory> Session<E, L, M> {
     }
 
     pub fn accept_suggestion(&mut self, gates: &Gates, text: String) -> Vec<Effect> {
-        if self.composer.begin_conversion() && self.composer.select_candidate_text(&text) {
+        if self.composer.begin_accepting() && self.composer.select_candidate_text(&text) {
             let mut fx = Vec::new();
             self.commit_and_insert(gates, "", &mut fx);
             return fx;

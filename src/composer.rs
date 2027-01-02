@@ -38,6 +38,8 @@ pub enum Source {
     Loanword,
     Surname,
     Emoji,
+    /// 読みと文脈からモデルが作った文。語の情報はない。
+    Generated,
     /// かな混じり (Mixed) で表示中の読みそのもの。
     MixedReading,
 }
@@ -142,6 +144,10 @@ pub trait CandidateEngine {
     /// 添字は `convert` が返した候補の数から続く。`shown` は一覧に入れる表記の全部 (同じ表記は返さない。第 1 候補を含まなければ何も返さない)。変換のたびには呼ばない。
     fn swapped_candidates(&mut self, _revision: u64, _shown: &[String]) -> Vec<(usize, String)> {
         Vec::new()
+    }
+    /// 候補一覧を開くときに、左文脈と読みから作った文のうち、読みが辞書で確かめられて `shown` にないものを 1 件返す。変換のたびには呼ばない。
+    fn generated_candidate(&mut self, _revision: u64, _hiragana: &str, _shown: &[String]) -> Option<String> {
+        None
     }
     /// カタカナの読みで、表記が漢字 1 字の見出しが辞書にあるか。live 変換の Backspace が読みを切り分けるのに使う。
     fn has_kanji_reading(&self, _katakana: &str, _kanji: char) -> bool {

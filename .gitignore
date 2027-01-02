@@ -13,3 +13,4 @@ __pycache__/
 .claude/settings.local.json
 .claude/worktrees/
 resources/judge/
+resources/generator/

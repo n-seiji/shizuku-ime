@@ -689,6 +689,62 @@ unsafe extern "C" {
     fn mlock(addr: *const std::ffi::c_void, len: usize) -> i32;
 }
 
+/// OS から直接もらうバイト列。malloc は手放した大きな領域を空のまま抱え続けるので、
+/// 使い終わったらプロセスのメモリを確実に減らしたいもの (モデルの重み) に使う。
+pub struct Pages {
+    ptr: std::ptr::NonNull<u8>,
+    len: usize,
+}
+
+// SAFETY: 領域はこの値だけが持ち、共有参照からは読むだけ (`Box<[u8]>` と同じ)。
+unsafe impl Send for Pages {}
+// SAFETY: 同上。
+unsafe impl Sync for Pages {}
+
+unsafe extern "C" {
+    fn mmap(addr: *mut std::ffi::c_void, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> *mut std::ffi::c_void;
+    fn munmap(addr: *mut std::ffi::c_void, len: usize) -> i32;
+}
+
+impl Pages {
+    /// 0 で埋まった `len` バイト。もらえなければ None。
+    pub fn zeroed(len: usize) -> Option<Self> {
+        const PROT_READ_WRITE: i32 = 0x1 | 0x2;
+        const MAP_PRIVATE_ANON: i32 = 0x0002 | 0x1000;
+        if len == 0 {
+            return Some(Self { ptr: std::ptr::NonNull::dangling(), len });
+        }
+        // SAFETY: 番地は OS に任せる新しい無名の領域。既存のメモリには触れない。
+        let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ_WRITE, MAP_PRIVATE_ANON, -1, 0) };
+        // 失敗は MAP_FAILED (-1)。
+        if p as isize == -1 { None } else { std::ptr::NonNull::new(p.cast()).map(|ptr| Self { ptr, len }) }
+    }
+}
+
+impl std::ops::Deref for Pages {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        // SAFETY: `ptr` は `len` バイトの、0 で初期化済みで生きている領域 (len 0 なら dangling でよい)。
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl std::ops::DerefMut for Pages {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: 同上。`&mut self` なので他の参照はない。
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for Pages {
+    fn drop(&mut self) {
+        if self.len > 0 {
+            // SAFETY: `zeroed` が mmap した領域そのもので、借用は残っていない。
+            unsafe { munmap(self.ptr.as_ptr().cast(), self.len) };
+        }
+    }
+}
+
 /// `buf` の中身 (を含むページ) を物理メモリに留め、圧縮・ページアウトさせない。成功なら true。
 /// 解除はしない (プロセスが終わるまで生きる領域にだけ使う。解放後もページはロックされたまま残りうる)。
 /// RLIMIT_MEMLOCK などで断られたら false (呼び出し側はロックなしで続ける)。空なら何もせず true。

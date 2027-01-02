@@ -12,6 +12,7 @@ pub mod lattice;
 pub mod live_backspace;
 pub mod louds;
 pub mod result;
+mod generated;
 mod implausible;
 pub mod swap;
 pub mod tail;
@@ -1155,6 +1156,20 @@ impl CandidateEngine for RustEngine {
         }
         base.made = Some(made.clone());
         made
+    }
+
+    fn generated_candidate(&mut self, revision: u64, hiragana: &str, shown: &[String]) -> Option<String> {
+        let core = self.core.as_ref()?;
+        if self.last.as_ref()?.0 != revision || !hiragana.chars().any(|c| matches!(c, 'ぁ'..='ゖ')) {
+            return None;
+        }
+        let reading = dict::to_katakana(hiragana);
+        let made = crate::judge::generate(&self.context, &reading);
+        if made.is_empty() {
+            return None;
+        }
+        let seen: HashSet<String> = shown.iter().map(|t| swap::key(t)).collect();
+        made.into_iter().find(|t| !seen.contains(&swap::key(t)) && generated::reads_as(&core.dict, &reading, t))
     }
 
     fn set_context(&mut self, context: &str, tail: Option<tail::Tail>, english_app: bool) {
