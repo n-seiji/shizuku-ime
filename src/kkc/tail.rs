@@ -458,7 +458,7 @@ mod tests {
 
     fn identity_judge(context: &str, texts: &[&str], _scores: &[f32]) -> Option<Judged> {
         JUDGED.with(|j| *j.borrow_mut() = (context.to_string(), texts.iter().map(|t| t.to_string()).collect()));
-        Some(Judged { order: (0..texts.len()).collect(), totals: vec![0.0; texts.len()] })
+        Some(Judged { likelihood: Vec::new(), order: (0..texts.len()).collect(), totals: vec![0.0; texts.len()] })
     }
 
     #[test]

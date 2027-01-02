@@ -1034,6 +1034,8 @@ fn order_by_total(combined: &[f64]) -> Vec<usize> {
 pub struct Judged {
     /// 良い順の入力の添字
     pub order: Vec<usize>,
+    /// 並べ替えに使った審判の点。短い候補の重みと RANK_EOS を含み、辞書点は含まない。
+    pub likelihood: Vec<f64>,
     /// 入力ごとの合計 (engine のスコア + EOS までの対数尤度)。候補を間引く閾値はこの尺度で決めてある。
     /// `order` の点は EOS の重みが違う (`RANK_EOS`)。
     pub totals: Vec<f64>,
@@ -1052,24 +1054,18 @@ pub fn rerank(context: &str, texts: &[&str], engine_scores: &[f32]) -> Option<Ju
 
 /// `rank` の並びを、短い候補 (`SHORT_CHARS`) では審判の重みを上げたものにする。
 fn rank_texts(texts: &[&str], engine_scores: &[f32], scores: &[Score], unknown: &[bool]) -> Option<Judged> {
-    let judged = rank(engine_scores, scores, unknown)?;
     let shortest = texts.iter().map(|t| t.chars().count()).min()?;
-    if !SHORT_CHARS.contains(&shortest) {
-        return Some(judged);
-    }
-    Some(Judged { order: rank_order(engine_scores, scores, unknown, SHORT_WEIGHT)?, ..judged })
+    let weight = if SHORT_CHARS.contains(&shortest) { SHORT_WEIGHT } else { 1.0 };
+    rank(engine_scores, scores, unknown, weight)
 }
 
-/// 審判の対数尤度 `scores` (`unknown` は未知トークンを含む入力) と engine のスコアから並べ替えの結果を作る。
-fn rank(engine_scores: &[f32], scores: &[Score], unknown: &[bool]) -> Option<Judged> {
-    let whole: Vec<f64> = scores.iter().copied().map(Score::whole).collect();
-    Some(Judged { order: rank_order(engine_scores, scores, unknown, 1.0)?, totals: combine(engine_scores, &floor_unknown(&whole, unknown)?)? })
-}
-
-/// 審判の点を `weight` 倍して engine のスコアに足し、良い順の添字を返す。
-fn rank_order(engine_scores: &[f32], scores: &[Score], unknown: &[bool], weight: f64) -> Option<Vec<usize>> {
+fn rank(engine_scores: &[f32], scores: &[Score], unknown: &[bool], weight: f64) -> Option<Judged> {
     let part: Vec<f64> = scores.iter().map(|s| weight * (s.text + RANK_EOS * s.eos)).collect();
-    Some(order_by_total(&combine(engine_scores, &floor_unknown(&part, unknown)?)?))
+    let likelihood = floor_unknown(&part, unknown)?;
+    let order = order_by_total(&combine(engine_scores, &likelihood)?);
+    let whole: Vec<f64> = scores.iter().copied().map(Score::whole).collect();
+    let totals = combine(engine_scores, &floor_unknown(&whole, unknown)?)?;
+    Some(Judged { order, likelihood, totals })
 }
 
 #[cfg(test)]
