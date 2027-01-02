@@ -11,7 +11,7 @@ use std::rc::Rc;
 use unicode_normalization::UnicodeNormalization;
 
 use super::dict::Dictionary;
-use super::elem::{is_clause, Elem};
+use super::elem::{is_clause, is_kanji, Elem};
 use super::result::{path_value, Cand, Source};
 
 /// 1 つの文節: 読みの範囲 (読みの先頭からの音数) と、`data` の中の語の範囲。
@@ -63,6 +63,36 @@ pub(super) struct Base {
     pub lead: String,
     /// 作った結果 (候補一覧を開き直しても、`last` に同じ候補を重ねて足さない)。
     pub made: Option<Vec<(usize, String)>>,
+}
+
+/// 数字や英字、記号の変換には追加しない。末尾の句読点はそのまま残す。
+pub(super) fn can_supplement(c: &Cand) -> bool {
+    let body = c.text.trim_end_matches(|ch| super::TRAILING_PUNCT.contains(ch));
+    !body.is_empty() && body.chars().all(|ch| matches!(ch, 'ぁ'..='ゖ') || (is_kanji(ch) && !super::implausible::is_numeral(ch)))
+        && super::words_before_punct(&c.data).iter().all(|w| w.ruby.chars().all(|ch| matches!(ch, 'ァ'..='ヶ' | 'ー')))
+}
+
+/// 先頭の漢字語を一つだけかなに開いた既存の全文経路。全てかなの形は既に一覧にある。
+pub(super) fn kana_spelling<'a>(base: &'a Base, seen: &HashSet<String>) -> Option<&'a Cand> {
+    let words = &base.best.data;
+    if words.iter().filter(|e| e.word.contains(is_kanji)).take(2).count() < 2 {
+        return None;
+    }
+    let mut choice: Option<&Cand> = None;
+    for (i, word) in words.iter().enumerate().filter(|(_, w)| w.word.contains(is_kanji)) {
+        let mut text = text_of(&words[..i]);
+        text.push_str(&super::wise::to_hiragana(&word.ruby));
+        text.push_str(&text_of(&words[i + 1..]));
+        if seen.contains(&key(&text)) {
+            continue;
+        }
+        if let Some(cand) = base.pool.iter().find(|c| c.text == text && !c.is_corrected())
+            && choice.is_none_or(|old| cand.value > old.value)
+        {
+            choice = Some(cand);
+        }
+    }
+    choice
 }
 
 /// `best` の 1 文節を `pool` の別の全文候補の同じ範囲の文節に替えた候補を、value の高い順に最大 `cap` 件。

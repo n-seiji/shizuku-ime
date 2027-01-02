@@ -2017,3 +2017,40 @@ fn short_live_loanword() {
     assert_short_live("", "kaba-.", "カバー。");
     assert_short_live("", "ko-do.", "コード。");
 }
+
+#[test]
+fn space_only_spelling_keeps_the_rest_of_the_sentence_and_the_word_data() {
+    if !crate::judge::has_test_model() {
+        eprintln!("skip: no judge model in resources/judge");
+        return;
+    }
+    let core = Rc::new(KkcCore::open_with_config(crate::config::get()).unwrap());
+    let mut engine = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    let shown = engine.convert(1, "しょるいをみた");
+    let want = "しょるいを見た";
+    assert_eq!(shown[0], "書類を見た");
+    assert!(!shown.iter().any(|s| s == want));
+    let more = engine.swapped_candidates(1, &shown);
+    let (index, text) = more.last().unwrap();
+    assert_eq!(text, want);
+    assert_eq!(engine.swapped_candidates(1, &shown), more);
+    let words = engine.words(1, *index).unwrap();
+    assert_eq!(words.iter().map(|(_, r)| r.as_str()).collect::<String>(), "ショルイヲミタ");
+    assert!(engine.committed_tail(1, *index, text).is_some());
+
+    let mut shown = engine.convert(2, "しょるいをみた");
+    shown.push(want.to_owned());
+    assert!(engine.swapped_candidates(2, &shown).iter().all(|(_, s)| s != want));
+}
+
+#[test]
+fn space_only_spelling_excludes_number_and_symbol_readings() {
+    let cand = |word: &str, ruby: &str| {
+        let e = elem::Elem::new(word.to_owned(), ruby.to_owned(), 0, 0, 0, -8.0);
+        result::Cand::new(word.to_owned(), -8.0, vec![Rc::new(e)], result::Source::Full)
+    };
+    assert!(swap::can_supplement(&cand("自分", "ジブン")));
+    for (word, ruby) in [("十分", "ジュップン"), ("倉庫", "ソウコ1"), ("店", "shop"), ("例", "レイ@"), ("A社", "エーシャ")] {
+        assert!(!swap::can_supplement(&cand(word, ruby)));
+    }
+}
