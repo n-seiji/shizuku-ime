@@ -362,6 +362,8 @@ pub struct RustEngine {
     context: String,
     /// いまのアプリが英語を打つアプリか (`context::ContextStore::is_english_app`)。行頭でも審判に聞くかの判断に使う。
     english_app: bool,
+    /// 組成の別の部分の続きを変換している間だけ true。文脈が空でも文頭ではない。
+    after_head: bool,
     /// 直近の変換の revision と、返した候補ごとの `Candidate.data`。`words` が読む。
     last: Option<(u64, Vec<Vec<Rc<elem::Elem>>>)>,
     /// 直近の変換が数字経路で、返した第 1 候補が数字 + 助数詞 1 語だけのとき、その revision。`counter_follows_digits` が読む。
@@ -376,12 +378,12 @@ pub struct RustEngine {
 
 impl RustEngine {
     pub fn new() -> Self {
-        Self { core: shared_core(), confident_short: false, judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: shared_core(), confident_short: false, judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None, after_head: false }
     }
 
     #[cfg(test)]
     pub fn with_core(core: Rc<KkcCore>) -> Self {
-        Self { core: Some(core), confident_short: false, judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
+        Self { core: Some(core), confident_short: false, judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None, after_head: false }
     }
 
     fn can_judge(&self) -> bool {
@@ -949,7 +951,7 @@ impl RustEngine {
         }
         // 数字経路と文節を頭に付けた変換では、読みそのまま (がつは / ガツハ) の候補と、1 語の同音語の候補が落ちるので、通常変換の全読み候補を末尾に補う。
         let plain = if converted.is_some() { Some(core.convert_all_open_tail(hiragana, open_from, left)) } else { None };
-        let standalone = converted.is_none() && left.is_none() && (self.context.is_empty() || self.context.ends_with(['、', '。', '！', '？', '!', '?']));
+        let standalone = converted.is_none() && left.is_none() && !self.after_head && (self.context.is_empty() || self.context.ends_with(['、', '。', '！', '？', '!', '?']));
         let mut converted = converted.unwrap_or_else(|| core.convert_reading(hiragana, open_from, left, standalone));
         // 差し替えは数字経路以外 (数字経路の候補は数字を外してあり、始点の連接 ID も違う)。文節を頭に付けた変換の経路は、文節を外してあり、始点は文節の最後の語の rcid
         let pool = if plain.is_none() || carried_used { std::mem::take(&mut converted.pool) } else { Vec::new() };
@@ -1118,7 +1120,10 @@ impl CandidateEngine for RustEngine {
 
     /// 英単語や固定した語のあとの読み。直前に確定した語の続きではないので、連接 ID を使わず文頭から変換する。
     fn convert_after_head(&mut self, revision: u64, hiragana: &str) -> Vec<String> {
-        self.convert_from(revision, hiragana, None, false, "")
+        self.after_head = true;
+        let texts = self.convert_from(revision, hiragana, None, false, "");
+        self.after_head = false;
+        texts
     }
 
     /// 英単語のあとの読み。英単語を名詞と見なし、その右の連接 ID (`KkcCore::suru_noun_rcid`) の続きとして変換する (merge + した → mergeした)。引けなければ `convert_after_head` と同じ。

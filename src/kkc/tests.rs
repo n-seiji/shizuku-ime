@@ -2075,3 +2075,16 @@ fn space_only_spelling_excludes_number_and_symbol_readings() {
         assert!(!swap::can_supplement(&cand(word, ruby)));
     }
 }
+
+#[test]
+fn a_standalone_noun_is_not_assumed_after_a_pinned_head() {
+    if !crate::judge::has_test_model() {
+        return;
+    }
+    let words = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/extra_words.tsv");
+    let core = Rc::new(KkcCore::open_with_config(&crate::config::Config { extra_words_path: Some(words), ..crate::config::Config::inert() }).unwrap());
+    let mut e = RustEngine::with_core(core).with_judge(crate::judge::rerank_test_model);
+    assert_eq!(e.convert(1, "いかを")[0], "以下を");
+    assert_eq!(e.convert_after_head(2, "いかを")[0], "イカを");
+    assert_eq!(e.convert(3, "いかを")[0], "以下を");
+}
