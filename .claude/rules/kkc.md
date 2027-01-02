@@ -78,6 +78,14 @@ Measured (dev corpus, 922 sentences, judge on; old = main at fe924d3; typist = `
 - One swap, same-range clauses only; 166 of 1675 clauses stay retype.
 - A swap sits at the end of the list: reached by Space presses (rank 10 and later) or the arrows.
 
+## Extra kana spelling on Space
+
+After the clause swaps, Space can append one existing full path that writes a single kanji word from the first candidate in hiragana and leaves the rest unchanged. This requires no extra judge call. Existing positions stay fixed, but moving up from the first entry can reach a different last entry.
+
+In experiment 20's 20,000 verification inputs, this rule added 726 entries and restored 3 reference spellings, all from one source file. In experiment 20b's 40,000 inputs, it added 1,358 entries and restored 5 reference spellings across 4 files. Neither set lost a reference spelling.
+
+We tried and removed the short-word combination fallback (`alternative`). It improved 3 dev sentences, but its 1,073 additions across the two verification sets restored no reference spellings.
+
 ## Pruning implausible composites
 
 `prune_implausible` drops composites (2+ words, a trailing `。、？！」』` run not counted: `words_before_punct`) far behind the best Full.

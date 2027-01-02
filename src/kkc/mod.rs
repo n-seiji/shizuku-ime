@@ -1096,6 +1096,7 @@ impl CandidateEngine for RustEngine {
 
     /// 直近の変換 (`revision`) の先頭の 1 文節を別の全文経路の文節に替えた候補を、`last` の後ろに足して (添字, 表記) で返す。候補一覧を開くときだけ呼ぶ。
     /// `shown` は一覧に入れる表記の全部で、先頭の候補 (直近の変換が返した第 1 候補) を含まなければ何も返さない (英単語が前に付く、矢印の置き換えなど、一覧が変換結果そのままでないとき)。
+    /// 最後に、先頭候補の漢字語を 1 語だけひらがなにした表記を 1 件まで補う。
     /// 重複は `swap::key` (全角半角を揃える) で見る。並びは審判の合計の高い順。合計が先頭より `SWAP_JUDGE_GAP` (短い語を差し替えたものは `SWAP_SHORT_JUDGE_GAP`) 以上低いもの、助詞の位置の 1 音の語や漢字 1 字の語 2 つに割ったもの (`implausible`) は出さない。審判が使えなければ何も返さない。
     fn swapped_candidates(&mut self, revision: u64, shown: &[String]) -> Vec<(usize, String)> {
         let (Some(core), Some(base), Some((last_revision, data))) = (&self.core, self.swap.as_mut(), self.last.as_mut()) else {
@@ -1110,7 +1111,7 @@ impl CandidateEngine for RustEngine {
         let best_text = base.best.text.replace('\u{1F}', "");
         let mut made: Vec<(usize, String)> = Vec::new();
         if shown.contains(&best_text) {
-            let seen: HashSet<String> = shown.iter().map(|t| swap::key(t)).collect();
+            let mut seen: HashSet<String> = shown.iter().map(|t| swap::key(t)).collect();
             let cands = swap::swapped(&core.dict, base, &seen, SWAP_MAX);
             if !cands.is_empty() {
                 let mut texts: Vec<String> = vec![best_text];
@@ -1142,6 +1143,13 @@ impl CandidateEngine for RustEngine {
                         made.push((data.len(), cand.text.replace('\u{1F}', "")));
                         data.push(cand.data);
                     }
+                }
+            }
+            if core.judge_reserve > 0 && swap::can_supplement(&base.best) {
+                seen.extend(made.iter().map(|(_, t)| swap::key(t)));
+                if let Some(c) = swap::kana_spelling(base, &seen).filter(|c| swap::can_supplement(c)) {
+                    made.push((data.len(), c.text.clone()));
+                    data.push(c.data.clone());
                 }
             }
         }
