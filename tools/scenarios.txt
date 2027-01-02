@@ -1389,6 +1389,18 @@ gessyoni<space><enter>	月初に
 <live>gessyonimitumoriwookuru<enter>	月初に見積もりを送る
 <live>gessyonoyotei<enter>	月初の予定
 getumatu<space><enter>	月末
+# 同じ読みのよく使う語 (裁判) が辞書にあれば、足した語 (採番) は 2 番目で、先頭は変わらない
+saibann<space><enter>	裁判
+saibann<space><space><enter>	採番
+bangouwosaibannsuru<space><space><enter>	番号を採番する
+<live>saibannsyo<enter>	裁判所
+hatubann<space><enter>	発番
+<live>tyuumonnbangouwohatubannsuru.<enter>	注文番号を発番する。
+# resources/dev_kana_words.txt の略語 (スプシ)。足す前は スプし、スプ子、スプ染みて
+<live>supusi<enter>	スプシ
+<live>supusinimatomeru<enter>	スプシにまとめる
+<live>konosupusimite<enter>	このスプシ見て
+<live>supuringu<enter>	スプリング
 # 候補の間引き: 審判なしでは engine の value が最良の全文より 15 以上低い合成候補を落とす。1 語の同音語は全部残る (kaku は 32 件のまま)。位置は間引いたあとのもの
 asita<space><pick:9>	足
 kakuninsimasu<space><pick:5>	かくにんします
