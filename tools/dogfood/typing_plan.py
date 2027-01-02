@@ -22,7 +22,8 @@ then `<enter>`. `split` decides where the Enters go; a sentence always ends with
   chunk  an Enter after every 1 to 3 tokens (drawn from the seed; punctuation tokens stay with
          the piece before them, never starting a piece).
   token  an Enter after every token (punctuation stays with the token before it).
-  space  like whole, but Space then Enter: convert first, then commit.
+  space  like whole, but Space then Enter: convert first, then commit. A piece that is only
+         English uses Shift+Space, the key that opens its candidates: a plain Space there commits.
   send   like whole, but Enter twice: one commits, the next one sends the message.
 
 A clause (節) is a stretch of a sentence that ends with 、。？！ (the last one may end without
@@ -202,19 +203,19 @@ def tokens_keys(tokens: tuple[str, ...]) -> str:
     return "".join(to_keys(t) for t in tokens)
 
 
-def commit_keys(paragraph: Paragraph) -> str:
+def commit_keys(paragraph: Paragraph, tokens: tuple[str, ...]) -> str:
+    if paragraph.split == "space" and all(t.isascii() for t in tokens):
+        return "<S-space><enter>"
     return COMMIT_KEYS.get(paragraph.split, "<enter>")
 
 
 def key_line(paragraph: Paragraph, chunks: tuple[Chunk, ...]) -> str:
     """`<live>` followed by every chunk's romaji and the keys that commit it."""
-    commit = commit_keys(paragraph)
     parts = ["<live>"]
     for c in chunks:
-        parts.append(
-            tokens_keys(paragraph.sentences[c.sentence].tokens[c.start : c.end])
-        )
-        parts.append(commit)
+        tokens = paragraph.sentences[c.sentence].tokens[c.start : c.end]
+        parts.append(tokens_keys(tokens))
+        parts.append(commit_keys(paragraph, tokens))
     return "".join(parts)
 
 
@@ -229,7 +230,6 @@ def clause_query_keys(
     inside a chunk, that chunk is cut there and committed so the clause begins a new composition.
     """
     start = span[0]
-    commit = commit_keys(paragraph)
     parts = ["<live>"]
     for c in chunks:
         tokens = paragraph.sentences[c.sentence].tokens
@@ -238,7 +238,8 @@ def clause_query_keys(
         if c.sentence == sentence and c.end > start:
             parts.append(tokens_keys(tokens[c.start : start]) + "<enter>")
             break
-        parts.append(tokens_keys(tokens[c.start : c.end]) + commit)
+        piece = tokens[c.start : c.end]
+        parts.append(tokens_keys(piece) + commit_keys(paragraph, piece))
     clause_tokens = paragraph.sentences[sentence].tokens[span[0] : span[1]]
     parts.append(SPACE_MODE + tokens_keys(clause_tokens) + "<space>")
     return "".join(parts)

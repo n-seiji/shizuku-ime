@@ -78,7 +78,6 @@ from typing_plan import (
     Paragraph,
     clause_query_keys,
     clause_spans,
-    commit_keys,
     key_line,
     make_chunks,
     parse_input,
@@ -219,7 +218,7 @@ def run_paragraph(config: SimConfig, p: Paragraph) -> Outcome:
         raise SimulatorError(
             f"paragraph {p.index}: the judge never ran (judge=required)"
         )
-    presses = commit_keys(p).count("<enter>")
+    presses = COMMIT_KEYS.get(p.split, "<enter>").count("<enter>")
     scores_enters = p.split in COMMIT_KEYS
     texts = sentence_texts(run, chunks, len(p.sentences), presses, scores_enters)
     strays = [0] * len(texts)

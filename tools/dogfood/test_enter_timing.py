@@ -27,6 +27,13 @@ def test_each_split_presses_its_own_commit_keys(split: str, keys: str) -> None:
     assert key_line(p, make_chunks(p)) == keys
 
 
+def test_space_split_opens_the_candidates_of_english_with_shift_space() -> None:
+    (p,) = parse_input(ROW.format(split="space", gold="Slack‖で送る。‖gitを使う。", reading="Slack‖デ|オクル|。‖git|ヲ|ツカウ|。"))
+    chunks = make_chunks(p)
+    assert key_line(p, chunks) == "<live>Slack<S-space><enter>deokuru.<space><enter>gitwotukau.<space><enter>"
+    assert clause_query_keys(p, chunks, 1, (0, 3)) == "<live>Slack<S-space><enter><space-mode>deokuru.<space>"
+
+
 def test_a_clause_query_repeats_the_commit_keys_of_the_sentences_before_it() -> None:
     (p,) = parse_input(ROW.format(split="send", gold="雨。‖傘。", reading="アメ|。‖カサ|。"))
     assert (
