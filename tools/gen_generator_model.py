@@ -19,10 +19,21 @@ import struct
 from pathlib import Path
 
 import numpy as np
-from gen_judge_model import BLOCK, GGML_F32, GGML_Q8_0, quantize_q8_0, write_gguf
+from gen_judge_model import BLOCK, GGML_F32, GGML_Q8_0, write_gguf
 
 REPO = "Miwa-Keita/zenz-v3.2-xsmall"
 REVISION = "a5985b590c984e71d7d6088551aaec557508d4d2"
+
+
+def quantize(x: np.ndarray) -> bytes:
+    """q8_0 that divides by the stored f16 scale and rounds half to even, as in the experiment that chose this model."""
+    x = x.astype(np.float32).reshape(-1, BLOCK)
+    d = (np.abs(x).max(axis=1) / 127).astype("<f2")
+    q = np.rint(x / np.where(d == 0, 1, d.astype(np.float32))[:, None]).clip(-127, 127).astype(np.int8)
+    out = np.empty((x.shape[0], BLOCK + 2), dtype=np.uint8)
+    out[:, :2] = d.view(np.uint8).reshape(-1, 2)
+    out[:, 2:] = q.view(np.uint8)
+    return out.tobytes()
 
 
 def read_bf16(path: Path) -> dict[str, np.ndarray]:
@@ -57,7 +68,7 @@ def main() -> None:
             w = w if name == "transformer.wte.weight" else np.ascontiguousarray(w.T)
             if w.shape[1] % BLOCK:
                 raise SystemExit(f"{name}: {w.shape[1]} columns")
-            tensors.append((name, w.shape, GGML_Q8_0, quantize_q8_0(w)))
+            tensors.append((name, w.shape, GGML_Q8_0, quantize(w)))
         else:
             tensors.append((name, w.shape, GGML_F32, np.ascontiguousarray(w).tobytes()))
     write_gguf(args.out / "model_q8_0.gguf", tensors)

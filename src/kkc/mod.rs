@@ -358,18 +358,16 @@ pub struct RustEngine {
     tail: Option<tail::Tail>,
     /// 直近の変換の先頭と全文経路。候補一覧を開くときの文節の差し替え (`swapped_candidates`) の元で、変換のたびに置き換わる。
     swap: Option<swap::Base>,
-    /// 候補一覧のために作った文 (変換の世代, 表記)。開き直しても作り直さない。
-    generated: Option<(u64, Option<String>)>,
 }
 
 impl RustEngine {
     pub fn new() -> Self {
-        Self { core: shared_core(), confident_short: false, judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None, generated: None }
+        Self { core: shared_core(), confident_short: false, judge: crate::judge::rerank, #[cfg(test)] injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
     }
 
     #[cfg(test)]
     pub fn with_core(core: Rc<KkcCore>) -> Self {
-        Self { core: Some(core), confident_short: false, judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None, generated: None }
+        Self { core: Some(core), confident_short: false, judge: crate::judge::rerank, injected_judge: false, compare: crate::judge::margin, context: String::new(), english_app: false, last: None, counter_revision: None, compound_revision: None, tail: None, swap: None }
     }
 
     fn can_judge(&self) -> bool {
@@ -1165,16 +1163,13 @@ impl CandidateEngine for RustEngine {
         if self.last.as_ref()?.0 != revision || !hiragana.chars().any(|c| matches!(c, 'ぁ'..='ゖ')) {
             return None;
         }
-        if let Some((made, text)) = &self.generated && *made == revision {
-            return text.clone();
-        }
         let reading = dict::to_katakana(hiragana);
+        let made = crate::judge::generate(&self.context, &reading);
+        if made.is_empty() {
+            return None;
+        }
         let seen: HashSet<String> = shown.iter().map(|t| swap::key(t)).collect();
-        let text = crate::judge::generate(&self.context, &reading)
-            .into_iter()
-            .find(|t| !seen.contains(&swap::key(t)) && generated::reads_as(&core.dict, &reading, t));
-        self.generated = Some((revision, text.clone()));
-        text
+        made.into_iter().find(|t| !seen.contains(&swap::key(t)) && generated::reads_as(&core.dict, &reading, t))
     }
 
     fn set_context(&mut self, context: &str, tail: Option<tail::Tail>, english_app: bool) {

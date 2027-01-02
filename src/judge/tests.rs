@@ -1,7 +1,5 @@
 use super::*;
 
-const FF: usize = 2304;
-
 thread_local! {
     /// 立っている間、`forward` が K / V を 0 で確保した直後に panic する (途中失敗の再現)。
     pub(super) static INJECT_PANIC: Cell<bool> = const { Cell::new(false) };
@@ -54,21 +52,21 @@ fn synthetic_model() -> Model {
 #[test]
 fn 形の揃ったモデルは検査を通り_どこかの形が外れると失敗する() {
     let mut m = synthetic_model();
-    assert_eq!(m.check_shapes(), Ok(()));
+    assert_eq!(m.check_shapes(FF), Ok(()));
     m.blocks[3].fc.b.pop();
-    assert!(m.check_shapes().is_err(), "bias");
+    assert!(m.check_shapes(FF).is_err(), "bias");
     let mut m = synthetic_model();
     m.blocks[0].ln2.w.push(0.0);
-    assert!(m.check_shapes().is_err(), "layer norm");
+    assert!(m.check_shapes(FF).is_err(), "layer norm");
     let mut m = synthetic_model();
     m.blocks[5].out.w = rand_qmat(DM, FF + 32, &mut 1);
-    assert!(m.check_shapes().is_err(), "weight");
+    assert!(m.check_shapes(FF).is_err(), "weight");
     let mut m = synthetic_model();
     m.lnf.b.pop();
-    assert!(m.check_shapes().is_err(), "final layer norm");
+    assert!(m.check_shapes(FF).is_err(), "final layer norm");
     let mut m = synthetic_model();
     m.wpe.truncate(DM * 10);
-    assert!(m.check_shapes().is_err(), "position table");
+    assert!(m.check_shapes(FF).is_err(), "position table");
 }
 
 /// forward の途中で panic しても、木は捨てられて Err になり、次の呼び出しは壊れた結果を信用せず正しい値を返す。

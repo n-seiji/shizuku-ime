@@ -3,22 +3,29 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
-use super::{Cache, DM, Model, NL, Node, R, SCRATCH_ELEMS};
+use super::{Cache, DM, Model, NL, Node, R, Work};
 
 /// プロンプトの区切り (zenz v3): 左文脈、読み、出力の始まり。
 const CONTEXT: char = '\u{EE02}';
 const READING: char = '\u{EE00}';
 const OUTPUT: char = '\u{EE01}';
 const EOS: u32 = 3;
+/// 語彙にないバイト (改行など)。
+const UNKNOWN: u32 = 0;
+const FF: usize = 2048;
 const CONTEXT_CHARS: usize = 40;
 const MAX_READING: usize = 80;
 const BEAMS: usize = 4;
 /// 返す文の数。辞書で読みを確かめられない文が混じるので、1 件より多く返す。
 const OUTPUTS: usize = 3;
 const MAX_OUTPUT: usize = 64;
+/// 1 回の Space で使ってよい時間 (モデルの読み込みを含む)。過ぎたら、その回は足さずに一覧を出す。
+const BUDGET: Duration = Duration::from_millis(40);
+/// 期限を見る間隔 (トークン)。プロンプトは長いのでまとめて流さない。
+const PROMPT_CHUNK: usize = 16;
 
 /// GPT-2 のバイト単位の BPE。
 struct Bpe {
@@ -97,8 +104,7 @@ impl Bpe {
         Ok(Self { ids, bytes, ranks })
     }
 
-    /// `None`: 語彙にないバイトがある。
-    fn encode(&self, text: &str) -> Option<Vec<u32>> {
+    fn encode(&self, text: &str) -> Vec<u32> {
         let mut out = Vec::new();
         let chars: Vec<char> = text.chars().collect();
         let mut i = 0;
@@ -113,7 +119,7 @@ impl Bpe {
                 j -= 1;
             }
             let piece: String = chars[i..j].iter().collect();
-            let mut ids = piece.bytes().map(|b| self.ids.get([b].as_slice()).copied()).collect::<Option<Vec<u32>>>()?;
+            let mut ids = piece.bytes().map(|b| self.ids.get([b].as_slice()).copied().unwrap_or(UNKNOWN)).collect::<Vec<u32>>();
             while let Some((_, to, at)) = ids.windows(2).enumerate()
                 .filter_map(|(at, w)| self.ranks.get(&(w[0], w[1])).map(|&(rank, to)| (rank, to, at)))
                 .min_by_key(|&(rank, _, at)| (rank, at))
@@ -124,7 +130,7 @@ impl Bpe {
             out.extend(ids);
             i = j;
         }
-        Some(out)
+        out
     }
 
     fn decode(&self, ids: &[u32]) -> Option<String> {
@@ -143,7 +149,7 @@ struct Generator {
 
 impl Generator {
     fn open(dir: &Path) -> R<Self> {
-        let model = Model::load(&dir.join("model_q8_0.gguf"))?;
+        let model = Model::load(&dir.join("model_q8_0.gguf"), FF)?;
         let bpe = Bpe::open(dir)?;
         if model.wte.rows != bpe.bytes.len() {
             return Err("vocabulary does not match the generator");
@@ -151,36 +157,44 @@ impl Generator {
         Ok(Self { model, bpe })
     }
 
-    fn generate(&self, context: &str, katakana: &str) -> Option<Vec<String>> {
+    fn generate(&self, context: &str, katakana: &str, until: Instant) -> Vec<String> {
         let n = katakana.chars().count();
-        if n == 0 || n > MAX_READING {
-            return None;
-        }
         let from = context.char_indices().rev().nth(CONTEXT_CHARS - 1).map_or(0, |(i, _)| i);
         let prompt: String = format!("{CONTEXT}{}{READING}{katakana}{OUTPUT}", &context[from..])
             .chars()
-            .map(|c| if c == ' ' || c == '\n' { '\u{3000}' } else { c })
+            .map(|c| if c == ' ' { '\u{3000}' } else { c })
             .collect();
-        let ids = self.bpe.encode(&prompt)?;
-        let found = self.beam(&ids, (n * 3 + 6).min(MAX_OUTPUT));
-        Some(found.iter().filter_map(|ids| self.bpe.decode(ids)).collect())
+        let found = self.beam(&self.bpe.encode(&prompt), (n * 3 + 6).min(MAX_OUTPUT), until);
+        found.iter().filter_map(|ids| self.bpe.decode(ids)).collect()
     }
 
-    /// 幅 `BEAMS` のビーム探索。EOS まで終わった文を、対数確率の高い順に `OUTPUTS` 件まで。
-    fn beam(&self, prompt: &[u32], limit: usize) -> Vec<Vec<u32>> {
+    /// 幅 `BEAMS` のビーム探索。EOS まで終わった文を、対数確率の高い順に `OUTPUTS` 件まで。`until` を過ぎたら空。
+    fn beam(&self, prompt: &[u32], limit: usize, until: Instant) -> Vec<Vec<u32>> {
         let Some((&root, rest)) = prompt.split_first() else { return Vec::new() };
         if (prompt.len() + limit) * DM > self.model.wpe.len() {
             return Vec::new();
         }
+        let mut work = self.model.lock_work();
+        let Work { scratch, .. } = &mut *work;
         let mut cache = Cache::new();
-        let mut scratch = vec![0f32; SCRATCH_ELEMS];
         cache.nodes.push(Node { tok: root, ..Node::default() });
         let mut pending = vec![0];
         let last = rest.iter().fold(0, |cur, &t| cache.child(cur, t, &mut pending));
+        let split = pending.len().saturating_sub(1) / PROMPT_CHUNK * PROMPT_CHUNK;
+        for chunk in pending[..split].chunks(PROMPT_CHUNK) {
+            if Instant::now() >= until {
+                return Vec::new();
+            }
+            self.model.forward(&mut cache, chunk, scratch);
+        }
+        pending.drain(..split);
         let mut beams = vec![(0f32, last, Vec::new())];
         let mut done: Vec<(f32, Vec<u32>)> = Vec::new();
         for _ in 0..limit {
-            self.model.forward(&mut cache, &pending, &mut scratch);
+            if Instant::now() >= until {
+                return Vec::new();
+            }
+            self.model.forward(&mut cache, &pending, scratch);
             pending.clear();
             let hidden: Vec<f32> = beams.iter().flat_map(|b| cache.nodes[b.1 as usize].kv[NL * 2 * DM..].iter().copied()).collect();
             let vocab = self.model.wte.rows;
@@ -234,14 +248,18 @@ struct Slot {
 
 static SLOT: Mutex<Slot> = Mutex::new(Slot { generator: None, used: None, failed: false });
 
-fn slot() -> MutexGuard<'static, Slot> {
-    SLOT.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// 左文脈 `context` の続きとして、カタカナの読みの文を確からしい順に返す。モデルが無い・作れないときは空。
+/// 左文脈 `context` の続きとして、カタカナの読みの文を確からしい順に返す。モデルが無い・時間内に作れない・手放している最中なら空。
 pub fn generate(context: &str, katakana: &str) -> Vec<String> {
+    let until = Instant::now() + BUDGET;
+    if !(1..=MAX_READING).contains(&katakana.chars().count()) {
+        return Vec::new();
+    }
     let Some(dir) = crate::config::get().generator_dir.as_deref().filter(|d| d.is_dir()) else { return Vec::new() };
-    let mut slot = slot();
+    let mut slot = match SLOT.try_lock() {
+        Ok(slot) => slot,
+        Err(TryLockError::Poisoned(p)) => p.into_inner(),
+        Err(TryLockError::WouldBlock) => return Vec::new(),
+    };
     if slot.failed {
         return Vec::new();
     }
@@ -249,7 +267,7 @@ pub fn generate(context: &str, katakana: &str) -> Vec<String> {
         if slot.generator.is_none() {
             slot.generator = Some(Generator::open(dir)?);
         }
-        Ok::<_, &'static str>(slot.generator.as_ref().and_then(|g| g.generate(context, katakana)).unwrap_or_default())
+        Ok::<_, &'static str>(slot.generator.as_ref().map(|g| g.generate(context, katakana, until)).unwrap_or_default())
     }));
     let Ok(Ok(texts)) = made else {
         slot.failed = true;
@@ -267,11 +285,14 @@ pub fn generate(context: &str, katakana: &str) -> Vec<String> {
 
 fn release_when_idle() {
     loop {
-        let mut slot = slot();
+        let mut slot = SLOT.lock().unwrap_or_else(PoisonError::into_inner);
         let left = slot.used.map_or(Duration::ZERO, |t| IDLE.saturating_sub(t.elapsed()));
         if left.is_zero() {
             slot.used = None;
-            slot.generator = None;
+            let generator = slot.generator.take();
+            // 重みを返す間、Space を待たせない。
+            drop(slot);
+            drop(generator);
             return;
         }
         drop(slot);
@@ -302,10 +323,10 @@ mod tests {
     #[test]
     fn bytes_are_merged_in_rank_order_and_decoded_back() {
         let b = bpe();
-        assert_eq!(b.encode("ああ"), Some(vec![261, 261]));
+        assert_eq!(b.encode("ああ"), vec![261, 261]);
         assert_eq!(b.decode(&[261, 4 + 0x41]).as_deref(), Some("あA"));
         for text in ["いあ。", "\u{EE02}あ\u{3000}\u{3000}あ1\u{EE00}ア\u{EE01}"] {
-            assert_eq!(b.decode(&b.encode(text).unwrap()).as_deref(), Some(text));
+            assert_eq!(b.decode(&b.encode(text)).as_deref(), Some(text));
         }
     }
 
@@ -314,6 +335,6 @@ mod tests {
         let b = bpe();
         assert_eq!(b.decode(&[EOS]), None);
         assert_eq!(b.decode(&[260]), None);
-        assert_eq!(b.encode("</s>").unwrap().len(), 4);
+        assert_eq!(b.encode("</s>").len(), 4);
     }
 }

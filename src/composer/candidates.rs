@@ -38,6 +38,15 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
 
     /// 最初の変換。保留中のリランキングを反映し、raw 候補を第 1 候補の直後に入れて先頭を選ぶ。
     pub fn begin_conversion(&mut self) -> bool {
+        self.open_list(true)
+    }
+
+    /// ↓ の提案を確定するために一覧を組み立てる。一覧は見せないので、文は作らない。
+    pub fn begin_accepting(&mut self) -> bool {
+        self.open_list(false)
+    }
+
+    fn open_list(&mut self, generate: bool) -> bool {
         self.unpin();
         let mut kept = None;
         if let Stage::Transliterated { kept: k, .. } = &mut self.stage {
@@ -94,7 +103,9 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
             list.extend(swapped.into_iter().map(|(index, text)| Candidate { text, source: Source::Engine(EngineRank(index)) }));
             // 作った文は最後に置く。番号は動かず、↑ 1 回で届く。
             shown.extend(list[shown.len()..].iter().map(|c| c.text.clone()));
-            if let Some(text) = self.engine.generated_candidate(self.reading.generation, &self.hiragana, &shown) {
+            if generate
+                && let Some(text) = self.engine.generated_candidate(self.reading.generation, &self.hiragana, &shown)
+            {
                 list.push(Candidate { text, source: Source::Generated });
             }
         }
