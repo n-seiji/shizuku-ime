@@ -89,9 +89,14 @@ impl<E: CandidateEngine, L: Lexicon> Composer<E, L> {
                 list[1..=i].rotate_right(1);
             }
             self.insert_surnames(&mut list);
-            let shown: Vec<String> = list.iter().map(|c| c.text.clone()).collect();
+            let mut shown: Vec<String> = list.iter().map(|c| c.text.clone()).collect();
             let swapped = self.engine.swapped_candidates(self.reading.generation, &shown);
             list.extend(swapped.into_iter().map(|(index, text)| Candidate { text, source: Source::Engine(EngineRank(index)) }));
+            // 作った文は最後に置く。番号は動かず、↑ 1 回で届く。
+            shown.extend(list[shown.len()..].iter().map(|c| c.text.clone()));
+            if let Some(text) = self.engine.generated_candidate(self.reading.generation, &self.hiragana, &shown) {
+                list.push(Candidate { text, source: Source::Generated });
+            }
         }
         if list.is_empty() {
             return false;

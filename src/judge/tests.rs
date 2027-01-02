@@ -1,15 +1,23 @@
 use super::*;
 
+const FF: usize = 2304;
+
 thread_local! {
     /// 立っている間、`forward` が K / V を 0 で確保した直後に panic する (途中失敗の再現)。
     pub(super) static INJECT_PANIC: Cell<bool> = const { Cell::new(false) };
+}
+
+fn pages(v: &[u8]) -> Pages {
+    let mut p = Pages::zeroed(v.len()).unwrap();
+    p.copy_from_slice(v);
+    p
 }
 
 fn rand_qmat(rows: usize, cols: usize, st: &mut u64) -> QMat {
     let nb = rows * cols / 32;
     let qs: Vec<u8> = (0..nb * 32).map(|_| (lcg(st) * 127.0) as i8 as u8).collect();
     let scales: Vec<f32> = (0..nb).map(|_| 0.0005 + lcg(st).abs() * 0.002).collect();
-    QMat { rows, cols, qs, scales }
+    QMat { rows, cols, qs: pages(&qs), scales }
 }
 
 fn rand_vec(n: usize, st: &mut u64) -> Vec<f32> {
@@ -136,7 +144,7 @@ fn matmul_small_matches_f32_reference() {
     let nb = rows * cols / 32;
     let qs: Vec<u8> = (0..nb * 32).map(|_| (lcg(&mut st) * 127.0) as i8 as u8).collect();
     let scales: Vec<f32> = (0..nb).map(|_| 0.001 + lcg(&mut st).abs() * 0.02).collect();
-    let w = QMat { rows, cols, qs, scales };
+    let w = QMat { rows, cols, qs: pages(&qs), scales };
     let mut x: Vec<f32> = (0..m * cols).map(|_| lcg(&mut st) * 3.0).collect();
     x[5] = 120.0; // 外れ値
     x[cols + 70] = -90.0;

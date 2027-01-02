@@ -15,15 +15,17 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Instant;
 
 use rayon::prelude::*;
+use crate::platform::Pages;
 use crate::tokenizer::Tokenizer;
 
 use crate::gguf;
 
+mod generate;
+pub use generate::generate;
+
 const NL: usize = 6;
 const NH: usize = 8;
 const DM: usize = 512;
-/// MLP の中間幅 (rinna/japanese-gpt2-xsmall は 4.5 倍の 2304)。
-const FF: usize = 2304;
 const EPS: f64 = 1e-5;
 const BOS: u32 = 1;
 const EOS: u32 = 2;
@@ -90,7 +92,7 @@ fn dq8(q: &[u8], scales: &[f32], out: &mut [f32]) {
 struct QMat {
     rows: usize,
     cols: usize,
-    qs: Vec<u8>,
+    qs: Pages,
     scales: Vec<f32>,
 }
 
@@ -114,11 +116,14 @@ impl QMat {
         }
         let qlen = bsz - 2;
         let mut scales = Vec::with_capacity(nb);
-        let mut qs = Vec::with_capacity(nb * qlen);
+        let mut qs = Pages::zeroed(nb * qlen).ok_or("out of memory")?;
+        let mut rest = &mut qs[..];
         g.read(&t, READ_CHUNK, |data| {
             for blk in data.chunks_exact(bsz) {
                 scales.push(f16_to_f32(u16::from_le_bytes([blk[0], blk[1]])));
-                qs.extend_from_slice(&blk[2..]);
+                let (to, left) = std::mem::take(&mut rest).split_at_mut(qlen);
+                to.copy_from_slice(&blk[2..]);
+                rest = left;
             }
             Ok(())
         })?;
@@ -488,8 +493,9 @@ impl Model {
             ln(&blk.ln2)?;
             lin(&blk.attn, 3 * DM, DM)?;
             lin(&blk.proj, DM, DM)?;
-            lin(&blk.fc, FF, DM)?;
-            lin(&blk.out, DM, FF)?;
+            // 幅だけは審判 (2304) と生成 (2048) で違う。
+            lin(&blk.fc, blk.out.w.cols, DM)?;
+            lin(&blk.out, DM, blk.out.w.cols)?;
         }
         ln(&self.lnf)?;
         // 語彙は BOS / EOS を含み、少なくとも 1 塊の出力射影ができること。
